@@ -13,3 +13,29 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Local IDE settings and Kotlin logs
+/.idea/
+/.kotlin/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+*~
+
+# Archives and Android build packages
+*.zip
+*.7z
+*.apk
+*.aab
+
+# Local secrets and signing files
+.env
+.env.*
+*.jks
+*.keystore
+keystore.properties
+
+# Local project handoff
+/POCKET_COMMANDER_HANDOFF.md
