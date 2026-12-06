@@ -1,6 +1,10 @@
 package com.famicombro.pocketcommander
 
+import android.os.Build
 import android.os.Bundle
+import android.os.storage.StorageManager
+import android.os.storage.StorageVolume
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -8,21 +12,96 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
+import androidx.core.net.toUri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import com.famicombro.pocketcommander.filesystem.FileSystemService
+import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
+import com.famicombro.pocketcommander.ui.BrowserLocation
+import com.famicombro.pocketcommander.ui.BrowserViewModel
 import com.famicombro.pocketcommander.ui.FileManagerScreen
+import com.famicombro.pocketcommander.ui.PanelId
 import com.famicombro.pocketcommander.ui.theme.PocketCommanderTheme
 
 class MainActivity : ComponentActivity() {
+    private val browser by lazy {
+        val context = applicationContext
+        val access = SharedStorageAccess(context)
+        val files = FileSystemService(context)
+        ViewModelProvider(this, object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                require(modelClass == BrowserViewModel::class.java)
+                return BrowserViewModel(
+                    readDirectory = { location ->
+                        when (location) {
+                            is BrowserLocation.Private -> files.listPrivateDirectory(location.segments)
+                            is BrowserLocation.Shared ->
+                                files.listSharedDirectory(access, location.volume, location.segments)
+                            is BrowserLocation.Saf ->
+                                files.listSafDirectory(location.treeUri.toUri(), location.documentId)
+                            BrowserLocation.Volumes -> error("The volume list is not a directory")
+                        }
+                    },
+                    discoverVolumes = access::volumes,
+                    checkAccess = access::status,
+                    hasSafAccess = { files.hasSafAccess(it.treeUri.toUri()) }
+                ) as T
+            }
+        })[BrowserViewModel::class.java]
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             PocketCommanderTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    FileManagerScreen(
-                        modifier = Modifier.padding(innerPadding)
-                    )
+                    FileManagerScreen(browser, Modifier.padding(innerPadding))
                 }
             }
         }
+    }
+
+    private var stopVolumeObservation: (() -> Unit)? = null
+
+    override fun onStart() {
+        super.onStart()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val storage = getSystemService(StorageManager::class.java) ?: return
+            val callback = object : StorageManager.StorageVolumeCallback() {
+                override fun onStateChanged(volume: StorageVolume) {
+                    browser.checkSources()
+                }
+            }
+            storage.registerStorageVolumeCallback(mainExecutor, callback)
+            stopVolumeObservation = { storage.unregisterStorageVolumeCallback(callback) }
+        }
+    }
+
+    override fun onStop() {
+        stopVolumeObservation?.invoke()
+        stopVolumeObservation = null
+        super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        browser.checkSources()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val panel = panelForKey(keyCode) ?: return super.onKeyDown(keyCode, event)
+        if (event.repeatCount == 0) browser.activate(panel)
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        panelForKey(keyCode) != null || super.onKeyUp(keyCode, event)
+
+    private fun panelForKey(keyCode: Int): PanelId? = when (keyCode) {
+        KeyEvent.KEYCODE_BUTTON_L1 -> PanelId.FIRST
+        KeyEvent.KEYCODE_BUTTON_R1 -> PanelId.SECOND
+        else -> null
     }
 }

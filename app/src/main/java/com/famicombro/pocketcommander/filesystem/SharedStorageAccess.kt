@@ -15,7 +15,15 @@ import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal data class SharedVolume(val root: File, val label: String, val readOnly: Boolean)
+internal data class SharedVolume(
+    val root: File,
+    val label: String,
+    val readOnly: Boolean,
+    val primary: Boolean,
+    val uuid: String? = null
+) {
+    fun matches(other: SharedVolume): Boolean = root == other.root && uuid == other.uuid
+}
 
 internal class VolumeUnavailableException : IOException()
 
@@ -52,7 +60,7 @@ internal class SharedStorageAccess(private val context: Context) {
         if (status() != SharedAccessStatus.ALLOWED) {
             throw SecurityException()
         }
-        if (mountedVolumes().none { it.root == volume.root }) {
+        if (mountedVolumes().none { it.matches(volume) }) {
             throw VolumeUnavailableException()
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
@@ -70,7 +78,10 @@ internal class SharedStorageAccess(private val context: Context) {
                 val root = volume.directory ?: return@mapNotNull null
                 val state = volume.state
                 if (!isMounted(state)) return@mapNotNull null
-                SharedVolume(root, volume.getDescription(context), state == Environment.MEDIA_MOUNTED_READ_ONLY)
+                SharedVolume(
+                    root, volume.getDescription(context), state == Environment.MEDIA_MOUNTED_READ_ONLY,
+                    volume.isPrimary, volume.uuid
+                )
             }.distinctBy { it.root }
         }
 
@@ -81,7 +92,8 @@ internal class SharedStorageAccess(private val context: Context) {
             SharedVolume(
                 root,
                 context.getString(R.string.primary_shared_storage),
-                state == Environment.MEDIA_MOUNTED_READ_ONLY
+                state == Environment.MEDIA_MOUNTED_READ_ONLY,
+                primary = true
             )
         )
     }

@@ -1,0 +1,87 @@
+package com.famicombro.pocketcommander.ui
+
+import com.famicombro.pocketcommander.filesystem.SharedVolume
+import com.famicombro.pocketcommander.filesystem.resolveWithinRoot
+import com.famicombro.pocketcommander.model.DocumentResource
+import com.famicombro.pocketcommander.model.FileItem
+import java.io.IOException
+import java.nio.file.Files
+import org.junit.Assert.*
+import org.junit.Assume.assumeNoException
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class BrowserStateTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    @Test
+    fun parentAndHistoryAreIndependentAndRestorePosition() {
+        val root = BrowserLocation.Private()
+        val parent = root.copy(segments = listOf("parent"))
+        val child = parent.copy(segments = listOf("parent", "child"))
+        val position = ListPosition("file:previous", 17)
+        val state = PanelState(visit = BrowserVisit(root, position))
+            .navigate(parent)
+            .navigate(child)
+            .navigate(root)
+        assertNull(state.location?.parent())
+        assertEquals(child, state.goBack()?.location)
+        assertEquals(parent, child.parent())
+        assertEquals(position, state.visit?.position)
+    }
+
+    @Test
+    fun sharedRootReturnsToVolumesAndSafNeverWalksAboveItsTree() {
+        val root = SharedVolume(temporary.newFolder(), "SD", false, false)
+        assertEquals(BrowserLocation.Volumes, BrowserLocation.Shared(root).parent())
+        val tree = BrowserLocation.Saf("content://example/tree/encoded", "opaque/root")
+        val item = FileItem(DocumentResource("content://example/document/id", "Games", true, null, null, null, "opaque:child/1"))
+        val folder = tree.child(item) as BrowserLocation.Saf
+        assertEquals("opaque:child/1", folder.documentId)
+        assertEquals(tree.treeUri, folder.treeUri)
+        assertEquals(tree, folder.parent())
+        assertNull(tree.parent())
+        assertNull(folder.child(item))
+    }
+
+    @Test
+    fun directPathRejectsTraversalAndSiblingPrefixes() {
+        val root = temporary.newFolder("disk")
+        val child = root.resolve("Games").apply { mkdir() }
+        temporary.newFolder("disk-backup")
+        assertEquals(child.canonicalFile, resolveWithinRoot(root, listOf("Games")))
+        assertThrows(SecurityException::class.java) {
+            resolveWithinRoot(root, listOf("..", "disk-backup"))
+        }
+        assertThrows(SecurityException::class.java) {
+            resolveWithinRoot(root, listOf("Games${java.io.File.separator}outside"))
+        }
+    }
+
+    @Test
+    fun directPathRejectsLinkToSiblingWithSharedPrefix() {
+        val root = temporary.newFolder("disk")
+        val outside = temporary.newFolder("disk-other")
+        try {
+            Files.createSymbolicLink(root.resolve("escape").toPath(), outside.toPath())
+        } catch (e: IOException) {
+            assumeNoException(e)
+        } catch (e: UnsupportedOperationException) {
+            assumeNoException(e)
+        } catch (e: SecurityException) {
+            assumeNoException(e)
+        }
+        assertThrows(SecurityException::class.java) { resolveWithinRoot(root, listOf("escape")) }
+    }
+
+    @Test
+    fun displayModeUsesTheAvailableWindow() {
+        assertFalse(showTwoPanels(DisplayMode.AUTO, 540f, 500f))
+        assertFalse(showTwoPanels(DisplayMode.AUTO, 800f, 800f))
+        assertTrue(showTwoPanels(DisplayMode.AUTO, 800f, 500f))
+        assertTrue(showTwoPanels(DisplayMode.DUAL, 800f, 800f))
+        assertFalse(showTwoPanels(DisplayMode.DUAL, 647f, 500f))
+        assertFalse(showTwoPanels(DisplayMode.SINGLE, 1200f, 500f))
+    }
+}

@@ -57,5 +57,6 @@ data class DocumentResource(
     override val isDirectory: Boolean,
     override val mimeType: String?,
     override val size: Long?,
-    override val lastModified: Long?
+    override val lastModified: Long?,
+    val documentId: String? = null
 ) : FileResource()
