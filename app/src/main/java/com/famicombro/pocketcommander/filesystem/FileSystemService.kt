@@ -49,7 +49,7 @@ suspend fun listFiles(path: String): Result<List<FileItem>> = withContext(Dispat
 /**
  * Список локальных файлов в указанной директории.
  */
-private fun listLocalFiles(directoryPath: String): Result<List<FileItem>> {
+private suspend fun listLocalFiles(directoryPath: String): Result<List<FileItem>> {
     val directory = File(directoryPath)
     
     // Проверяем, существует ли каталог
@@ -75,7 +75,9 @@ private fun listLocalFiles(directoryPath: String): Result<List<FileItem>> {
         
         val fileItems = mutableListOf<FileItem>()
         
+        val coroutineContext = currentCoroutineContext()
         for (file in files) {
+            coroutineContext.ensureActive()
             val size = if (file.isFile) file.length() else null
             val lastModified = file.lastModified()
             
@@ -99,9 +101,29 @@ private fun listLocalFiles(directoryPath: String): Result<List<FileItem>> {
             compareByDescending<FileItem> { it.resource.isDirectory }
                 .thenBy { it.resource.name.lowercase() }
         ))
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         Log.e(TAG, "Error reading local files in $directoryPath", e)
         return Result.failure(e)
+    }
+}
+
+/** Reads only the root of a currently mounted shared volume. */
+internal suspend fun listSharedVolume(
+    access: SharedStorageAccess,
+    volume: SharedVolume
+): Result<List<FileItem>> = withContext(Dispatchers.IO) {
+    try {
+        access.requireReadable(volume)
+        val result = listLocalFiles(volume.root.absolutePath)
+        currentCoroutineContext().ensureActive()
+        access.requireReadable(volume)
+        result
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 }
 
@@ -196,6 +218,8 @@ suspend fun getFileItem(path: String): Result<FileItem> = withContext(Dispatcher
                 Result.failure(Exception("File does not exist: $path"))
             }
         }
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         Log.e(TAG, "Error getting file info for $path", e)
         Result.failure(e)
