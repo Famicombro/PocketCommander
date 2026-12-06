@@ -4,7 +4,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
-import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,6 +16,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.famicombro.pocketcommander.filesystem.FileSystemService
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
+import com.famicombro.pocketcommander.input.AndroidInputAdapter
+import com.famicombro.pocketcommander.input.InputAction
+import com.famicombro.pocketcommander.input.InputMode
+import com.famicombro.pocketcommander.ui.InputDiagnosticsScreen
+import com.famicombro.pocketcommander.ui.InputSettingsScreen
 import com.famicombro.pocketcommander.ui.BrowserLocation
 import com.famicombro.pocketcommander.ui.BrowserViewModel
 import com.famicombro.pocketcommander.ui.FileManagerScreen
@@ -51,16 +55,38 @@ class MainActivity : ComponentActivity() {
         })[BrowserViewModel::class.java]
     }
 
+    private lateinit var input: AndroidInputAdapter
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        input = AndroidInputAdapter(applicationContext) { action ->
+            val panel = when (action) {
+                InputAction.PANEL_ONE -> PanelId.FIRST
+                InputAction.PANEL_TWO -> PanelId.SECOND
+                else -> null
+            }
+            panel?.let(browser::activate)
+            panel != null
+        }
         setContent {
             PocketCommanderTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    FileManagerScreen(browser, Modifier.padding(innerPadding))
+                    val modifier = Modifier.padding(innerPadding)
+                    when (input.mode) {
+                        InputMode.BROWSER -> FileManagerScreen(
+                            browser, modifier,
+                            onInputSettings = { input.show(InputMode.SETTINGS) },
+                            onDiagnostics = { input.show(InputMode.DIAGNOSTICS) },
+                            onResetInput = input::resetAllLayouts
+                        )
+                        InputMode.SETTINGS, InputMode.LEARNING -> InputSettingsScreen(input, modifier)
+                        InputMode.DIAGNOSTICS -> InputDiagnosticsScreen(input, modifier)
+                    }
                 }
             }
         }
+        input.install(window)
     }
 
     private var stopVolumeObservation: (() -> Unit)? = null
@@ -80,6 +106,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        input.reset()
         stopVolumeObservation?.invoke()
         stopVolumeObservation = null
         super.onStop()
@@ -90,18 +117,13 @@ class MainActivity : ComponentActivity() {
         browser.checkSources()
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        val panel = panelForKey(keyCode) ?: return super.onKeyDown(keyCode, event)
-        if (event.repeatCount == 0) browser.activate(panel)
-        return true
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && ::input.isInitialized) input.reset()
     }
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
-        panelForKey(keyCode) != null || super.onKeyUp(keyCode, event)
-
-    private fun panelForKey(keyCode: Int): PanelId? = when (keyCode) {
-        KeyEvent.KEYCODE_BUTTON_L1 -> PanelId.FIRST
-        KeyEvent.KEYCODE_BUTTON_R1 -> PanelId.SECOND
-        else -> null
+    override fun onDestroy() {
+        input.dispose()
+        super.onDestroy()
     }
 }

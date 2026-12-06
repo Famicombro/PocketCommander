@@ -1,0 +1,97 @@
+package com.famicombro.pocketcommander.input
+
+import android.view.KeyEvent
+import android.view.MotionEvent
+
+internal data class ControllerProfile(val descriptor: String, val vendor: Int, val product: Int)
+
+internal data class InputBinding(
+    val source: Int,
+    val key: Int = 0,
+    val scan: Int = 0,
+    val axis: Int = -1,
+    val direction: Int = 0
+) {
+    private val dpad: Int?
+        get() = when {
+            axis == MotionEvent.AXIS_HAT_X && direction < 0 -> KeyEvent.KEYCODE_DPAD_LEFT
+            axis == MotionEvent.AXIS_HAT_X && direction > 0 -> KeyEvent.KEYCODE_DPAD_RIGHT
+            axis == MotionEvent.AXIS_HAT_Y && direction < 0 -> KeyEvent.KEYCODE_DPAD_UP
+            axis == MotionEvent.AXIS_HAT_Y && direction > 0 -> KeyEvent.KEYCODE_DPAD_DOWN
+            axis == -1 && key in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT -> key
+            else -> null
+        }
+
+    fun equivalent(other: InputBinding): Boolean = this == other ||
+        (dpad != null && dpad == other.dpad) ||
+        (trigger() != null && trigger() == other.trigger())
+
+    private fun trigger(): Int? = when {
+        axis == MotionEvent.AXIS_LTRIGGER && direction > 0 || axis == -1 && key == KeyEvent.KEYCODE_BUTTON_L2 -> 2
+        axis == MotionEvent.AXIS_RTRIGGER && direction > 0 || axis == -1 && key == KeyEvent.KEYCODE_BUTTON_R2 -> 3
+        else -> null
+    }
+
+    fun matchesDefault(other: InputBinding): Boolean =
+        equivalent(other) || (axis == -1 && other.axis == -1 && key == other.key)
+
+    fun label(): String = if (axis >= 0) {
+        "${MotionEvent.axisToString(axis)} ${if (direction < 0) "−" else "+"} · source 0x${source.toString(16)}"
+    } else {
+        "${KeyEvent.keyCodeToString(key)} · scan $scan · source 0x${source.toString(16)}"
+    }
+}
+
+internal fun isBindableKey(code: Int): Boolean = when (code) {
+    KeyEvent.KEYCODE_UNKNOWN, KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_BACK,
+    KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_SLEEP, KeyEvent.KEYCODE_WAKEUP,
+    KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE,
+    KeyEvent.KEYCODE_APP_SWITCH, KeyEvent.KEYCODE_RECENT_APPS, KeyEvent.KEYCODE_ASSIST,
+    KeyEvent.KEYCODE_VOICE_ASSIST, KeyEvent.KEYCODE_CAMERA, KeyEvent.KEYCODE_CALL,
+    KeyEvent.KEYCODE_ENDCALL, KeyEvent.KEYCODE_MUTE, KeyEvent.KEYCODE_SYSRQ,
+    KeyEvent.KEYCODE_BRIGHTNESS_DOWN, KeyEvent.KEYCODE_BRIGHTNESS_UP -> false
+    else -> code in KeyEvent.KEYCODE_BUTTON_A..KeyEvent.KEYCODE_BUTTON_MODE || code in KeyEvent.KEYCODE_BUTTON_1..KeyEvent.KEYCODE_BUTTON_16 || code in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER ||
+        code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 || code in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z ||
+        code in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 || code in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_ENTER ||
+        code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_SPACE || code == KeyEvent.KEYCODE_TAB ||
+        code == KeyEvent.KEYCODE_ESCAPE || code == KeyEvent.KEYCODE_PAGE_UP || code == KeyEvent.KEYCODE_PAGE_DOWN
+}
+
+internal val defaultBindings = mapOf(
+    InputAction.MOVE_UP to KeyEvent.KEYCODE_DPAD_UP,
+    InputAction.MOVE_DOWN to KeyEvent.KEYCODE_DPAD_DOWN,
+    InputAction.OPEN to KeyEvent.KEYCODE_BUTTON_A,
+    InputAction.BACK to KeyEvent.KEYCODE_BUTTON_B,
+    InputAction.CONTEXT_MENU to KeyEvent.KEYCODE_BUTTON_X,
+    InputAction.SELECT to KeyEvent.KEYCODE_BUTTON_Y,
+    InputAction.PANEL_ONE to KeyEvent.KEYCODE_BUTTON_L1,
+    InputAction.PANEL_TWO to KeyEvent.KEYCODE_BUTTON_R1,
+    InputAction.PAGE_UP to KeyEvent.KEYCODE_DPAD_LEFT,
+    InputAction.PAGE_DOWN to KeyEvent.KEYCODE_DPAD_RIGHT,
+    InputAction.OPEN_APP_MENU to KeyEvent.KEYCODE_BUTTON_START
+).mapValues { InputBinding(0, key = it.value) }
+
+internal class InputLayout(private val profiles: Map<ControllerProfile, Map<InputAction, InputBinding?>> = emptyMap()) {
+    fun overrides(profile: ControllerProfile): Map<InputAction, InputBinding?> = profiles[profile].orEmpty()
+
+    fun action(profile: ControllerProfile?, binding: InputBinding): InputAction? {
+        val custom = profiles[profile].orEmpty()
+        return custom.entries.firstOrNull { it.value?.equivalent(binding) == true }?.key
+            ?: defaultBindings.entries.firstOrNull { it.key !in custom && binding.matchesDefault(it.value) }?.key
+    }
+
+    fun assign(profile: ControllerProfile, action: InputAction, binding: InputBinding): InputLayout {
+        val conflict = action(profile, binding)
+        val changes = overrides(profile).toMutableMap()
+        if (conflict != null && conflict != action) changes[conflict] = null
+        changes[action] = binding
+        return InputLayout(profiles + (profile to changes))
+    }
+
+    fun remove(profile: ControllerProfile, action: InputAction): InputLayout =
+        InputLayout(profiles + (profile to (overrides(profile) + (action to null))))
+
+    fun reset(profile: ControllerProfile): InputLayout = InputLayout(profiles - profile)
+
+    fun snapshots(): Map<ControllerProfile, Map<InputAction, InputBinding?>> = profiles
+}

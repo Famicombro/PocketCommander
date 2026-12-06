@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -40,12 +41,20 @@ import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
 
 @Composable
-internal fun FileManagerScreen(browser: BrowserViewModel, modifier: Modifier = Modifier) {
+internal fun FileManagerScreen(
+    browser: BrowserViewModel,
+    modifier: Modifier = Modifier,
+    onInputSettings: () -> Unit,
+    onDiagnostics: () -> Unit,
+    onResetInput: () -> Unit
+) {
     val context = LocalContext.current.applicationContext
     val access = remember(context) { SharedStorageAccess(context) }
     val state by browser.state.collectAsState()
     var menuOpen by remember { mutableStateOf(false) }
     var modeOpen by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var resetOpen by remember { mutableStateOf(false) }
     var pickerPanel by rememberSaveable { mutableStateOf<String?>(null) }
     var requestedLegacyPermission by rememberSaveable { mutableStateOf(false) }
     var sourceError by remember { mutableStateOf<Int?>(null) }
@@ -92,48 +101,25 @@ internal fun FileManagerScreen(browser: BrowserViewModel, modifier: Modifier = M
         }
     }
 
+    if (resetOpen) {
+        AlertDialog(
+            onDismissRequest = { resetOpen = false },
+            title = { Text(stringResource(R.string.input_reset)) },
+            text = { Text(stringResource(R.string.input_reset_all_confirm)) },
+            confirmButton = {
+                TextButton(onClick = { resetOpen = false; onResetInput() }) {
+                    Text(stringResource(R.string.input_confirm_reset))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { resetOpen = false }) { Text(stringResource(android.R.string.cancel)) }
+            }
+        )
+    }
+
     Column(modifier.fillMaxSize().padding(horizontal = 4.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Row {
-                PanelId.entries.forEach { id ->
-                    val panelLabel = stringResource(R.string.browser_panel_number, id.number)
-                    TextButton(
-                        onClick = { browser.activate(id) },
-                        modifier = Modifier.semantics { contentDescription = panelLabel }
-                    ) {
-                        Text(
-                            "№${id.number}",
-                            color = if (state.active == id) panelColor(id)
-                            else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-            Row {
-                Column {
-                    TextButton(onClick = { modeOpen = true }) {
-                        Text(stringResource(R.string.browser_display))
-                    }
-                    DropdownMenu(expanded = modeOpen, onDismissRequest = { modeOpen = false }) {
-                        DisplayMode.entries.forEach { mode ->
-                            val label = when (mode) {
-                                DisplayMode.AUTO -> R.string.browser_mode_auto
-                                DisplayMode.SINGLE -> R.string.browser_mode_single
-                                DisplayMode.DUAL -> R.string.browser_mode_dual
-                            }
-                            DropdownMenuItem(
-                                text = {
-                                    val title = stringResource(label)
-                                    Text(if (state.mode == mode) "✓ $title" else title)
-                                },
-                                onClick = {
-                                    browser.setDisplay(mode)
-                                    modeOpen = false
-                                }
-                            )
-                        }
-                    }
-                }
                 Column {
                     TextButton(onClick = {
                         sourceError = null
@@ -197,8 +183,66 @@ internal fun FileManagerScreen(browser: BrowserViewModel, modifier: Modifier = M
                         )
                     }
                 }
+                Column {
+                    TextButton(onClick = { modeOpen = true }) {
+                        Text(stringResource(R.string.browser_display))
+                    }
+                    DropdownMenu(expanded = modeOpen, onDismissRequest = { modeOpen = false }) {
+                        DisplayMode.entries.forEach { mode ->
+                            val label = when (mode) {
+                                DisplayMode.AUTO -> R.string.browser_mode_auto
+                                DisplayMode.SINGLE -> R.string.browser_mode_single
+                                DisplayMode.DUAL -> R.string.browser_mode_dual
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    val title = stringResource(label)
+                                    Text(if (state.mode == mode) "✓ $title" else title)
+                                },
+                                onClick = {
+                                    browser.setDisplay(mode)
+                                    modeOpen = false
+                                }
+                            )
+                        }
+                    }
+                }
+                Column {
+                    TextButton(onClick = { settingsOpen = true }) {
+                        Text(stringResource(R.string.browser_settings))
+                    }
+                    DropdownMenu(expanded = settingsOpen, onDismissRequest = { settingsOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.input_settings)) },
+                            onClick = { settingsOpen = false; onInputSettings() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.input_diagnostics)) },
+                            onClick = { settingsOpen = false; onDiagnostics() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.input_reset)) },
+                            onClick = { settingsOpen = false; resetOpen = true }
+                        )
+                    }
+                }
             }
         }
+            Row {
+                PanelId.entries.forEach { id ->
+                    val panelLabel = stringResource(R.string.browser_panel_number, id.number)
+                    TextButton(
+                        onClick = { browser.activate(id) },
+                        modifier = Modifier.semantics { contentDescription = panelLabel }
+                    ) {
+                        Text(
+                            "№${id.number}",
+                            color = if (state.active == id) panelColor(id)
+                            else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
         sourceError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
 
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(bottom = 4.dp)) {
