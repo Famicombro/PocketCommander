@@ -30,9 +30,12 @@ internal class BrowserViewModel(
     private val reads = mutableMapOf<PanelId, Job>()
     private var discovery: Job? = null
     private var discoveryRequest = 0L
+    private data class SelectionHold(val panel: PanelId, val location: BrowserLocation, val select: Boolean)
+    private var selectionHold: SelectionHold? = null
     private var pendingAccess: PanelId? = null
 
     fun activate(id: PanelId) {
+        if (id != state.value.active) endSelectionHold()
         mutableState.value = state.value.copy(active = id)
         initialize(id)
     }
@@ -133,6 +136,7 @@ internal class BrowserViewModel(
     fun navigate(id: PanelId, target: BrowserLocation) {
         val panel = state.value.panel(id)
         if (panel.location == target) return
+        if (id == state.value.active) endSelectionHold()
         update(id, panel.navigate(target))
         load(id)
     }
@@ -142,14 +146,79 @@ internal class BrowserViewModel(
     }
 
     fun goBack(id: PanelId) {
+        if (id == state.value.active) endSelectionHold()
         val panel = state.value.panel(id).goBack() ?: return
         update(id, panel)
         load(id)
     }
 
     fun refresh(id: PanelId) {
+        if (id == state.value.active) endSelectionHold()
         checkSources()
         load(id)
+    }
+
+    fun moveCursor(rows: List<PanelEntry>, delta: Int) {
+        val id = state.value.active
+        val panel = state.value.panel(id)
+        val index = rows.indexOfFirst { it.id == panel.cursorId }
+        val next = nextCursorIndex(index, delta, rows.size) ?: return
+        val hold = selectionHold
+        if (hold == null || hold.panel != id || hold.location != panel.location || panel.status != ReadStatus.READY) {
+            setCursor(id, rows[next].id)
+            return
+        }
+        val start = index.coerceAtLeast(0)
+        val selection = panel.selectedIds.toMutableSet()
+        for (row in minOf(start, next)..maxOf(start, next)) {
+            val file = (rows[row] as? PanelEntry.File)?.item ?: continue
+            if (hold.select) selection.add(file.resource.id) else selection.remove(file.resource.id)
+        }
+        update(id, panel.copy(cursorId = rows[next].id, selectedIds = selection))
+    }
+
+    fun setCursor(id: PanelId, key: String) {
+        val panel = state.value.panel(id)
+        if (panel.cursorId != key) update(id, panel.copy(cursorId = key))
+    }
+
+    fun openEntry(id: PanelId, entry: PanelEntry?) {
+        when (entry) {
+            PanelEntry.Parent -> goToParent(id)
+            is PanelEntry.Volume -> openVolume(id, entry.volume)
+            is PanelEntry.File -> openDirectory(id, entry.item)
+            null -> Unit
+        }
+    }
+
+    fun beginSelectionHold(id: PanelId, entry: PanelEntry?) {
+        if (id != state.value.active || selectionHold != null) return
+        val panel = state.value.panel(id)
+        val location = panel.location ?: return
+        if (panel.status != ReadStatus.READY || location == BrowserLocation.Volumes) return
+        val file = (entry as? PanelEntry.File)?.item
+        if (file != null && panel.files.none { it.resource.id == file.resource.id }) return
+        val select = file == null || file.resource.id !in panel.selectedIds
+        selectionHold = SelectionHold(id, location, select)
+        if (file != null) applySelection(id, file.resource.id, select)
+    }
+
+    fun endSelectionHold() {
+        selectionHold = null
+    }
+
+    fun toggleSelection(id: PanelId, entry: PanelEntry?) {
+        val file = (entry as? PanelEntry.File)?.item ?: return
+        val panel = state.value.panel(id)
+        val key = file.resource.id
+        if (panel.status != ReadStatus.READY || panel.files.none { it.resource.id == key }) return
+        applySelection(id, key, key !in panel.selectedIds)
+    }
+
+    private fun applySelection(id: PanelId, key: String, selected: Boolean) {
+        val panel = state.value.panel(id)
+        val selection = if (selected) panel.selectedIds + key else panel.selectedIds - key
+        update(id, panel.copy(selectedIds = selection))
     }
 
     fun rememberPosition(id: PanelId, location: BrowserLocation, request: Long, position: ListPosition) {
@@ -171,6 +240,7 @@ internal class BrowserViewModel(
             ?: BrowserLocation.Volumes
 
     private fun invalidate(id: PanelId, status: ReadStatus) {
+        if (id == state.value.active) endSelectionHold()
         reads.remove(id)?.cancel()
         val panel = state.value.panel(id)
         update(id, panel.copy(request = panel.request + 1, status = status, files = emptyList()))

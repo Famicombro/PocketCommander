@@ -57,7 +57,11 @@ internal sealed interface BrowserLocation {
 
 internal data class ListPosition(val firstVisibleId: String, val offset: Int)
 
-internal data class BrowserVisit(val location: BrowserLocation, val position: ListPosition? = null)
+internal data class BrowserVisit(
+    val location: BrowserLocation,
+    val position: ListPosition? = null,
+    val cursorId: String? = null
+)
 
 internal enum class ReadStatus { LOADING, READY, NO_ACCESS, UNAVAILABLE, ERROR }
 
@@ -68,28 +72,43 @@ internal data class PanelState(
     val status: ReadStatus = ReadStatus.LOADING,
     val request: Long = 0,
     val cursorId: String? = null,
-    val selectedIds: Set<String> = emptySet()
+    val selectedIds: Set<String> = emptySet(),
+    private val lastVisits: Map<BrowserLocation, BrowserVisit> = emptyMap()
 ) {
     val location: BrowserLocation? get() = visit?.location
 
     fun navigate(target: BrowserLocation): PanelState {
-        val previous = history.lastOrNull { it.location == target }
+        val previous = lastVisits[target] ?: history.lastOrNull { it.location == target }
         return copy(
             visit = previous ?: BrowserVisit(target),
-            history = (history + listOfNotNull(visit)).takeLast(64),
-            cursorId = null,
-            selectedIds = emptySet()
+            history = (history + listOfNotNull(visit?.copy(cursorId = cursorId))).takeLast(64),
+            cursorId = previous?.cursorId,
+            selectedIds = emptySet(),
+            lastVisits = saveVisit()
         )
     }
 
     fun goBack(): PanelState? {
-        val previous = history.lastOrNull() ?: return null
-        return copy(visit = previous, history = history.dropLast(1), cursorId = null, selectedIds = emptySet())
+        val entry = history.lastOrNull() ?: return null
+        val previous = lastVisits[entry.location] ?: entry
+        return copy(visit = previous, history = history.dropLast(1), cursorId = previous.cursorId, selectedIds = emptySet(), lastVisits = saveVisit())
+    }
+
+    private fun saveVisit(): Map<BrowserLocation, BrowserVisit> {
+        val current = visit ?: return lastVisits
+        val updated = (lastVisits - current.location) + (current.location to current.copy(cursorId = cursorId))
+        return if (updated.size > 64) updated - updated.keys.first() else updated
     }
 
     fun complete(expectedRequest: Long, items: List<FileItem>, readStatus: ReadStatus): PanelState {
         if (request != expectedRequest) return this
-        return copy(files = items, status = readStatus)
+        val existing = if (selectedIds.isEmpty()) emptySet() else
+            items.asSequence().map { it.resource.id }.filter { it in selectedIds }.toSet()
+        return copy(
+            files = items,
+            status = readStatus,
+            selectedIds = if (readStatus == ReadStatus.READY) existing else selectedIds
+        )
     }
 }
 

@@ -9,13 +9,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,8 +39,34 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
     val custom = profile?.let(input.layout::overrides).orEmpty()
     val learning = input.learning
 
-    BackHandler {
-        input.show(if (learning != null) InputMode.SETTINGS else InputMode.BROWSER)
+    fun back() {
+        when {
+            input.learning != null -> input.show(InputMode.SETTINGS)
+            chooseDevice -> chooseDevice = false
+            else -> input.show(InputMode.BROWSER)
+        }
+    }
+
+    BackHandler(onBack = ::back)
+    DisposableEffect(input) {
+        input.onSettingsBack = ::back
+        onDispose { input.onSettingsBack = null }
+    }
+
+    if (chooseDevice) {
+        Column(modifier.fillMaxSize().padding(8.dp)) {
+            Text(stringResource(R.string.input_choose_device), style = MaterialTheme.typography.titleLarge)
+            LazyColumn(Modifier.weight(1f, fill = false)) {
+                items(devices, key = { it.deviceId }) { device ->
+                    TextButton(onClick = {
+                        selected = device.profile
+                        chooseDevice = false
+                    }) { Text("${device.name} · ${device.deviceId}") }
+                }
+            }
+            TextButton(onClick = { chooseDevice = false }) { Text(stringResource(android.R.string.cancel)) }
+        }
+        return
     }
 
     if (learning != null) {
@@ -76,23 +101,16 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
 
     Column(modifier.fillMaxSize().padding(horizontal = 8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = { input.show(InputMode.BROWSER) }) { Text(stringResource(R.string.input_done)) }
+            Text(
+                stringResource(R.string.input_settings),
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
             TextButton(onClick = { input.show(InputMode.DIAGNOSTICS) }) { Text(stringResource(R.string.input_diagnostics)) }
         }
         Column {
             TextButton(onClick = { chooseDevice = true }, enabled = devices.isNotEmpty()) {
                 Text(current?.let { "${it.name} · ${it.deviceId}" } ?: stringResource(R.string.input_no_device))
-            }
-            DropdownMenu(expanded = chooseDevice, onDismissRequest = { chooseDevice = false }) {
-                devices.forEach {
-                    DropdownMenuItem(
-                        text = { Text("${it.name} · ${it.deviceId}") },
-                        onClick = {
-                            selected = it.profile
-                            chooseDevice = false
-                        }
-                    )
-                }
             }
         }
         TextButton(onClick = { profile?.let(input::resetLayout) }, enabled = profile != null) {
@@ -102,6 +120,11 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
             items(InputAction.entries, key = { it.name }) { action ->
                 val binding = if (action in custom) custom[action] else defaultBindings[action]
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(
+                stringResource(R.string.input_settings),
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
                     Column(Modifier.weight(1f)) {
                         TextButton(onClick = { input.learn(action) }) { Text(stringResource(action.label)) }
                         Text(

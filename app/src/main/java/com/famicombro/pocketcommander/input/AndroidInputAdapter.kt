@@ -18,14 +18,40 @@ internal data class ConnectedController(val profile: ControllerProfile, val name
 internal data class DiagnosticEvent(val details: String, val actions: List<InputAction> = emptyList())
 
 internal class AndroidInputAdapter(
-    context: Context,
-    perform: (InputAction) -> Boolean
+    context: Context
 ) : InputManager.InputDeviceListener {
     private val manager = context.getSystemService(InputManager::class.java)
     private val store = InputBindingStore(context)
-    private val router = InputRouter(store.load(), perform)
+    var browserHandler: ((InputAction) -> Boolean)? = null
+    var onSelectionEnded: (() -> Unit)? = null
+    var onSettingsBack: (() -> Unit)? = null
+    private var diagnosticsReturn = InputMode.SETTINGS
+    private var diagnosticBackPending = false
+
+    private val router = InputRouter(store.load()) { action ->
+        when (mode) {
+            InputMode.BROWSER -> browserHandler?.invoke(action) == true
+            InputMode.SETTINGS -> if (action == InputAction.BACK) {
+                onSettingsBack?.invoke() ?: show(InputMode.BROWSER)
+                true
+            } else false
+            InputMode.DIAGNOSTICS -> if (action == InputAction.BACK) {
+                diagnosticBackPending = true
+                true
+            } else false
+            InputMode.LEARNING -> false
+        }
+    }
+    init {
+        router.onActionReleased = { action ->
+            if (action == InputAction.SELECT) onSelectionEnded?.invoke()
+            if (action == InputAction.BACK && diagnosticBackPending) closeDiagnostics()
+        }
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private data class AxisKey(val device: Int, val source: Int, val axis: Int)
+    private val backPair = BackKeyPair()
     private val axes = mutableMapOf<AxisKey, AxisLatch>()
     private val consumedAxes = mutableSetOf<AxisKey>()
     private var installedWindow: Window? = null
@@ -76,7 +102,10 @@ internal class AndroidInputAdapter(
     }
 
     fun dispose() {
+        browserHandler = null
+        onSettingsBack = null
         reset()
+        onSelectionEnded = null
         manager?.unregisterInputDeviceListener(this)
         installedWindow?.let { window ->
             if (window.callback === interceptor) window.callback = original
@@ -87,6 +116,11 @@ internal class AndroidInputAdapter(
     }
 
     fun show(newMode: InputMode) {
+        if (newMode != mode) {
+            if (newMode == InputMode.DIAGNOSTICS) diagnosticsReturn = mode
+            diagnosticBackPending = false
+            onSelectionEnded?.invoke()
+        }
         mode = newMode
         router.mode = newMode
         stopRepeat()
@@ -124,6 +158,8 @@ internal class AndroidInputAdapter(
 
     fun resetLayout(profile: ControllerProfile) = save(layout.reset(profile))
 
+    fun closeDiagnostics() = show(diagnosticsReturn)
+
     fun observeSystemBack() {
         if (mode == InputMode.DIAGNOSTICS) log("Android Back callback", emptyList())
     }
@@ -134,6 +170,11 @@ internal class AndroidInputAdapter(
         diagnostics = emptyList()
     }
 
+    fun stopRepeating() {
+        router.stopRepeating()
+        stopRepeat()
+    }
+
     private fun save(value: InputLayout) {
         layout = value
         router.layout = value
@@ -141,6 +182,7 @@ internal class AndroidInputAdapter(
     }
 
     private fun handleKey(event: KeyEvent): Boolean {
+        val recording = mode == InputMode.DIAGNOSTICS
         val device = event.device
         val profile = device?.takeUnless { it.isVirtual }?.profile()
         val binding = InputBinding(event.source, key = event.keyCode, scan = event.scanCode)
@@ -157,8 +199,16 @@ internal class AndroidInputAdapter(
         } else {
             InputResult(false, null)
         }
+        val hardwareKey = BackKeyPair.HardwareKey(event.deviceId, event.scanCode, event.eventTime)
+        if (result.consumed && result.action == InputAction.BACK && down && event.repeatCount == 0 &&
+            mode != InputMode.LEARNING
+        ) {
+            backPair.remember(hardwareKey)
+        }
+        val handledBackAlias = event.keyCode == KeyEvent.KEYCODE_BACK && (down || up) &&
+            backPair.consume(hardwareKey, down)
         if (candidate == null && !ambiguous) candidate = result.candidate
-        if (mode == InputMode.DIAGNOSTICS) {
+        if (recording) {
             log(
                 "KeyEvent · ${device?.description(event.deviceId) ?: "Device ID ${event.deviceId}"}\n" +
                     "${KeyEvent.keyCodeToString(event.keyCode)} (${event.keyCode}) · ScanCode ${event.scanCode}" +
@@ -171,7 +221,7 @@ internal class AndroidInputAdapter(
             )
         }
         scheduleRepeat()
-        return result.consumed
+        return result.consumed || handledBackAlias
     }
 
     private fun handleMotion(event: MotionEvent): Boolean {
@@ -256,7 +306,10 @@ internal class AndroidInputAdapter(
     }
 
     fun reset(device: Int? = null) {
+        diagnosticBackPending = false
+        onSelectionEnded?.invoke()
         router.reset(device)
+        backPair.reset(device)
         axes.keys.removeAll { device == null || it.device == device }
         consumedAxes.removeAll { device == null || it.device == device }
         if (!router.hasRepeat()) stopRepeat()

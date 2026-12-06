@@ -1,0 +1,128 @@
+package com.famicombro.pocketcommander.ui
+
+import android.view.KeyEvent
+import android.view.MotionEvent
+import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
+import com.famicombro.pocketcommander.input.BackKeyPair
+import com.famicombro.pocketcommander.input.ControllerProfile
+import com.famicombro.pocketcommander.input.InputAction
+import com.famicombro.pocketcommander.input.InputBinding
+import com.famicombro.pocketcommander.input.InputLayout
+import com.famicombro.pocketcommander.input.InputPress
+import com.famicombro.pocketcommander.input.InputRouter
+import com.famicombro.pocketcommander.model.FileItem
+import com.famicombro.pocketcommander.model.LocalResource
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import org.junit.Assert.*
+import org.junit.Test
+
+class BrowserControlsTest {
+    private val first = PanelId.FIRST
+    private val second = PanelId.SECOND
+
+    private fun directory(name: String) = FileItem(LocalResource(name, name, true, null, null, null))
+
+    @Test
+    fun distinctButtonsAreConsumedAndSelectDoesNotOpen() {
+        val actions = mutableListOf<BrowserCommand>()
+        val router = InputRouter(InputLayout()) {
+            actions.add(browserCommand(it, menuOpen = false))
+            true
+        }
+        val controller = ControllerProfile("Retroid", 8226, 12289)
+        val keys = listOf(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_X,
+            KeyEvent.KEYCODE_BUTTON_Y)
+        for ((i, key) in keys.withIndex()) {
+            val press = InputPress(1, controller, InputBinding(0x501, key, 304 + i))
+            assertTrue(router.handle(press, true, 0, i * 100L).consumed)
+            assertTrue(router.handle(press, true, 1, i * 100L + 10).consumed)
+            assertTrue(router.handle(press, false, 0, i * 100L + 20).consumed)
+        }
+        assertEquals(
+            listOf(BrowserCommand.OPEN, BrowserCommand.HISTORY, BrowserCommand.CONTEXT_MENU, BrowserCommand.SELECT),
+            actions
+        )
+    }
+
+    @Test
+    fun onlyAConfirmedHardwareBackAliasIsConsumed() {
+        val pair = BackKeyPair()
+        pair.remember(BackKeyPair.HardwareKey(8, 305, 100))
+        assertFalse(pair.consume(BackKeyPair.HardwareKey(8, 158, 110), true))
+        assertFalse(pair.consume(BackKeyPair.HardwareKey(2, 305, 110), true))
+        assertTrue(pair.consume(BackKeyPair.HardwareKey(8, 305, 110), true))
+        assertTrue(pair.consume(BackKeyPair.HardwareKey(8, 305, 400), false))
+        assertFalse(pair.consume(BackKeyPair.HardwareKey(8, 305, 500), true))
+    }
+
+    @Test
+    fun aRemappedTriggerWithDigitalAndAnalogEventsRunsOnce() {
+        val profile = ControllerProfile("Retroid", 8226, 12289)
+        val digital = InputBinding(0x501, KeyEvent.KEYCODE_BUTTON_R2, 313)
+        val analog = InputBinding(0x1000010, axis = MotionEvent.AXIS_RTRIGGER, direction = 1)
+        val actions = mutableListOf<InputAction>()
+        val layout = InputLayout().assign(profile, InputAction.SELECT, analog)
+        val router = InputRouter(layout) { actions.add(it) }
+        val press = InputPress(4, profile, digital)
+        assertTrue(router.handle(press, true, 0, 0).consumed)
+        assertTrue(router.handle(press.copy(binding = analog), true, 0, 2).consumed)
+        assertTrue(router.handle(press, false, 0, 4).consumed)
+        assertTrue(router.handle(press.copy(binding = analog), false, 0, 6).consumed)
+        assertEquals(listOf(InputAction.SELECT), actions)
+    }
+
+    @Test
+    fun pagesClampAndMenuRoutesOnlyMenuCommands() {
+        assertEquals(9, nextCursorIndex(7, 4, 10))
+        assertEquals(0, nextCursorIndex(3, -6, 10))
+        assertNull(nextCursorIndex(0, 5, 0))
+        assertEquals(BrowserCommand.MENU_DOWN, browserCommand(InputAction.PAGE_DOWN, menuOpen = true))
+        assertEquals(BrowserCommand.MENU_OPEN, browserCommand(InputAction.OPEN, menuOpen = true))
+        assertEquals(BrowserCommand.MENU_CLOSE, browserCommand(InputAction.BACK, menuOpen = true))
+        assertEquals(BrowserCommand.NONE, browserCommand(InputAction.SELECT, menuOpen = true))
+        assertEquals(BrowserCommand.NONE, browserCommand(InputAction.PANEL_TWO, menuOpen = true))
+    }
+
+    @Test
+    fun twoPanelsKeepTheirOwnCursorAndSelectionAndRefreshPrunesMissingEntries() = runBlocking {
+        var items = listOf(directory("one"), directory("two"))
+        val browser = BrowserViewModel(
+            readDirectory = { Result.success(items) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this
+        )
+        browser.navigate(first, BrowserLocation.Private())
+        browser.navigate(second, BrowserLocation.Private())
+        yield()
+        val entry = PanelEntry.File(items[1])
+        browser.setCursor(first, entry.id)
+        browser.toggleSelection(first, entry)
+        browser.toggleSelection(first, PanelEntry.Parent)
+        browser.setCursor(second, PanelEntry.File(items[0]).id)
+        assertEquals(setOf("two"), browser.state.value.first.selectedIds)
+        assertEquals(emptySet<String>(), browser.state.value.second.selectedIds)
+        assertEquals("file:two", browser.state.value.first.cursorId)
+        assertEquals("file:one", browser.state.value.second.cursorId)
+
+        items = items.take(1)
+        browser.refresh(first)
+        yield()
+        assertTrue(browser.state.value.first.selectedIds.isEmpty())
+        assertEquals("file:one", browser.state.value.second.cursorId)
+    }
+
+    @Test
+    fun cursorReturnsWhenOpeningAVisitedDirectoryAgain() {
+        val root = BrowserLocation.Private()
+        val child = BrowserLocation.Private(listOf("folder"))
+        val start = PanelState(visit = BrowserVisit(root), cursorId = "file:folder")
+        val entered = start.navigate(child).copy(cursorId = "file:saved")
+        val back = entered.goBack()!!
+        assertEquals("file:folder", back.cursorId)
+        assertEquals("file:saved", back.navigate(child).cursorId)
+        assertNull(back.goBack())
+    }
+}

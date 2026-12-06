@@ -20,7 +20,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.input.AndroidInputAdapter
-import com.famicombro.pocketcommander.input.InputMode
 
 @Composable
 internal fun InputDiagnosticsScreen(input: AndroidInputAdapter, modifier: Modifier = Modifier) {
@@ -29,12 +28,11 @@ internal fun InputDiagnosticsScreen(input: AndroidInputAdapter, modifier: Modifi
     val reportTitle = stringResource(R.string.input_diagnostics)
     BackHandler {
         input.observeSystemBack()
-        input.show(InputMode.SETTINGS)
+        input.closeDiagnostics()
     }
 
     Column(modifier.fillMaxSize().padding(horizontal = 8.dp)) {
         Row {
-            TextButton(onClick = { input.show(InputMode.SETTINGS) }) { Text(stringResource(R.string.input_back)) }
             TextButton(onClick = input::clearDiagnostics, enabled = log.isNotEmpty()) {
                 Text(stringResource(R.string.input_clear))
             }

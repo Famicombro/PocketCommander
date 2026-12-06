@@ -17,14 +17,12 @@ import androidx.lifecycle.ViewModelProvider
 import com.famicombro.pocketcommander.filesystem.FileSystemService
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
 import com.famicombro.pocketcommander.input.AndroidInputAdapter
-import com.famicombro.pocketcommander.input.InputAction
 import com.famicombro.pocketcommander.input.InputMode
 import com.famicombro.pocketcommander.ui.InputDiagnosticsScreen
 import com.famicombro.pocketcommander.ui.InputSettingsScreen
 import com.famicombro.pocketcommander.ui.BrowserLocation
 import com.famicombro.pocketcommander.ui.BrowserViewModel
 import com.famicombro.pocketcommander.ui.FileManagerScreen
-import com.famicombro.pocketcommander.ui.PanelId
 import com.famicombro.pocketcommander.ui.theme.PocketCommanderTheme
 
 class MainActivity : ComponentActivity() {
@@ -60,26 +58,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        input = AndroidInputAdapter(applicationContext) { action ->
-            val panel = when (action) {
-                InputAction.PANEL_ONE -> PanelId.FIRST
-                InputAction.PANEL_TWO -> PanelId.SECOND
-                else -> null
-            }
-            panel?.let(browser::activate)
-            panel != null
-        }
+        input = AndroidInputAdapter(applicationContext)
         setContent {
             PocketCommanderTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                     val modifier = Modifier.padding(innerPadding)
                     when (input.mode) {
-                        InputMode.BROWSER -> FileManagerScreen(
-                            browser, modifier,
-                            onInputSettings = { input.show(InputMode.SETTINGS) },
-                            onDiagnostics = { input.show(InputMode.DIAGNOSTICS) },
-                            onResetInput = input::resetAllLayouts
-                        )
+                        InputMode.BROWSER -> FileManagerScreen(browser, modifier, input, onExit = ::finish)
                         InputMode.SETTINGS, InputMode.LEARNING -> InputSettingsScreen(input, modifier)
                         InputMode.DIAGNOSTICS -> InputDiagnosticsScreen(input, modifier)
                     }

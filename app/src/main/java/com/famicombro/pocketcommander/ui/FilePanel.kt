@@ -1,32 +1,50 @@
 package com.famicombro.pocketcommander.ui
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.stopScroll
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.SharedVolume
 import com.famicombro.pocketcommander.filesystem.formatFileSize
-import com.famicombro.pocketcommander.model.FileItem
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 
 internal fun panelColor(id: PanelId): Color =
     if (id == PanelId.FIRST) Color(0xFF2979D1) else Color(0xFFD7474D)
@@ -36,105 +54,159 @@ internal fun FilePanel(
     id: PanelId,
     state: PanelState,
     active: Boolean,
+    inputBlocked: Boolean,
+    entries: List<PanelEntry>,
     volumes: List<SharedVolume>,
     volumeStatus: ReadStatus,
     legacyUnavailable: Boolean,
     onActivate: () -> Unit,
-    onParent: () -> Unit,
-    onDirectory: (FileItem) -> Unit,
-    onVolume: (SharedVolume) -> Unit,
+    onOpen: (PanelEntry) -> Unit,
+    onToggleSelection: (PanelEntry.File) -> Unit,
+    onContext: (PanelEntry.File) -> Unit,
+    onKeepCursorVisible: (String) -> Unit,
+    onVisibleCount: (Int) -> Unit,
     onPosition: (BrowserLocation, Long, ListPosition) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val location = state.location
     val isVolumes = location == BrowserLocation.Volumes
     val status = if (isVolumes) volumeStatus else state.status
-    val parent = location?.parent() != null
-    val keys = remember(parent, isVolumes, volumes, state.files) {
-        buildList {
-            if (parent) add("parent")
-            if (isVolumes) volumes.forEach { add("volume:${it.root.path}") }
-            else state.files.forEach { add("file:${it.resource.id}") }
-        }
-    }
-
     Column(
         modifier.fillMaxHeight()
             .border(if (active) 2.dp else 1.dp, panelColor(id))
             .padding(6.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth().clickable(onClick = onActivate).padding(vertical = 4.dp)
-        ) {
+        Row(Modifier.fillMaxWidth().clickable(onClick = onActivate).padding(vertical = 4.dp)) {
             Text("№${id.number}  ", color = panelColor(id))
-            Text(
-                text = locationLabel(location),
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            Text(locationLabel(location), style = MaterialTheme.typography.titleSmall, maxLines = 2,
+                overflow = TextOverflow.Ellipsis)
         }
 
         when (status) {
             ReadStatus.LOADING -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            ReadStatus.NO_ACCESS -> Text(
-                stringResource(
-                    if (legacyUnavailable && isVolumes) R.string.legacy_storage_unavailable
-                    else if (isVolumes || location is BrowserLocation.Shared)
-                        R.string.shared_storage_permission_required
-                    else R.string.browser_directory_no_access
-                )
-            )
-            ReadStatus.UNAVAILABLE -> Text(
-                stringResource(
-                    if (location is BrowserLocation.Shared) R.string.shared_volume_unavailable
-                    else R.string.browser_directory_unavailable
-                )
-            )
-            ReadStatus.ERROR -> Text(
-                stringResource(if (isVolumes) R.string.storage_discovery_error else R.string.browser_read_error)
-            )
+            ReadStatus.NO_ACCESS -> Text(stringResource(when {
+                legacyUnavailable && isVolumes -> R.string.legacy_storage_unavailable
+                isVolumes || location is BrowserLocation.Shared -> R.string.shared_storage_permission_required
+                else -> R.string.browser_directory_no_access
+            }))
+            ReadStatus.UNAVAILABLE -> Text(stringResource(
+                if (location is BrowserLocation.Shared) R.string.shared_volume_unavailable
+                else R.string.browser_directory_unavailable
+            ))
+            ReadStatus.ERROR -> Text(stringResource(
+                if (isVolumes) R.string.storage_discovery_error else R.string.browser_read_error
+            ))
             ReadStatus.READY -> Unit
         }
         if (status != ReadStatus.READY || location == null) {
-            if (parent) BrowserRow("..", true, onClick = onParent)
+            if (location?.parent() != null) BrowserRow("..", true) { onOpen(PanelEntry.Parent) }
             return
         }
 
         key(location, state.request) {
             val position = state.visit?.position
-            val restoredIndex = remember(keys) { keys.indexOf(position?.firstVisibleId) }
+            val restoredIndex = remember(entries) { entries.indexOfFirst { it.id == position?.firstVisibleId } }
             val listState = rememberLazyListState(
                 initialFirstVisibleItemIndex = restoredIndex.coerceAtLeast(0),
                 initialFirstVisibleItemScrollOffset = if (restoredIndex >= 0) position?.offset ?: 0 else 0
             )
-            LaunchedEffect(listState, keys) {
+            val activeNow by rememberUpdatedState(active && !inputBlocked)
+            LaunchedEffect(inputBlocked) { if (inputBlocked) listState.stopScroll() }
+            val cursorNow by rememberUpdatedState(state.cursorId)
+            val index = entries.indexOfFirst { it.id == state.cursorId }
+            val renderedCursor = if (index >= 0) index else restoredIndex.coerceAtLeast(0)
+            LaunchedEffect(listState, entries) {
                 snapshotFlow {
-                    keys.getOrNull(listState.firstVisibleItemIndex)?.let {
-                        ListPosition(it, listState.firstVisibleItemScrollOffset)
+                    val info = listState.layoutInfo
+                    val position = entries.getOrNull(listState.firstVisibleItemIndex)?.let {
+                        ListPosition(it.id, listState.firstVisibleItemScrollOffset)
                     }
-                }.collect { position ->
+                    val count = info.visibleItemsInfo.count {
+                        it.offset >= info.viewportStartOffset && it.offset + it.size <= info.viewportEndOffset
+                    }
+                    position to count
+                }.collect { (position, count) ->
+                    onVisibleCount(count)
                     if (position != null) onPosition(location, state.request, position)
                 }
             }
 
-            LazyColumn(state = listState) {
-                if (parent) item(key = "parent") { BrowserRow("..", true, onClick = onParent) }
-                if (isVolumes) {
-                    itemsIndexed(volumes, key = { index, _ -> keys[index] }) { _, volume ->
-                        val label = if (volume.readOnly) stringResource(R.string.read_only_volume, volume.label)
-                        else volume.label
-                        BrowserRow(label, true) { onVolume(volume) }
-                    }
-                    if (volumes.isEmpty()) item { BrowserRow(stringResource(R.string.no_shared_volumes)) }
+            LaunchedEffect(active, inputBlocked, entries, state.cursorId) {
+                if (!active || inputBlocked || entries.isEmpty()) return@LaunchedEffect
+                if (index < 0) {
+                    entries.getOrNull(renderedCursor)?.let { onKeepCursorVisible(it.id) }
                 } else {
-                    itemsIndexed(state.files, key = { index, _ -> keys[index + if (parent) 1 else 0] }) { _, file ->
-                        val size = remember(file.size) { file.size?.let(::formatFileSize) }
-                        BrowserRow(file.name, file.isDirectory, size) {
-                            if (file.isDirectory) onDirectory(file) else onActivate()
+                    val layout = snapshotFlow { listState.layoutInfo }
+                        .first { it.visibleItemsInfo.isNotEmpty() }
+                    var viewport = layout
+                    var row = viewport.visibleItemsInfo.firstOrNull { it.index == index }
+                    if (row == null) {
+                        val page = viewport.visibleItemsInfo.count {
+                            it.offset >= viewport.viewportStartOffset &&
+                                it.offset + it.size <= viewport.viewportEndOffset
+                        }
+                        val start = if (index < listState.firstVisibleItemIndex) index
+                        else (index - (page - 1).coerceAtLeast(0)).coerceAtLeast(0)
+                        listState.scrollToItem(start)
+                        viewport = listState.layoutInfo
+                        row = viewport.visibleItemsInfo.firstOrNull { it.index == index }
+                    }
+                    if (row == null) {
+                        listState.scrollToItem(index)
+                    } else {
+                        val adjustment = when {
+                            row.offset < viewport.viewportStartOffset -> row.offset - viewport.viewportStartOffset
+                            row.offset + row.size > viewport.viewportEndOffset ->
+                                row.offset + row.size - viewport.viewportEndOffset
+                            else -> 0
+                        }
+                        if (adjustment != 0) listState.scrollBy(adjustment.toFloat())
+                    }
+                }
+            }
+
+            LaunchedEffect(listState, entries) {
+                listState.interactionSource.interactions.collectLatest { interaction ->
+                    if (interaction is DragInteraction.Stop || interaction is DragInteraction.Cancel) {
+                        withFrameNanos { }
+                        snapshotFlow { listState.isScrollInProgress }.first { !it }
+                        if (!activeNow) return@collectLatest
+                        val visible = listState.layoutInfo.visibleItemsInfo
+                        val current = entries.indexOfFirst { it.id == cursorNow }
+                        if (visible.none { it.index == current }) {
+                            entries.getOrNull(listState.firstVisibleItemIndex)?.let { onKeepCursorVisible(it.id) }
                         }
                     }
-                    if (state.files.isEmpty()) item { BrowserRow(stringResource(R.string.browser_empty)) }
+                }
+            }
+
+            LazyColumn(state = listState) {
+                items(entries, key = { it.id }) { entry ->
+                    val cursor = active && entries.getOrNull(renderedCursor)?.id == entry.id
+                    when (entry) {
+                        PanelEntry.Parent -> BrowserRow("..", true, cursor = cursor) { onOpen(entry) }
+                        is PanelEntry.Volume -> {
+                            val volume = entry.volume
+                            val label = if (volume.readOnly) stringResource(R.string.read_only_volume, volume.label)
+                            else volume.label
+                            BrowserRow(label, true, cursor = cursor) { onOpen(entry) }
+                        }
+                        is PanelEntry.File -> {
+                            val file = entry.item
+                            val size = remember(file.size) { file.size?.let(::formatFileSize) }
+                            BrowserRow(
+                                file.name, file.isDirectory, size, cursor,
+                                selected = file.resource.id in state.selectedIds,
+                                onToggleSelection = { onToggleSelection(entry) },
+                                onLongPress = { onContext(entry) }
+                            ) { onOpen(entry) }
+                        }
+                    }
+                }
+                if (isVolumes && volumes.isEmpty()) {
+                    item { BrowserRow(stringResource(R.string.no_shared_volumes)) }
+                } else if (!isVolumes && state.files.isEmpty()) {
+                    item { BrowserRow(stringResource(R.string.browser_empty)) }
                 }
             }
         }
@@ -157,22 +229,85 @@ private fun BrowserRow(
     title: String,
     directory: Boolean = false,
     details: String? = null,
+    cursor: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelection: (() -> Unit)? = null,
+    onLongPress: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
     val row = Modifier.fillMaxWidth()
-    Row(
-        modifier = (if (onClick == null) row else row.clickable(onClick = onClick))
-            .padding(horizontal = 4.dp, vertical = 7.dp)
-    ) {
-        Text(
-            text = title,
-            modifier = Modifier.weight(1f),
-            style = if (directory) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        if (details != null) {
-            Text(details, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.bodySmall)
+        .then(if (cursor) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+    Row(row, verticalAlignment = Alignment.CenterVertically) {
+        if (onToggleSelection != null) {
+            val label = stringResource(R.string.browser_select_item, title)
+            Box(
+                Modifier.size(48.dp)
+                    .combinedClickable(onClick = onToggleSelection, onLongClick = onLongPress)
+                    .semantics {
+                        contentDescription = label
+                        this.selected = selected
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                EntryIcon(directory, selected)
+            }
         }
+        val content = Modifier.weight(1f)
+        Row(
+            (if (onClick == null) content else content.combinedClickable(
+                onClick = onClick, onLongClick = onLongPress
+            )).padding(horizontal = 4.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                style = if (directory) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (details != null) {
+                Text(details, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EntryIcon(directory: Boolean, selected: Boolean) {
+    val ink = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val outline = Path().apply {
+            when {
+                selected -> {
+                    moveTo(w * 0.15f, h * 0.52f)
+                    lineTo(w * 0.40f, h * 0.76f)
+                    lineTo(w * 0.86f, h * 0.24f)
+                }
+                directory -> {
+                    moveTo(w * 0.09f, h * 0.24f)
+                    lineTo(w * 0.41f, h * 0.24f)
+                    lineTo(w * 0.51f, h * 0.37f)
+                    lineTo(w * 0.91f, h * 0.37f)
+                    lineTo(w * 0.91f, h * 0.80f)
+                    lineTo(w * 0.09f, h * 0.80f)
+                    close()
+                }
+                else -> {
+                    moveTo(w * 0.24f, h * 0.12f)
+                    lineTo(w * 0.61f, h * 0.12f)
+                    lineTo(w * 0.79f, h * 0.32f)
+                    lineTo(w * 0.79f, h * 0.88f)
+                    lineTo(w * 0.24f, h * 0.88f)
+                    close()
+                    moveTo(w * 0.60f, h * 0.12f)
+                    lineTo(w * 0.60f, h * 0.33f)
+                    lineTo(w * 0.79f, h * 0.33f)
+                }
+            }
+        }
+        drawPath(outline, ink, style = Stroke(if (selected) 2.4.dp.toPx() else 1.5.dp.toPx()))
     }
 }

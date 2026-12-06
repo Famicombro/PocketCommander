@@ -15,16 +15,18 @@ internal class InputRouter(
         val bindings: MutableSet<InputBinding>,
         val action: InputAction?,
         val consumed: Boolean,
-        var nextRepeat: Long?
+        var nextRepeat: Long?,
+        val executed: Boolean = false
     )
 
     private data class Released(val press: InputPress, val consumed: Boolean, val time: Long)
 
     private val held = mutableListOf<Held>()
     private val released = mutableListOf<Released>()
+    var onActionReleased: ((InputAction) -> Unit)? = null
     var mode: InputMode = InputMode.BROWSER
         set(value) {
-            if (value != field) held.forEach { it.nextRepeat = null }
+            if (value != field) stopRepeating()
             field = value
         }
 
@@ -40,6 +42,7 @@ internal class InputRouter(
             if (active.bindings.remove(press.binding) && active.bindings.isEmpty()) {
                 held.remove(active)
                 released.add(Released(press, active.consumed, time))
+                notifyRelease(active)
             }
             return InputResult(active.consumed || isolated, active.action)
         }
@@ -57,10 +60,18 @@ internal class InputRouter(
             return InputResult(alias.consumed || isolated, action)
         }
 
-        val executed = mode == InputMode.BROWSER && action != null && perform(action)
+        val canExecute = mode == InputMode.BROWSER ||
+            ((mode == InputMode.SETTINGS || mode == InputMode.DIAGNOSTICS) && action == InputAction.BACK)
+        if (canExecute && action == InputAction.SELECT &&
+            held.any { it.executed && it.action == InputAction.SELECT }
+        ) {
+            held.add(Held(press, mutableSetOf(press.binding), action, consumed = true, nextRepeat = null, executed = true))
+            return InputResult(true, action)
+        }
+        val executed = canExecute && action != null && perform(action)
         val consumed = isolated || executed
         val next = if (executed && action?.repeatable == true) time + 350 else null
-        held.add(Held(press, mutableSetOf(press.binding), action, consumed, next))
+        held.add(Held(press, mutableSetOf(press.binding), action, consumed, next, executed))
         val candidate = if (mode == InputMode.LEARNING && press.profile != null) press else null
         return InputResult(consumed, action, candidate)
     }
@@ -75,11 +86,22 @@ internal class InputRouter(
         }
     }
 
+    fun stopRepeating() = held.forEach { it.nextRepeat = null }
+
     fun hasRepeat(): Boolean = held.any { it.nextRepeat != null }
 
     fun reset(device: Int? = null) {
-        held.removeAll { device == null || it.press.device == device }
+        val removed = held.filter { device == null || it.press.device == device }
+        held.removeAll(removed.toSet())
         released.removeAll { device == null || it.press.device == device }
+        removed.distinctBy { it.action to it.executed }.forEach(::notifyRelease)
+    }
+
+    private fun notifyRelease(press: Held) {
+        val action = press.action ?: return
+        if (press.executed && held.none { it.executed && it.action == action }) {
+            onActionReleased?.invoke(action)
+        }
     }
 }
 
@@ -107,5 +129,37 @@ internal class AxisLatch {
             direction = 0
         }
         return direction
+    }
+}
+
+/** Only a matching hardware scan can be an alias of an already handled Back press. */
+internal class BackKeyPair {
+    private var original: HardwareKey? = null
+    private var alias: HardwareKey? = null
+
+    data class HardwareKey(val device: Int, val scan: Int, val time: Long)
+
+    fun remember(key: HardwareKey) {
+        if (key.scan != 0) original = key
+    }
+
+    fun consume(key: HardwareKey, down: Boolean): Boolean {
+        fun HardwareKey.matches() = device == key.device && scan != 0 && scan == key.scan
+        if (!down) {
+            if (alias?.matches() != true) return false
+            alias = null
+            return true
+        }
+        if (alias?.matches() == true) return true
+        val earlier = original ?: return false
+        if (!earlier.matches() || key.time - earlier.time !in 0L..150L) return false
+        original = null
+        alias = key
+        return true
+    }
+
+    fun reset(device: Int?) {
+        if (device == null || original?.device == device) original = null
+        if (device == null || alias?.device == device) alias = null
     }
 }

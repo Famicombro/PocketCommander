@@ -1,0 +1,90 @@
+package com.famicombro.pocketcommander.ui
+
+import com.famicombro.pocketcommander.filesystem.SharedVolume
+import com.famicombro.pocketcommander.input.InputAction
+import com.famicombro.pocketcommander.model.FileItem
+
+internal sealed interface PanelEntry {
+    val id: String
+
+    data object Parent : PanelEntry {
+        override val id = "parent"
+    }
+
+    data class File(val item: FileItem) : PanelEntry {
+        override val id = "file:${item.resource.id}"
+    }
+
+    data class Volume(val volume: SharedVolume) : PanelEntry {
+        override val id = "volume:${volume.root.path}"
+    }
+}
+
+internal fun PanelState.entries(volumes: List<SharedVolume>, volumeStatus: ReadStatus): List<PanelEntry> =
+    buildList {
+        if (location?.parent() != null) add(PanelEntry.Parent)
+        if (location == BrowserLocation.Volumes) {
+            if (volumeStatus == ReadStatus.READY) volumes.forEach { add(PanelEntry.Volume(it)) }
+        } else if (status == ReadStatus.READY) {
+            files.forEach { add(PanelEntry.File(it)) }
+        }
+    }
+
+internal enum class BrowserCommand {
+    UP, DOWN, PAGE_UP, PAGE_DOWN, OPEN, HISTORY, SELECT, FIRST, SECOND, MENU, CONTEXT_MENU,
+    MENU_UP, MENU_DOWN, MENU_OPEN, MENU_CLOSE, NONE
+}
+
+internal fun browserCommand(action: InputAction, menuOpen: Boolean): BrowserCommand =
+    if (menuOpen) {
+        when (action) {
+            InputAction.MOVE_UP, InputAction.PAGE_UP -> BrowserCommand.MENU_UP
+            InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> BrowserCommand.MENU_DOWN
+            InputAction.OPEN -> BrowserCommand.MENU_OPEN
+            InputAction.BACK, InputAction.OPEN_APP_MENU -> BrowserCommand.MENU_CLOSE
+            else -> BrowserCommand.NONE
+        }
+    } else {
+        when (action) {
+            InputAction.MOVE_UP -> BrowserCommand.UP
+            InputAction.MOVE_DOWN -> BrowserCommand.DOWN
+            InputAction.PAGE_UP -> BrowserCommand.PAGE_UP
+            InputAction.PAGE_DOWN -> BrowserCommand.PAGE_DOWN
+            InputAction.OPEN -> BrowserCommand.OPEN
+            InputAction.BACK -> BrowserCommand.HISTORY
+            InputAction.SELECT -> BrowserCommand.SELECT
+            InputAction.PANEL_ONE -> BrowserCommand.FIRST
+            InputAction.PANEL_TWO -> BrowserCommand.SECOND
+            InputAction.OPEN_APP_MENU -> BrowserCommand.MENU
+            InputAction.CONTEXT_MENU -> BrowserCommand.CONTEXT_MENU
+        }
+    }
+
+internal fun nextCursorIndex(current: Int, delta: Int, count: Int): Int? =
+    if (count == 0) null else (current.coerceAtLeast(0) + delta).coerceIn(0, count - 1)
+
+
+internal class PanelEntriesCache {
+    private data class Snapshot(
+        val location: BrowserLocation?,
+        val status: ReadStatus,
+        val files: List<FileItem>,
+        val volumes: List<SharedVolume>,
+        val volumeStatus: ReadStatus,
+        val rows: List<PanelEntry>
+    )
+
+    private val entries = mutableMapOf<PanelId, Snapshot>()
+
+    fun read(id: PanelId, state: BrowserState): List<PanelEntry> {
+        val panel = state.panel(id)
+        val old = entries[id]
+        if (old != null && old.location == panel.location && old.status == panel.status &&
+            old.files === panel.files && old.volumes === state.volumes && old.volumeStatus == state.volumeStatus
+        ) return old.rows
+
+        val rows = panel.entries(state.volumes, state.volumeStatus)
+        entries[id] = Snapshot(panel.location, panel.status, panel.files, state.volumes, state.volumeStatus, rows)
+        return rows
+    }
+}
