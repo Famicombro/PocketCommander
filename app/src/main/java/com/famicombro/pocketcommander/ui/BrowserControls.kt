@@ -63,6 +63,15 @@ internal fun browserCommand(action: InputAction, menuOpen: Boolean): BrowserComm
 internal fun nextCursorIndex(current: Int, delta: Int, count: Int): Int? =
     if (count == 0) null else (current.coerceAtLeast(0) + delta).coerceIn(0, count - 1)
 
+internal enum class ToolbarItem {
+    SOURCES, DISPLAY, SETTINGS, FIRST, SECOND;
+
+    fun move(delta: Int): ToolbarItem = entries[(ordinal + delta).coerceIn(0, entries.lastIndex)]
+}
+
+internal fun entersToolbar(cursorIndex: Int, selectionPressed: Boolean): Boolean =
+    cursorIndex <= 0 && !selectionPressed
+
 
 internal class PanelEntriesCache {
     private data class Snapshot(

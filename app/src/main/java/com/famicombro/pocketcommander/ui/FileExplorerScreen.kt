@@ -14,6 +14,7 @@ import com.famicombro.pocketcommander.input.AndroidInputAdapter
 import com.famicombro.pocketcommander.input.InputAction
 import com.famicombro.pocketcommander.input.InputMode
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import android.os.Build
@@ -29,8 +30,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -40,8 +47,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.focus.FocusRequester
@@ -49,6 +58,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
@@ -58,15 +68,20 @@ internal fun FileManagerScreen(
     browser: BrowserViewModel,
     modifier: Modifier = Modifier,
     input: AndroidInputAdapter,
-    onExit: () -> Unit
+    onExit: () -> Unit,
+    practiceReport: ((InputAction, Boolean, Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current.applicationContext
     val resources = LocalResources.current
+    val practice = practiceReport != null
     val access = remember(context) { SharedStorageAccess(context) }
     val state by browser.state.collectAsState()
     var pickerPanel by rememberSaveable { mutableStateOf<String?>(null) }
     var requestedLegacyPermission by rememberSaveable { mutableStateOf(false) }
     var sourceError by remember { mutableStateOf<Int?>(null) }
+    val launchPreferences = remember(context) { context.getSharedPreferences("browser_launch", Context.MODE_PRIVATE) }
+    var permissionPrompt by rememberSaveable { mutableStateOf(false) }
+    var grantFocused by rememberSaveable { mutableStateOf(true) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val panel = pickerPanel?.let(PanelId::valueOf)
@@ -87,7 +102,10 @@ internal fun FileManagerScreen(
         browser.checkSources(openGrantedRoot = true)
     }
 
+    LaunchedEffect(browser, practice) { if (!practice) browser.checkSources() }
+
     fun requestAccess() {
+        if (practice) return
         sourceError = null
         browser.expectSharedAccess(state.active)
         try {
@@ -112,22 +130,76 @@ internal fun FileManagerScreen(
 
     var menu by rememberSaveable { mutableStateOf<MenuPage?>(null) }
     var cursor by rememberSaveable { mutableIntStateOf(0) }
+    var menuTrail by rememberSaveable(
+        stateSaver = listSaver<List<Int>, Int>(save = { it }, restore = { it.toList() })
+    ) { mutableStateOf(emptyList()) }
+    var toolbarFocus by rememberSaveable { mutableStateOf<ToolbarItem?>(null) }
     var contextMenu by remember { mutableStateOf<ContextMenuState?>(null) }
     var restoreBrowserFocus by remember { mutableStateOf(false) }
     val browserFocus = remember { FocusRequester() }
     val rows = remember { PanelEntriesCache() }
     val visibleRows = remember { mutableMapOf<PanelId, Pair<Long, Int>>() }
+    val promptVisible = !practice && permissionPrompt && state.access == SharedAccessStatus.PERMISSION_REQUIRED
 
-    fun show(page: MenuPage?) {
+    LaunchedEffect(practice, state.access) {
+        val status = state.access ?: return@LaunchedEffect
+        if (practice) return@LaunchedEffect
+        if (!launchPreferences.getBoolean("first_access_checked", false)) {
+            launchPreferences.edit { putBoolean("first_access_checked", true) }
+            if (status == SharedAccessStatus.PERMISSION_REQUIRED) {
+                input.stopRepeating()
+                browser.endSelectionHold()
+                permissionPrompt = true
+            }
+        } else if (status != SharedAccessStatus.PERMISSION_REQUIRED) {
+            permissionPrompt = false
+        }
+    }
+
+    fun finishPermissionPrompt(grant: Boolean) {
+        input.stopRepeating()
+        permissionPrompt = false
+        if (grant && access.status() == SharedAccessStatus.PERMISSION_REQUIRED) requestAccess()
+    }
+
+    fun changeMenu(page: MenuPage?, item: Int) {
         if (contextMenu != null) return
         input.stopRepeating()
         browser.endSelectionHold()
         menu = page
-        cursor = 0
+        cursor = item
+    }
+
+    fun show(page: MenuPage?, nested: Boolean = false) {
+        if (contextMenu != null) return
+        val parent = menu
+        menuTrail = if (nested && parent != null) menuTrail + listOf(parent.ordinal, cursor)
+        else emptyList()
+        changeMenu(page, 0)
     }
 
     fun closeOrBack() {
-        show(if (menu == MenuPage.MAIN) null else MenuPage.MAIN)
+        if (menuTrail.isEmpty()) show(null)
+        else {
+            changeMenu(MenuPage.entries[menuTrail[menuTrail.lastIndex - 1]], menuTrail.last())
+            menuTrail = menuTrail.dropLast(2)
+        }
+    }
+
+    fun focusToolbar(item: ToolbarItem?) {
+        if ((toolbarFocus == null) != (item == null)) input.stopRepeating()
+        toolbarFocus = item
+    }
+
+    fun activateToolbar(item: ToolbarItem) {
+        if (contextMenu != null) return
+        when (item) {
+            ToolbarItem.SOURCES -> show(MenuPage.SOURCES)
+            ToolbarItem.DISPLAY -> show(MenuPage.DISPLAY)
+            ToolbarItem.SETTINGS -> show(MenuPage.SETTINGS)
+            ToolbarItem.FIRST -> browser.activate(PanelId.FIRST)
+            ToolbarItem.SECOND -> browser.activate(PanelId.SECOND)
+        }
     }
 
     fun openContext(target: PanelEntry.File? = null, touchedPanel: PanelId? = null) {
@@ -143,6 +215,7 @@ internal fun FileManagerScreen(
         }
         input.stopRepeating()
         browser.endSelectionHold()
+        focusToolbar(null)
         contextMenu = ContextMenuState(ContextSubject.from(panel, entry))
     }
 
@@ -163,14 +236,14 @@ internal fun FileManagerScreen(
         val active = browser.state.value.active
         return when (page) {
             MenuPage.MAIN -> listOf(
-                MenuChoice(R.string.browser_sources) { show(MenuPage.SOURCES) },
-                MenuChoice(R.string.browser_settings) { show(MenuPage.SETTINGS) },
-                MenuChoice(R.string.input_settings) { show(null); input.show(InputMode.SETTINGS) },
-                MenuChoice(R.string.browser_display) { show(MenuPage.DISPLAY) },
+                MenuChoice(R.string.browser_sources) { show(MenuPage.SOURCES, nested = true) },
+                MenuChoice(R.string.browser_settings) { show(MenuPage.SETTINGS, nested = true) },
                 MenuChoice(R.string.browser_refresh) { show(null); browser.refresh(active) },
                 MenuChoice(R.string.browser_exit) { show(null); onExit() }
             )
-            MenuPage.SOURCES -> buildList {
+            MenuPage.SOURCES -> if (practice) listOf(
+                MenuChoice(R.string.browser_private) { show(null); browser.navigate(active, BrowserLocation.Private()) }
+            ) else buildList {
                 add(MenuChoice(R.string.shared_storage) {
                     show(null)
                     browser.navigate(active, BrowserLocation.Volumes)
@@ -207,32 +280,49 @@ internal fun FileManagerScreen(
             ).map { (mode, label) ->
                 MenuChoice(label, selected = mode == browser.state.value.mode) {
                     browser.setDisplay(mode)
-                    show(null)
+                    closeOrBack()
                 }
             }
-            MenuPage.SETTINGS -> listOf(
-                MenuChoice(R.string.input_settings) { show(null); input.show(InputMode.SETTINGS) },
-                MenuChoice(R.string.input_diagnostics) { show(null); input.show(InputMode.DIAGNOSTICS) },
-                MenuChoice(R.string.input_reset) { show(MenuPage.RESET) },
-                MenuChoice(R.string.browser_exit) { show(null); onExit() }
-            )
+            MenuPage.SETTINGS -> buildList {
+                if (!practice) {
+                    add(MenuChoice(R.string.input_settings) { input.show(InputMode.SETTINGS) })
+                }
+                add(MenuChoice(R.string.browser_display) { show(MenuPage.DISPLAY, nested = true) })
+                if (!practice) {
+                    add(MenuChoice(R.string.input_reset) { show(MenuPage.RESET, nested = true) })
+                }
+            }
             MenuPage.RESET -> listOf(
-                MenuChoice(android.R.string.cancel) { show(MenuPage.SETTINGS) },
-                MenuChoice(R.string.input_confirm_reset) { input.resetAllLayouts(); show(MenuPage.SETTINGS) }
+                MenuChoice(android.R.string.cancel) { closeOrBack() },
+                MenuChoice(R.string.input_confirm_reset) { input.resetAllLayouts(); closeOrBack() }
             )
         }
     }
 
     val handleInput by rememberUpdatedState<(InputAction) -> Boolean> handler@{ action ->
+        if (promptVisible) {
+            when (action) {
+                InputAction.MOVE_UP, InputAction.PAGE_UP -> grantFocused = true
+                InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> grantFocused = false
+                InputAction.OPEN -> finishPermissionPrompt(grantFocused)
+                InputAction.BACK -> finishPermissionPrompt(false)
+                else -> Unit
+            }
+            return@handler true
+        }
         contextMenu?.let {
-            applyContext(it.handle(action))
+            val result = it.handle(action)
+            applyContext(result)
+            practiceReport?.invoke(action, result.menu != it, false)
             return@handler true
         }
         val snapshot = browser.state.value
         val id = snapshot.active
         val panel = snapshot.panel(id)
         val page = menu
+        val previousToolbar = toolbarFocus
         val command = browserCommand(action, page != null)
+        val previousMenuCursor = cursor
         if (page != null) {
             val options = choices(page)
             when (command) {
@@ -240,6 +330,17 @@ internal fun FileManagerScreen(
                 BrowserCommand.MENU_DOWN -> cursor = (cursor + 1).coerceAtMost(options.lastIndex)
                 BrowserCommand.MENU_OPEN -> options.getOrNull(cursor)?.choose?.invoke()
                 BrowserCommand.MENU_CLOSE -> closeOrBack()
+                else -> Unit
+            }
+        } else if (previousToolbar != null) {
+            when (action) {
+                InputAction.PAGE_UP -> focusToolbar(previousToolbar.move(-1))
+                InputAction.PAGE_DOWN -> focusToolbar(previousToolbar.move(1))
+                InputAction.MOVE_DOWN, InputAction.BACK -> focusToolbar(null)
+                InputAction.OPEN -> activateToolbar(previousToolbar)
+                InputAction.PANEL_ONE -> browser.activate(PanelId.FIRST)
+                InputAction.PANEL_TWO -> browser.activate(PanelId.SECOND)
+                InputAction.OPEN_APP_MENU -> show(MenuPage.MAIN)
                 else -> Unit
             }
         } else {
@@ -252,7 +353,11 @@ internal fun FileManagerScreen(
                     when (command) {
                         BrowserCommand.OPEN -> browser.openEntry(id, current)
                         BrowserCommand.SELECT -> browser.beginSelectionHold(id, current)
-                        BrowserCommand.UP -> browser.moveCursor(entries, -1)
+                        BrowserCommand.UP -> {
+                            val index = entries.indexOfFirst { it.id == panel.cursorId }
+                            if (entersToolbar(index, input.isSelectionPressed())) focusToolbar(ToolbarItem.SOURCES)
+                            else browser.moveCursor(entries, -1)
+                        }
                         BrowserCommand.DOWN -> browser.moveCursor(entries, 1)
                         BrowserCommand.PAGE_UP -> browser.moveCursor(entries, -step)
                         BrowserCommand.PAGE_DOWN -> browser.moveCursor(entries, step)
@@ -267,22 +372,37 @@ internal fun FileManagerScreen(
                 else -> Unit
             }
         }
+        val updated = browser.state.value
+        practiceReport?.invoke(action,
+            updated != snapshot || menu != page || contextMenu != null || toolbarFocus != previousToolbar ||
+                (page != null && (cursor != previousMenuCursor || command == BrowserCommand.MENU_OPEN)),
+            command in setOf(BrowserCommand.UP, BrowserCommand.DOWN, BrowserCommand.PAGE_UP, BrowserCommand.PAGE_DOWN) &&
+                updated.panel(id).selectedIds != panel.selectedIds)
         true
     }
     DisposableEffect(input) {
         input.browserHandler = { handleInput(it) }
         input.onSelectionEnded = browser::endSelectionHold
+        input.browserTraceContext = {
+            "panel=${browser.state.value.active.number} overlay=${if (contextMenu != null) "context" else menu?.name ?: toolbarFocus?.let { "toolbar:$it" } ?: "list"}"
+        }
         onDispose {
             browser.endSelectionHold()
             input.browserHandler = null
+            input.browserTraceContext = null
             input.onSelectionEnded = null
         }
     }
 
-    BackHandler(enabled = contextMenu != null || menu != null || state.panel(state.active).history.isNotEmpty()) {
+    BackHandler(enabled = practice || promptVisible || contextMenu != null || menu != null || toolbarFocus != null ||
+        state.panel(state.active).history.isNotEmpty()) {
+        input.observeSystemBack()
         when {
+            promptVisible -> finishPermissionPrompt(false)
             contextMenu != null -> applyContext(ContextMenuResult(null))
             menu != null -> closeOrBack()
+            toolbarFocus != null -> focusToolbar(null)
+            practice && browser.state.value.panel(browser.state.value.active).history.isEmpty() -> onExit()
             else -> browser.goBack(browser.state.value.active)
         }
     }
@@ -293,14 +413,15 @@ internal fun FileManagerScreen(
         }
     }
     Box(modifier.fillMaxSize()) {
-        val underlying = if (contextMenu == null) Modifier else Modifier.clearAndSetSemantics { }
+        val underlying = if (contextMenu == null && !promptVisible) Modifier else Modifier.clearAndSetSemantics { }
         Column(underlying.fillMaxSize().padding(horizontal = 4.dp)) {
             BrowserToolbar(
                 state.active,
-                onSources = { show(MenuPage.SOURCES) },
-                onDisplay = { show(MenuPage.DISPLAY) },
-                onSettings = { show(MenuPage.SETTINGS) },
-                onPanel = { if (contextMenu == null) browser.activate(it) }
+                focused = toolbarFocus.takeIf { menu == null && contextMenu == null },
+                onSources = { activateToolbar(ToolbarItem.SOURCES) },
+                onDisplay = { activateToolbar(ToolbarItem.DISPLAY) },
+                onSettings = { activateToolbar(ToolbarItem.SETTINGS) },
+                onPanel = { activateToolbar(if (it == PanelId.FIRST) ToolbarItem.FIRST else ToolbarItem.SECOND) }
             )
 
             val page = menu
@@ -320,7 +441,7 @@ internal fun FileManagerScreen(
                         Text(
                             text = (if (item.selected) "✓ " else "") + stringResource(item.title),
                             modifier = Modifier.fillMaxWidth().background(background)
-                                .clickable(onClick = item.choose).padding(12.dp)
+                                .clickable { cursor = index; item.choose() }.padding(12.dp)
                         )
                     }
                 }
@@ -341,17 +462,29 @@ internal fun FileManagerScreen(
                                     volumes = state.volumes,
                                     volumeStatus = state.volumeStatus,
                                     legacyUnavailable = state.access == SharedAccessStatus.LEGACY_UNAVAILABLE,
-                                    inputBlocked = contextMenu != null,
-                                    onActivate = { if (contextMenu == null) browser.activate(id) },
+                                    inputBlocked = contextMenu != null || promptVisible,
+                                    marqueeEnabled = toolbarFocus == null && contextMenu == null && !promptVisible,
+                                    onActivate = {
+                                        if (contextMenu == null) {
+                                            focusToolbar(null)
+                                            browser.activate(id)
+                                        }
+                                    },
                                     onOpen = { entry ->
                                         if (contextMenu == null) {
+                                            focusToolbar(null)
                                             browser.activate(id)
                                             browser.setCursor(id, entry.id)
                                             browser.openEntry(id, entry)
                                         }
                                     },
                                     onContext = { entry -> openContext(entry, id) },
-                                    onToggleSelection = { entry -> if (contextMenu == null) browser.toggleSelection(id, entry) },
+                                    onToggleSelection = { entry ->
+                                        if (contextMenu == null) {
+                                            focusToolbar(null)
+                                            browser.toggleSelection(id, entry)
+                                        }
+                                    },
                                     onKeepCursorVisible = { if (contextMenu == null) browser.setCursor(id, it) },
                                     onVisibleCount = { visibleRows[id] = state.panel(id).request to it },
                                     onPosition = { location, request, position ->
@@ -373,6 +506,33 @@ internal fun FileManagerScreen(
                     contextMenu?.let { applyContext(it.choose(command)) }
                 }
             )
+        }
+        if (promptVisible) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
+                    .clickable(onClick = {}).clearAndSetSemantics { }
+            )
+            Surface(
+                modifier = Modifier.align(Alignment.Center).padding(16.dp).widthIn(max = 360.dp).fillMaxWidth(),
+                shape = MaterialTheme.shapes.large
+            ) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                    Text(stringResource(R.string.first_access_title), style = MaterialTheme.typography.titleLarge)
+                    for (grant in listOf(true, false)) {
+                        TextButton(
+                            onClick = { finishPermissionPrompt(grant) },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = if (grantFocused == grant) ButtonDefaults.textButtonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ) else ButtonDefaults.textButtonColors()
+                        ) {
+                            Text(stringResource(if (grant) R.string.first_access_grant else R.string.first_access_later))
+                        }
+                    }
+                }
+            }
         }
     }
 }

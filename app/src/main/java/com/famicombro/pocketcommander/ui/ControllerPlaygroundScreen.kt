@@ -1,0 +1,86 @@
+package com.famicombro.pocketcommander.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.famicombro.pocketcommander.input.AndroidInputAdapter
+import com.famicombro.pocketcommander.input.InputAction
+import com.famicombro.pocketcommander.input.InputMode
+import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
+import com.famicombro.pocketcommander.model.FileItem
+import com.famicombro.pocketcommander.model.LocalResource
+
+/** Both roots and all metadata exist only in memory. */
+internal fun practiceDirectory(location: BrowserLocation): Result<List<FileItem>> {
+    val directory = location as? BrowserLocation.Private
+        ?: return Result.failure(IllegalArgumentException("Only mock directories are available"))
+    val prefix = directory.segments.joinToString("/")
+    val directories = if (directory.segments.size < 3) listOf("Игры", "Документы", "Пустая папка") else emptyList()
+    return Result.success(if (directory.segments.lastOrNull() == "Пустая папка") emptyList() else buildList {
+        directories.forEach { add(FileItem(LocalResource("$prefix/$it", it, true, null, null, null))) }
+        for (index in 1..36) {
+            add(FileItem(LocalResource("$prefix/test-$index", "Пример $index.txt", false, "text/plain", 128, null)))
+        }
+    })
+}
+
+@Composable
+internal fun ControllerPlaygroundScreen(input: AndroidInputAdapter, modifier: Modifier = Modifier) {
+    val scope = rememberCoroutineScope()
+    val practice = remember(scope) {
+        BrowserViewModel(
+            readDirectory = { practiceDirectory(it) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { false },
+            testScope = scope
+        )
+    }
+    LaunchedEffect(practice) {
+        practice.navigate(PanelId.FIRST, BrowserLocation.Private())
+        practice.navigate(PanelId.SECOND, BrowserLocation.Private())
+    }
+    var checks by remember { mutableStateOf<Set<InputAction>>(emptySet()) }
+    var groupChecked by remember { mutableStateOf(false) }
+    var last by remember { mutableStateOf<Pair<InputAction, Boolean>?>(null) }
+    fun exit() = input.show(InputMode.SETTINGS)
+
+    Column(modifier.fillMaxSize()) {
+        Row {
+            Text("Проверка управления · ${checks.size}/11", Modifier.weight(1f).padding(6.dp),
+                style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = ::exit) { Text("Завершить проверку") }
+        }
+        last?.let { (action, done) ->
+            Text(
+                "${stringResource(action.label)} — ${if (done) "выполнено" else "без изменения"}",
+                Modifier.padding(horizontal = 8.dp),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        if (groupChecked) Text("Групповое выделение проверено", Modifier.padding(horizontal = 8.dp),
+            style = MaterialTheme.typography.bodySmall)
+        FileManagerScreen(
+            practice, Modifier.weight(1f), input, onExit = ::exit,
+            practiceReport = { action, performed, groupChanged ->
+                last = action to performed
+                if (performed) checks = checks + action
+                if (groupChanged) groupChecked = true
+            }
+        )
+    }
+}

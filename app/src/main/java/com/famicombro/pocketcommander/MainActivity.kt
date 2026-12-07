@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -63,26 +64,31 @@ class MainActivity : ComponentActivity() {
             PocketCommanderTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                     val modifier = Modifier.padding(innerPadding)
+                    val screenState = rememberSaveableStateHolder()
                     when (input.mode) {
-                        InputMode.BROWSER -> FileManagerScreen(browser, modifier, input, onExit = ::finish)
-                        InputMode.SETTINGS, InputMode.LEARNING -> InputSettingsScreen(input, modifier)
+                        InputMode.BROWSER -> screenState.SaveableStateProvider("browser") {
+                            FileManagerScreen(browser, modifier, input, onExit = ::finish)
+                        }
+                        InputMode.SETTINGS, InputMode.LEARNING, InputMode.REVIEW, InputMode.PRACTICE -> InputSettingsScreen(input, modifier)
                         InputMode.DIAGNOSTICS -> InputDiagnosticsScreen(input, modifier)
                     }
                 }
             }
         }
         input.install(window)
+        input.traceEvent { "Activity created" }
     }
 
     private var stopVolumeObservation: (() -> Unit)? = null
 
     override fun onStart() {
         super.onStart()
+        input.traceEvent { "Activity started" }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val storage = getSystemService(StorageManager::class.java) ?: return
             val callback = object : StorageManager.StorageVolumeCallback() {
                 override fun onStateChanged(volume: StorageVolume) {
-                    browser.checkSources()
+                    if (input.mode == InputMode.BROWSER) browser.checkSources()
                 }
             }
             storage.registerStorageVolumeCallback(mainExecutor, callback)
@@ -91,6 +97,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        input.traceEvent { "Activity stopped" }
         input.reset()
         stopVolumeObservation?.invoke()
         stopVolumeObservation = null
@@ -99,15 +106,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        browser.checkSources()
+        input.traceEvent { "Activity resumed" }
+        if (input.mode == InputMode.BROWSER) browser.checkSources()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (::input.isInitialized) input.traceEvent { "window focus=" }
         if (!hasFocus && ::input.isInitialized) input.reset()
     }
 
     override fun onDestroy() {
+        input.traceEvent { "Activity destroyed" }
         input.dispose()
         super.onDestroy()
     }

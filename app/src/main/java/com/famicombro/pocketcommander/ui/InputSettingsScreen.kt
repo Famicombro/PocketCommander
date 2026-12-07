@@ -1,151 +1,228 @@
 package com.famicombro.pocketcommander.ui
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.input.AndroidInputAdapter
+import com.famicombro.pocketcommander.input.BindingDraft
 import com.famicombro.pocketcommander.input.ControllerProfile
 import com.famicombro.pocketcommander.input.InputAction
+import com.famicombro.pocketcommander.input.InputBinding
+import com.famicombro.pocketcommander.input.InputLayout
 import com.famicombro.pocketcommander.input.InputMode
 import com.famicombro.pocketcommander.input.defaultBindings
+import com.famicombro.pocketcommander.input.keyboardBindings
+
+private enum class SettingsPage { HOME, LAYOUT, PROFILES, EDIT, RESTORE_ONE, RESET }
 
 @Composable
 internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier = Modifier) {
+    var page by remember { mutableStateOf(SettingsPage.HOME) }
     var selected by remember { mutableStateOf<ControllerProfile?>(null) }
-    var chooseDevice by remember { mutableStateOf(false) }
+    var edit by remember { mutableStateOf<InputAction?>(null) }
+    var draft by remember { mutableStateOf<BindingDraft?>(null) }
     val devices = input.devices
-    val current = devices.firstOrNull { it.profile == selected } ?: devices.firstOrNull()
-    val profile = current?.profile
-    val custom = profile?.let(input.layout::overrides).orEmpty()
+    val controller = devices.firstOrNull { it.profile == selected }
+        ?: if (selected == null) devices.firstOrNull { it.profile == input.activeProfile }
+            ?: devices.firstOrNull() else null
+    val profile = selected ?: controller?.profile
+    val keyboard = controller?.keyboard == true
+
+    if (input.mode == InputMode.PRACTICE) {
+        ControllerPlaygroundScreen(input, modifier)
+        return
+    }
+
+    val setup = draft
+    if (setup != null) {
+        ControllerSetupScreen(
+            input, setup, onDraft = { draft = it },
+            onExit = {
+                draft = null
+                input.show(InputMode.SETTINGS)
+            },
+            modifier = modifier
+        )
+        return
+    }
+
     val learning = input.learning
-
-    fun back() {
-        when {
-            input.learning != null -> input.show(InputMode.SETTINGS)
-            chooseDevice -> chooseDevice = false
-            else -> input.show(InputMode.BROWSER)
-        }
-    }
-
-    BackHandler(onBack = ::back)
-    DisposableEffect(input) {
-        input.onSettingsBack = ::back
-        onDispose { input.onSettingsBack = null }
-    }
-
-    if (chooseDevice) {
-        Column(modifier.fillMaxSize().padding(8.dp)) {
-            Text(stringResource(R.string.input_choose_device), style = MaterialTheme.typography.titleLarge)
-            LazyColumn(Modifier.weight(1f, fill = false)) {
-                items(devices, key = { it.deviceId }) { device ->
-                    TextButton(onClick = {
-                        selected = device.profile
-                        chooseDevice = false
-                    }) { Text("${device.name} · ${device.deviceId}") }
-                }
-            }
-            TextButton(onClick = { chooseDevice = false }) { Text(stringResource(android.R.string.cancel)) }
-        }
-        return
-    }
-
     if (learning != null) {
-        Surface(modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.input_wait), style = MaterialTheme.typography.titleLarge)
-                Text(stringResource(learning.label))
-                val candidate = input.candidate
-                when {
-                    input.ambiguous -> Text(stringResource(R.string.input_ambiguous))
-                    candidate == null -> Text(stringResource(R.string.input_neutral))
-                    else -> {
-                        Text(candidate.binding.label())
-                        val capturedDevice = devices.firstOrNull { it.profile == candidate.profile }
-                        Text(capturedDevice?.name ?: candidate.profile?.descriptor.orEmpty())
-                        val conflict = input.conflict()
-                        if (conflict != null) {
-                            Text(stringResource(R.string.input_conflict, stringResource(conflict.label)))
-                        }
-                        TextButton(onClick = { selected = input.confirm() }) {
-                            Text(stringResource(if (conflict == null) R.string.input_confirm else R.string.input_replace))
-                        }
-                    }
-                }
-                TextButton(onClick = { input.show(InputMode.SETTINGS) }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            }
+        val candidate = input.candidate
+        val conflict = input.conflict()
+        LaunchedEffect(input.candidateReleased, input.ambiguous) {
+            if (input.candidateReleased || input.ambiguous) input.show(InputMode.REVIEW)
         }
+        ControlList(
+            input,
+            stringResource(R.string.input_wait),
+            buildList {
+                if (input.ambiguous) add(ControlOption(stringResource(R.string.input_ambiguous)))
+                if (candidate != null) add(ControlOption(candidate.binding.friendlyName()))
+                else if (!input.ambiguous) add(ControlOption(stringResource(R.string.input_neutral)))
+                if (conflict != null) add(ControlOption(
+                    stringResource(R.string.input_conflict, stringResource(conflict.label))
+                ))
+                if (candidate != null && input.candidateReleased) {
+                    add(ControlOption(stringResource(
+                        if (conflict == null) R.string.input_confirm else R.string.input_replace
+                    )) { input.confirm() })
+                }
+                add(ControlOption("Повторить") { input.learn(learning, profile) })
+                add(ControlOption(stringResource(android.R.string.cancel)) { input.show(InputMode.SETTINGS) })
+            },
+            onBack = { input.show(InputMode.SETTINGS) },
+            modifier = modifier,
+            hint = stringResource(learning.label)
+        )
         return
     }
 
-    Column(modifier.fillMaxSize().padding(horizontal = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(
-                stringResource(R.string.input_settings),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
-            TextButton(onClick = { input.show(InputMode.DIAGNOSTICS) }) { Text(stringResource(R.string.input_diagnostics)) }
+    val selectedAction = edit
+    val options = when (page) {
+        SettingsPage.HOME -> buildList {
+            add(ControlOption(
+                controller?.name ?: stringResource(R.string.input_no_device),
+                if (profile != null && input.layout.overrides(profile).isNotEmpty()) "Пользовательская раскладка"
+                else if (keyboard) "Стандартная клавиатура" else "Стандартный геймпад Android"
+            ))
+            if (controller != null) add(ControlOption("Быстрая настройка") {
+                selected = controller.profile
+                draft = BindingDraft(controller.profile, controller.keyboard, input.layout)
+            })
+            add(ControlOption("Раскладка кнопок") { page = SettingsPage.LAYOUT })
+            add(ControlOption("Проверка управления") { input.startPractice(null) })
+            add(ControlOption("Профили контроллеров") { page = SettingsPage.PROFILES })
+            if (profile != null) add(ControlOption(stringResource(R.string.input_reset)) { page = SettingsPage.RESET })
+            add(ControlOption(stringResource(R.string.input_diagnostics)) { input.show(InputMode.DIAGNOSTICS) })
         }
-        Column {
-            TextButton(onClick = { chooseDevice = true }, enabled = devices.isNotEmpty()) {
-                Text(current?.let { "${it.name} · ${it.deviceId}" } ?: stringResource(R.string.input_no_device))
+        SettingsPage.PROFILES -> buildList {
+            add(ControlOption(stringResource(R.string.input_choose_device)))
+            add(ControlOption("Выбирать устройство автоматически") { selected = null; page = SettingsPage.HOME })
+            devices.forEach { device ->
+                add(ControlOption(device.name, if (device.profile == profile) "Активный профиль" else null) {
+                    selected = device.profile
+                    page = SettingsPage.HOME
+                })
+            }
+            val offline = input.layout.snapshots().keys.filter { saved -> devices.none { it.profile == saved } }
+            offline.forEachIndexed { index, saved ->
+                add(ControlOption("Сохранённый профиль ${index + 1}", "Устройство отключено") {
+                    selected = saved
+                    page = SettingsPage.HOME
+                })
             }
         }
-        TextButton(onClick = { profile?.let(input::resetLayout) }, enabled = profile != null) {
-            Text(stringResource(R.string.input_reset))
-        }
-        LazyColumn(Modifier.weight(1f)) {
-            items(InputAction.entries, key = { it.name }) { action ->
-                val binding = if (action in custom) custom[action] else defaultBindings[action]
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(
-                stringResource(R.string.input_settings),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(vertical = 8.dp)
+        SettingsPage.LAYOUT -> buildList {
+            val groups = listOf(
+                "Навигация" to listOf(InputAction.MOVE_UP, InputAction.MOVE_DOWN, InputAction.PAGE_UP, InputAction.PAGE_DOWN),
+                "Действия с файлами" to listOf(InputAction.OPEN, InputAction.BACK, InputAction.CONTEXT_MENU, InputAction.SELECT),
+                "Управление приложением" to listOf(InputAction.PANEL_ONE, InputAction.PANEL_TWO, InputAction.OPEN_APP_MENU)
             )
-                    Column(Modifier.weight(1f)) {
-                        TextButton(onClick = { input.learn(action) }) { Text(stringResource(action.label)) }
-                        Text(
-                            binding?.let {
-                                if (action !in custom && (action == InputAction.PAGE_UP || action == InputAction.PAGE_DOWN)) {
-                                    "${it.label()} / AXIS_HAT_X"
-                                } else if (action !in custom &&
-                                    (action == InputAction.MOVE_UP || action == InputAction.MOVE_DOWN)
-                                ) {
-                                    "${it.label()} / AXIS_HAT_Y"
-                                } else it.label()
-                            } ?: stringResource(R.string.input_unassigned),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(start = 12.dp)
-                        )
-                    }
-                    TextButton(onClick = { profile?.let { input.remove(it, action) } }, enabled = profile != null && binding != null) {
-                        Text(stringResource(R.string.input_remove))
-                    }
+            for ((group, actions) in groups) {
+                add(ControlOption(group))
+                for (action in actions) {
+                    val label = stringResource(action.label)
+                    val value = bindingName(input.layout, profile, keyboard, action)
+                    add(if (profile == null) ControlOption(label, value) else ControlOption(label, value) {
+                        edit = action; page = SettingsPage.EDIT
+                    })
                 }
             }
         }
+        SettingsPage.EDIT -> buildList {
+            if (profile != null && selectedAction != null) {
+                if (controller != null) add(ControlOption("Переназначить") {
+                    input.learn(selectedAction, profile)
+                })
+                add(ControlOption(stringResource(R.string.input_remove)) {
+                    input.remove(profile, selectedAction); page = SettingsPage.LAYOUT
+                })
+                if (controller != null) add(ControlOption("Вернуть стандартное назначение") { page = SettingsPage.RESTORE_ONE })
+            }
+            add(ControlOption(stringResource(android.R.string.cancel)) { page = SettingsPage.LAYOUT })
+        }
+        SettingsPage.RESTORE_ONE -> buildList {
+            if (profile != null && selectedAction != null) {
+                val conflict = input.layout.restoreConflict(profile, selectedAction, keyboard)
+                if (conflict != null) add(ControlOption(stringResource(
+                    R.string.input_conflict, stringResource(conflict.label)
+                )))
+                add(ControlOption(if (conflict == null) "Восстановить" else "Заменить назначение") {
+                    input.restore(profile, selectedAction, keyboard); page = SettingsPage.LAYOUT
+                })
+            }
+            add(ControlOption(stringResource(android.R.string.cancel)) { page = SettingsPage.EDIT })
+        }
+        SettingsPage.RESET -> buildList {
+            add(ControlOption("Сброс применяется только к выбранному профилю."))
+            if (profile != null) add(ControlOption(stringResource(R.string.input_confirm_reset)) {
+                input.resetLayout(profile); page = SettingsPage.HOME
+            })
+            add(ControlOption(stringResource(android.R.string.cancel)) { page = SettingsPage.HOME })
+        }
+    }
+
+    val title = when (page) {
+        SettingsPage.HOME -> stringResource(R.string.input_settings)
+        SettingsPage.LAYOUT -> "Раскладка кнопок"
+        SettingsPage.PROFILES -> "Профили контроллеров"
+        SettingsPage.RESET -> stringResource(R.string.input_reset)
+        SettingsPage.RESTORE_ONE -> "Стандартное назначение"
+        SettingsPage.EDIT -> if (selectedAction != null) stringResource(selectedAction.label) else "Назначение"
+    }
+    ControlList(input, title, options, onBack = {
+        when (page) {
+            SettingsPage.HOME -> input.show(InputMode.BROWSER)
+            SettingsPage.EDIT -> page = SettingsPage.LAYOUT
+            SettingsPage.RESTORE_ONE -> page = SettingsPage.EDIT
+            else -> page = SettingsPage.HOME
+        }
+    }, modifier = modifier)
+}
+
+@Composable
+internal fun bindingName(layout: InputLayout, profile: ControllerProfile?, keyboard: Boolean, action: InputAction): String {
+    val overrides = profile?.let(layout::overrides).orEmpty()
+    val binding = if (action in overrides) overrides[action]
+    else (if (keyboard) keyboardBindings else defaultBindings)[action]
+    return binding?.friendlyName() ?: stringResource(R.string.input_unassigned)
+}
+
+internal fun InputBinding.friendlyName(): String {
+    if (axis >= 0) {
+        val sign = if (direction < 0) "−" else "+"
+        return when (axis) {
+            MotionEvent.AXIS_HAT_X -> if (direction < 0) "Крестовина влево" else "Крестовина вправо"
+            MotionEvent.AXIS_HAT_Y -> if (direction < 0) "Крестовина вверх" else "Крестовина вниз"
+            MotionEvent.AXIS_LTRIGGER -> "Левый курок"
+            MotionEvent.AXIS_RTRIGGER -> "Правый курок"
+            MotionEvent.AXIS_X -> "Левый стик по горизонтали $sign"
+            MotionEvent.AXIS_Y -> "Левый стик по вертикали $sign"
+            MotionEvent.AXIS_Z -> "Правый стик по горизонтали $sign"
+            MotionEvent.AXIS_RZ -> "Правый стик по вертикали $sign"
+            else -> "Направление $sign"
+        }
+    }
+    return when (key) {
+        KeyEvent.KEYCODE_DPAD_UP -> "↑"
+        KeyEvent.KEYCODE_DPAD_DOWN -> "↓"
+        KeyEvent.KEYCODE_DPAD_LEFT -> "←"
+        KeyEvent.KEYCODE_DPAD_RIGHT -> "→"
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> "Левый стик"
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> "Правый стик"
+        KeyEvent.KEYCODE_PAGE_UP -> "Page Up"
+        KeyEvent.KEYCODE_PAGE_DOWN -> "Page Down"
+        KeyEvent.KEYCODE_ESCAPE -> "Esc"
+        KeyEvent.KEYCODE_SPACE -> "Пробел"
+        else -> KeyEvent.keyCodeToString(key).removePrefix("KEYCODE_").removePrefix("BUTTON_").replace('_', ' ')
     }
 }

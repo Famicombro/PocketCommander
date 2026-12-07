@@ -71,17 +71,31 @@ internal val defaultBindings = mapOf(
     InputAction.OPEN_APP_MENU to KeyEvent.KEYCODE_BUTTON_START
 ).mapValues { InputBinding(0, key = it.value) }
 
+internal val keyboardBindings = mapOf(
+    InputAction.MOVE_UP to KeyEvent.KEYCODE_DPAD_UP,
+    InputAction.MOVE_DOWN to KeyEvent.KEYCODE_DPAD_DOWN,
+    InputAction.PAGE_UP to KeyEvent.KEYCODE_PAGE_UP,
+    InputAction.PAGE_DOWN to KeyEvent.KEYCODE_PAGE_DOWN,
+    InputAction.OPEN to KeyEvent.KEYCODE_ENTER,
+    InputAction.BACK to KeyEvent.KEYCODE_ESCAPE,
+    InputAction.SELECT to KeyEvent.KEYCODE_SPACE,
+    InputAction.CONTEXT_MENU to KeyEvent.KEYCODE_F8,
+    InputAction.PANEL_ONE to KeyEvent.KEYCODE_F1,
+    InputAction.PANEL_TWO to KeyEvent.KEYCODE_F2,
+    InputAction.OPEN_APP_MENU to KeyEvent.KEYCODE_F10
+).mapValues { InputBinding(0, key = it.value) }
+
 internal class InputLayout(private val profiles: Map<ControllerProfile, Map<InputAction, InputBinding?>> = emptyMap()) {
     fun overrides(profile: ControllerProfile): Map<InputAction, InputBinding?> = profiles[profile].orEmpty()
 
-    fun action(profile: ControllerProfile?, binding: InputBinding): InputAction? {
+    fun action(profile: ControllerProfile?, binding: InputBinding, keyboard: Boolean = false): InputAction? {
         val custom = profiles[profile].orEmpty()
         return custom.entries.firstOrNull { it.value?.equivalent(binding) == true }?.key
-            ?: defaultBindings.entries.firstOrNull { it.key !in custom && binding.matchesDefault(it.value) }?.key
+            ?: (if (keyboard) keyboardBindings else defaultBindings).entries.firstOrNull { it.key !in custom && binding.matchesDefault(it.value) }?.key
     }
 
-    fun assign(profile: ControllerProfile, action: InputAction, binding: InputBinding): InputLayout {
-        val conflict = action(profile, binding)
+    fun assign(profile: ControllerProfile, action: InputAction, binding: InputBinding, keyboard: Boolean = false): InputLayout {
+        val conflict = action(profile, binding, keyboard)
         val changes = overrides(profile).toMutableMap()
         if (conflict != null && conflict != action) changes[conflict] = null
         changes[action] = binding
@@ -90,6 +104,22 @@ internal class InputLayout(private val profiles: Map<ControllerProfile, Map<Inpu
 
     fun remove(profile: ControllerProfile, action: InputAction): InputLayout =
         InputLayout(profiles + (profile to (overrides(profile) + (action to null))))
+
+    fun restoreConflict(profile: ControllerProfile, action: InputAction, keyboard: Boolean): InputAction? {
+        val standard = (if (keyboard) keyboardBindings else defaultBindings)[action] ?: return null
+        return overrides(profile).entries.firstOrNull {
+            it.key != action && it.value?.matchesDefault(standard) == true
+        }?.key
+    }
+
+    fun restore(profile: ControllerProfile, action: InputAction, keyboard: Boolean): InputLayout {
+        val changes = (overrides(profile) - action).toMutableMap()
+        restoreConflict(profile, action, keyboard)?.let { changes[it] = null }
+        return InputLayout(profiles + (profile to changes))
+    }
+
+    fun replaceProfile(profile: ControllerProfile, source: InputLayout): InputLayout =
+        InputLayout(profiles + (profile to source.overrides(profile)))
 
     fun reset(profile: ControllerProfile): InputLayout = InputLayout(profiles - profile)
 

@@ -82,9 +82,58 @@ class InputRouterTest {
         assertEquals(1, axis.sample(0.75f))
         assertEquals(1, axis.sample(0.45f))
         assertEquals(0, axis.sample(0.1f))
-        axis.requireNeutral()
-        assertEquals(0, axis.sample(-0.9f))
+        axis.beginCapture()
+        assertEquals(-1, axis.sample(-0.9f))
+        axis.beginCapture()
+        assertEquals(-1, axis.sample(-0.9f))
+        assertEquals(0, axis.sample(0.9f))
         axis.sample(0f)
         assertEquals(-1, axis.sample(-0.9f))
+    }
+
+    @Test
+    fun hatLearningKeepsObservedNeutralAcrossStepsAndMergesKeyAndAxis() {
+        val profile = ControllerProfile("hat", 1, 2)
+        val axis = AxisLatch()
+        val router = InputRouter(InputLayout()) { error("Learning must isolate input") }
+        val released = mutableListOf<InputPress>()
+        router.onPhysicalReleased = { released.add(it) }
+        router.mode = InputMode.LEARNING
+        axis.sample(0f)
+        var draft = BindingDraft(profile, false, InputLayout())
+        listOf(-1, 1).forEachIndexed { index, direction ->
+            axis.beginCapture()
+            val time = index * 10L
+            val hat = InputPress(1, profile, InputBinding(2, axis = MotionEvent.AXIS_HAT_Y, direction = direction))
+            val key = hat.copy(binding = InputBinding(1, key = if (direction < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN))
+            assertEquals(direction, axis.sample(direction.toFloat()))
+            val capture = router.handle(hat, true, 0, time).candidate
+            assertEquals(hat, capture)
+            assertNull(router.handle(key, true, 0, time + 1).candidate)
+            assertEquals(direction, axis.sample(direction.toFloat()))
+            router.handle(key, false, 0, time + 2)
+            assertEquals(index, released.size)
+            assertEquals(0, axis.sample(0f))
+            router.handle(hat, false, 0, time + 3)
+            assertEquals(hat, released.last())
+            draft = draft.accept(requireNotNull(capture), released = true)
+            assertEquals(index + 1, draft.index)
+        }
+    }
+
+    @Test
+    fun crossingUiRegionsStopsRepeatEvenWhenTheTransitionIsTheFirstDispatch() {
+        var executions = 0
+        lateinit var router: InputRouter
+        router = InputRouter(InputLayout()) {
+            executions++
+            router.stopRepeating()
+            true
+        }
+        val up = InputPress(1, null, InputBinding(1, key = KeyEvent.KEYCODE_DPAD_UP))
+        assertTrue(router.handle(up, true, 0, 0).consumed)
+        router.repeat(500)
+        assertEquals(1, executions)
+        assertTrue(router.handle(up, false, 0, 501).consumed)
     }
 }

@@ -13,7 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-internal data class ConnectedController(val profile: ControllerProfile, val name: String, val deviceId: Int)
+internal data class ConnectedController(val profile: ControllerProfile, val name: String, val deviceId: Int, val keyboard: Boolean = false)
 
 internal data class DiagnosticEvent(val details: String, val actions: List<InputAction> = emptyList())
 
@@ -25,24 +25,40 @@ internal class AndroidInputAdapter(
     var browserHandler: ((InputAction) -> Boolean)? = null
     var onSelectionEnded: (() -> Unit)? = null
     var onSettingsBack: (() -> Unit)? = null
+    var settingsHandler: ((InputAction) -> Boolean)? = null
+    var browserTraceContext: (() -> String)? = null
+    val trace = processInputTrace
+    private var learningDevice: ControllerProfile? = null
+    private var learningDeviceId: Int? = null
+    private var captureStartedAt = 0L
     private var diagnosticsReturn = InputMode.SETTINGS
     private var diagnosticBackPending = false
 
     private val router = InputRouter(store.load()) { action ->
-        when (mode) {
-            InputMode.BROWSER -> browserHandler?.invoke(action) == true
-            InputMode.SETTINGS -> if (action == InputAction.BACK) {
+        val origin = mode
+        val executed = when (origin) {
+            InputMode.BROWSER, InputMode.PRACTICE -> browserHandler?.invoke(action) == true
+            InputMode.SETTINGS, InputMode.REVIEW -> if (settingsHandler?.invoke(action) == true) true else if (action == InputAction.BACK) {
                 onSettingsBack?.invoke() ?: show(InputMode.BROWSER)
                 true
             } else false
             InputMode.DIAGNOSTICS -> if (action == InputAction.BACK) {
                 diagnosticBackPending = true
                 true
-            } else false
+            } else settingsHandler?.invoke(action) == true
             InputMode.LEARNING -> false
         }
+        traceEvent { "logical $action origin=$origin executed=$executed" }
+        executed
     }
     init {
+        router.settingsNavigation = true
+        router.onPhysicalReleased = { press ->
+            if (candidate == press) {
+                candidateReleased = true
+                traceEvent { "capture released: $learning" }
+            }
+        }
         router.onActionReleased = { action ->
             if (action == InputAction.SELECT) onSelectionEnded?.invoke()
             if (action == InputAction.BACK && diagnosticBackPending) closeDiagnostics()
@@ -70,6 +86,10 @@ internal class AndroidInputAdapter(
         private set
     var candidate by mutableStateOf<InputPress?>(null)
         private set
+    var candidateReleased by mutableStateOf(false)
+        private set
+    var activeProfile by mutableStateOf<ControllerProfile?>(null)
+        private set
     var ambiguous by mutableStateOf(false)
         private set
 
@@ -88,10 +108,14 @@ internal class AndroidInputAdapter(
         val callback = window.callback ?: return
         val bridge = object : Window.Callback by callback {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-                handleKey(event) || callback.dispatchKeyEvent(event)
+                handleKey(event) || callback.dispatchKeyEvent(event).also { handled ->
+                    traceEvent { "KeyEvent delegated; platform handled=$handled" }
+                }
 
             override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
-                handleMotion(event) || callback.dispatchGenericMotionEvent(event)
+                handleMotion(event) || callback.dispatchGenericMotionEvent(event).also { handled ->
+                    traceEvent { "MotionEvent delegated; platform handled=$handled" }
+                }
         }
         original = callback
         interceptor = bridge
@@ -104,6 +128,8 @@ internal class AndroidInputAdapter(
     fun dispose() {
         browserHandler = null
         onSettingsBack = null
+        settingsHandler = null
+        browserTraceContext = null
         reset()
         onSelectionEnded = null
         manager?.unregisterInputDeviceListener(this)
@@ -121,27 +147,49 @@ internal class AndroidInputAdapter(
             diagnosticBackPending = false
             onSelectionEnded?.invoke()
         }
+        traceEvent { "mode $mode -> $newMode" }
+        if (newMode != InputMode.PRACTICE) {
+            router.layout = layout
+        }
         mode = newMode
         router.mode = newMode
         stopRepeat()
-        if (newMode != InputMode.LEARNING) {
+        if (newMode != InputMode.LEARNING && newMode != InputMode.REVIEW) {
             learning = null
             candidate = null
+            candidateReleased = false
             ambiguous = false
         }
     }
 
-    fun learn(action: InputAction) {
+    fun startPractice(draft: InputLayout?) {
+        router.layout = draft ?: layout
+        show(InputMode.PRACTICE)
+    }
+
+    fun applyDraft(draft: BindingDraft) {
+        if (draft.finished) save(layout.replaceProfile(draft.profile, draft.preview))
+    }
+
+    fun restore(profile: ControllerProfile, action: InputAction, keyboard: Boolean) =
+        save(layout.restore(profile, action, keyboard))
+
+    fun learn(action: InputAction, profile: ControllerProfile? = null) {
         show(InputMode.LEARNING)
         learning = action
+        learningDevice = profile
+        learningDeviceId = devices.firstOrNull { it.profile == profile }?.deviceId
         candidate = null
+        candidateReleased = false
         ambiguous = false
-        axes.values.forEach { it.requireNeutral() }
+        captureStartedAt = SystemClock.uptimeMillis()
+        axes.values.forEach { it.beginCapture() }
+        traceEvent { "capture started: $action" }
     }
 
     fun conflict(): InputAction? {
         val captured = candidate ?: return null
-        val associated = layout.action(captured.profile, captured.binding)
+        val associated = layout.action(captured.profile, captured.binding, captured.keyboard)
         return associated?.takeIf { it != learning }
     }
 
@@ -149,7 +197,7 @@ internal class AndroidInputAdapter(
         val captured = candidate ?: return null
         val profile = captured.profile ?: return null
         val action = learning ?: return null
-        save(layout.assign(profile, action, captured.binding))
+        save(layout.assign(profile, action, captured.binding, captured.keyboard))
         show(InputMode.SETTINGS)
         return profile
     }
@@ -160,7 +208,14 @@ internal class AndroidInputAdapter(
 
     fun closeDiagnostics() = show(diagnosticsReturn)
 
+    fun traceEvent(details: () -> String) {
+        trace.record(SystemClock.uptimeMillis()) {
+            "$mode ${browserTraceContext?.invoke().orEmpty()} · ${details()}"
+        }
+    }
+
     fun observeSystemBack() {
+        traceEvent { "Android Back callback" }
         if (mode == InputMode.DIAGNOSTICS) log("Android Back callback", emptyList())
     }
 
@@ -175,6 +230,8 @@ internal class AndroidInputAdapter(
         stopRepeat()
     }
 
+    fun isSelectionPressed(): Boolean = router.isActionHeld(InputAction.SELECT)
+
     private fun save(value: InputLayout) {
         layout = value
         router.layout = value
@@ -182,10 +239,16 @@ internal class AndroidInputAdapter(
     }
 
     private fun handleKey(event: KeyEvent): Boolean {
-        val recording = mode == InputMode.DIAGNOSTICS
+        val localDiagnostic = mode == InputMode.DIAGNOSTICS
+        val recording = localDiagnostic || trace.enabled
         val device = event.device
         val profile = device?.takeUnless { it.isVirtual }?.profile()
         val binding = InputBinding(event.source, key = event.keyCode, scan = event.scanCode)
+        val keyboard = device?.isPhysicalKeyboard() == true && event.isFromSource(InputDevice.SOURCE_KEYBOARD) &&
+            !event.isFromSource(InputDevice.SOURCE_GAMEPAD)
+        val textFocused = keyboard && mode != InputMode.LEARNING &&
+            installedWindow?.currentFocus?.onCheckIsTextEditor() == true
+        if (!textFocused && event.action == KeyEvent.ACTION_DOWN && profile != null) activeProfile = profile
         val down = event.action == KeyEvent.ACTION_DOWN
         val up = event.action == KeyEvent.ACTION_UP
         val actionName = when (event.action) {
@@ -193,9 +256,19 @@ internal class AndroidInputAdapter(
             KeyEvent.ACTION_UP -> "UP"
             else -> "UNKNOWN"
         }
-        val eligible = isBindableKey(event.keyCode) && (down || up) && (mode != InputMode.BROWSER || device != null)
+        val press = InputPress(event.deviceId, profile, binding, keyboard)
+        if (textFocused && !router.owns(press)) {
+            stopRepeating()
+            onSelectionEnded?.invoke()
+            traceEvent { "keyboard event delegated: text editor focused" }
+            return false
+        }
+        val eligible = shouldRouteKey(
+            isBindableKey(event.keyCode) && (down || up) && (mode != InputMode.BROWSER || device != null),
+            textFocused, router.owns(press)
+        )
         val result = if (eligible) {
-            router.handle(InputPress(event.deviceId, profile, binding), down, event.repeatCount, event.eventTime)
+            router.handle(press, down, event.repeatCount, event.eventTime)
         } else {
             InputResult(false, null)
         }
@@ -207,17 +280,19 @@ internal class AndroidInputAdapter(
         }
         val handledBackAlias = event.keyCode == KeyEvent.KEYCODE_BACK && (down || up) &&
             backPair.consume(hardwareKey, down)
-        if (candidate == null && !ambiguous) candidate = result.candidate
+        if (candidate == null && !ambiguous) candidate = result.candidate?.takeIf(::matchesLearningDevice)
         if (recording) {
             log(
-                "KeyEvent · ${device?.description(event.deviceId) ?: "Device ID ${event.deviceId}"}\n" +
+                "KeyEvent @${event.eventTime} · ${device?.description(event.deviceId) ?: "Device ID ${event.deviceId}"}\n" +
                     "${KeyEvent.keyCodeToString(event.keyCode)} (${event.keyCode}) · ScanCode ${event.scanCode}" +
                     " · Source 0x${event.source.toString(16)}\n" +
                     "Action $actionName (${event.action}) · RepeatCount ${event.repeatCount}" +
                     " · Pressed: ${if (down) "yes" else if (up) "no" else "—"}" +
-                    "\nDefault: ${InputLayout().action(profile, binding)?.name ?: "—"}" +
-                    " · Profile override: ${profile?.let { layout.overrides(it).isNotEmpty() } == true}",
-                listOfNotNull(result.action)
+                    "\nDefault: ${InputLayout().action(profile, binding, keyboard)?.name ?: "—"}" +
+                    " · Profile override: ${profile?.let { router.layout.overrides(it).isNotEmpty() } == true}" +
+                    "\nRoute: ${if (textFocused && !eligible) "text focus" else result.reason}" +
+                    " · ${if (result.consumed || handledBackAlias) "consumed" else "delegated"}",
+                listOfNotNull(result.action), localDiagnostic
             )
         }
         scheduleRepeat()
@@ -234,9 +309,11 @@ internal class AndroidInputAdapter(
         val profile = device.profile()
         val transitions = mutableListOf<InputPress>()
         val actions = linkedSetOf<InputAction>()
-        val recording = mode == InputMode.DIAGNOSTICS
+        val reasons = linkedSetOf<String>()
+        val localDiagnostic = mode == InputMode.DIAGNOSTICS
+        val recording = localDiagnostic || trace.enabled
         val axisReport = if (recording) StringBuilder() else null
-        var consumed = recording || mode == InputMode.LEARNING
+        var consumed = mode == InputMode.DIAGNOSTICS || mode == InputMode.LEARNING
         for (axis in supportedAxes) {
             val range = device.getMotionRange(axis, event.source) ?: continue
             val key = AxisKey(event.deviceId, event.source, axis)
@@ -249,47 +326,64 @@ internal class AndroidInputAdapter(
             }
             val value = event.getAxisValue(axis)
             val previous = latch.direction
-            val direction = latch.sample(normalizeAxis(axis, value, range.min, range.max, range.flat))
+            // Android can batch a real neutral sample with the first deflection.
+            val lastSample = event.historySize - 1
+            if (mode == InputMode.LEARNING && latch.awaitingNeutral && previous == 0 && lastSample >= 0 &&
+                event.getHistoricalEventTime(lastSample) >= captureStartedAt
+            ) {
+                val prior = event.getHistoricalAxisValue(axis, lastSample)
+                val normalizedPrior = normalizeAxis(axis, prior, range.min, range.max, range.flat)
+                if (normalizedPrior in -0.35f..0.35f) latch.sample(normalizedPrior)
+            }
+            val normalized = normalizeAxis(axis, value, range.min, range.max, range.flat)
+            val direction = latch.sample(normalized)
             if (previous != direction) {
                 if (previous != 0) {
                     val press = InputPress(event.deviceId, profile, InputBinding(event.source, axis = axis, direction = previous))
                     val result = router.handle(press, false, 0, event.eventTime)
                     consumed = consumedAxes.remove(key) || result.consumed || consumed
                     result.action?.let(actions::add)
+                    if (recording) reasons.add(result.reason)
                 }
                 if (direction != 0) {
+                    if (profile != null) activeProfile = profile
                     val press = InputPress(event.deviceId, profile, InputBinding(event.source, axis = axis, direction = direction))
                     val result = router.handle(press, true, 0, event.eventTime)
                     result.action?.let(actions::add)
-                    result.candidate?.let(transitions::add)
+                    if (recording) reasons.add(result.reason)
+                    result.candidate?.takeIf(::matchesLearningDevice)?.let(transitions::add)
                     if (result.consumed) consumedAxes.add(key)
                 }
             } else if (recording && direction != 0) {
                 val binding = InputBinding(event.source, axis = axis, direction = direction)
-                layout.action(profile, binding)?.let(actions::add)
+                router.layout.action(profile, binding)?.let(actions::add)
             }
             consumed = key in consumedAxes || consumed
             axisReport?.appendLine(
-                "${MotionEvent.axisToString(axis)} = $value [${range.min}, ${range.max}], flat ${range.flat}, direction $direction"
+                "${MotionEvent.axisToString(axis)} = $value [${range.min}, ${range.max}], flat ${range.flat}, normalized $normalized, direction $previous -> $direction, awaiting neutral ${latch.awaitingNeutral}"
             )
         }
         if (candidate == null && !ambiguous) {
             candidate = transitions.singleOrNull()
             ambiguous = transitions.size > 1
         }
-        if (ambiguous && axes.values.all { it.direction == 0 }) ambiguous = false
         if (axisReport != null) {
             log(
-                "MotionEvent · ${device.description(event.deviceId)}\n" +
-                    "Source 0x${event.source.toString(16)} · Action ${MotionEvent.actionToString(event.action)}\n$axisReport",
-                actions.toList()
+                "MotionEvent @${event.eventTime} · ${device.description(event.deviceId)}\n" +
+                    "Source 0x${event.source.toString(16)} · Action ${MotionEvent.actionToString(event.action)}\n$axisReport${reasons.joinToString()} · ${if (consumed) "consumed" else "delegated"}",
+                actions.toList(), localDiagnostic
             )
         }
         scheduleRepeat()
         return consumed
     }
 
-    private fun log(text: String, actions: List<InputAction>) {
+    private fun matchesLearningDevice(press: InputPress): Boolean =
+        learningDevice == null || (press.profile == learningDevice && press.device == learningDeviceId)
+
+    private fun log(text: String, actions: List<InputAction>, keepLocal: Boolean = mode == InputMode.DIAGNOSTICS) {
+        traceEvent { "$text · actions ${actions.joinToString()}" }
+        if (!keepLocal) return
         diagnostics = (diagnostics + DiagnosticEvent(text.trimEnd(), actions)).takeLast(48)
     }
 
@@ -306,6 +400,7 @@ internal class AndroidInputAdapter(
     }
 
     fun reset(device: Int? = null) {
+        traceEvent { "input reset device=" }
         diagnosticBackPending = false
         onSelectionEnded?.invoke()
         router.reset(device)
@@ -315,12 +410,19 @@ internal class AndroidInputAdapter(
         if (!router.hasRepeat()) stopRepeat()
     }
 
-    override fun onInputDeviceAdded(deviceId: Int) = refreshDevices()
+    override fun onInputDeviceAdded(deviceId: Int) {
+        traceEvent { "device connected $deviceId" }
+        refreshDevices()
+    }
     override fun onInputDeviceChanged(deviceId: Int) = onInputDeviceRemoved(deviceId)
 
     override fun onInputDeviceRemoved(deviceId: Int) {
+        traceEvent { "device disconnected/changed $deviceId" }
         reset(deviceId)
-        if (candidate?.device == deviceId) candidate = null
+        if (candidate?.device == deviceId) {
+            candidate = null
+            candidateReleased = false
+        }
         refreshDevices()
     }
 
@@ -333,9 +435,12 @@ internal class AndroidInputAdapter(
                 !device.supportsSource(InputDevice.SOURCE_JOYSTICK) &&
                 !device.supportsSource(InputDevice.SOURCE_DPAD)
             ) return@mapNotNull null
-            device.profile()?.let { ConnectedController(it, device.name, id) }
+            device.profile()?.let { ConnectedController(it, device.name, id, device.isPhysicalKeyboard()) }
         }.distinctBy { it.profile }.toList()
     }
+
+    private fun InputDevice.isPhysicalKeyboard(): Boolean =
+        !isVirtual && keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
 
     private fun InputDevice.profile(): ControllerProfile? =
         descriptor.takeIf { it.isNotBlank() }?.let { ControllerProfile(it, vendorId, productId) }
@@ -357,3 +462,6 @@ internal fun normalizeAxis(axis: Int, value: Float, min: Float, max: Float, flat
     val span = if (distance < 0f) center - min else max - center
     return if (span <= 0f || kotlin.math.abs(distance) <= flat) 0f else (distance / span).coerceIn(-1f, 1f)
 }
+
+internal fun shouldRouteKey(eligible: Boolean, textFocused: Boolean, owned: Boolean): Boolean =
+    eligible && (!textFocused || owned)

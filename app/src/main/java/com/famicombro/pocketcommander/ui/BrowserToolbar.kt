@@ -30,6 +30,7 @@ import androidx.compose.ui.res.stringResource
 @Composable
 internal fun BrowserToolbar(
     active: PanelId,
+    focused: ToolbarItem?,
     onSources: () -> Unit,
     onDisplay: () -> Unit,
     onSettings: () -> Unit,
@@ -38,9 +39,9 @@ internal fun BrowserToolbar(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val actions: @Composable (Modifier) -> Unit = { modifier ->
             Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-                ToolbarAction(R.string.browser_sources, Modifier.weight(1f), onSources)
-                ToolbarAction(R.string.browser_display, Modifier.weight(1f), onDisplay)
-                ToolbarAction(R.string.browser_settings, Modifier.weight(1f), onSettings)
+                ToolbarAction(R.string.browser_sources, Modifier.weight(1f), focused == ToolbarItem.SOURCES, onSources)
+                ToolbarAction(R.string.browser_display, Modifier.weight(1f), focused == ToolbarItem.DISPLAY, onDisplay)
+                ToolbarAction(R.string.browser_settings, Modifier.weight(1f), focused == ToolbarItem.SETTINGS, onSettings)
             }
         }
         val panels: @Composable () -> Unit = {
@@ -48,11 +49,13 @@ internal fun BrowserToolbar(
                 PanelId.entries.forEach { id ->
                     val label = stringResource(R.string.browser_panel_number, id.number)
                     val selected = active == id
+                    val routedFocus = focused == if (id == PanelId.FIRST) ToolbarItem.FIRST else ToolbarItem.SECOND
                     val shape = RoundedCornerShape(6.dp)
                     Box(
                         Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .selectable(selected, role = Role.Tab, onClick = { onPanel(id) })
                             .semantics { contentDescription = label }
+                            .toolbarFocus(routedFocus)
                             .padding(3.dp)
                             .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, shape)
                             .border(if (selected) 2.dp else 1.dp, panelColor(id), shape)
@@ -80,9 +83,10 @@ internal fun BrowserToolbar(
 }
 
 @Composable
-private fun ToolbarAction(label: Int, modifier: Modifier, onClick: () -> Unit) {
+private fun ToolbarAction(label: Int, modifier: Modifier, focused: Boolean, onClick: () -> Unit) {
     Box(
         modifier.sizeIn(minHeight = 48.dp).clickable(role = Role.Button, onClick = onClick)
+            .toolbarFocus(focused)
             .padding(horizontal = 2.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -92,3 +96,8 @@ private fun ToolbarAction(label: Int, modifier: Modifier, onClick: () -> Unit) {
         )
     }
 }
+
+@Composable
+private fun Modifier.toolbarFocus(focused: Boolean): Modifier =
+    if (focused) border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+    else this

@@ -2,6 +2,7 @@ package com.famicombro.pocketcommander.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +57,7 @@ internal fun FilePanel(
     state: PanelState,
     active: Boolean,
     inputBlocked: Boolean,
+    marqueeEnabled: Boolean,
     entries: List<PanelEntry>,
     volumes: List<SharedVolume>,
     volumeStatus: ReadStatus,
@@ -197,6 +200,7 @@ internal fun FilePanel(
                             BrowserRow(
                                 file.name, file.isDirectory, size, cursor,
                                 selected = file.resource.id in state.selectedIds,
+                                marquee = cursor && marqueeEnabled,
                                 onToggleSelection = { onToggleSelection(entry) },
                                 onLongPress = { onContext(entry) }
                             ) { onOpen(entry) }
@@ -231,6 +235,7 @@ private fun BrowserRow(
     details: String? = null,
     cursor: Boolean = false,
     selected: Boolean = false,
+    marquee: Boolean = false,
     onToggleSelection: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null
@@ -261,7 +266,16 @@ private fun BrowserRow(
         ) {
             Text(
                 text = title,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).then(
+                    if (marquee && LocalWindowInfo.current.isWindowFocused) {
+                        Modifier.basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            initialDelayMillis = 2_000,
+                            repeatDelayMillis = 2_000,
+                            velocity = 24.dp
+                        )
+                    } else Modifier
+                ),
                 style = if (directory) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

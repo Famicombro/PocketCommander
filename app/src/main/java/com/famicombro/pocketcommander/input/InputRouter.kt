@@ -1,10 +1,12 @@
 package com.famicombro.pocketcommander.input
 
-internal enum class InputMode { BROWSER, SETTINGS, DIAGNOSTICS, LEARNING }
+internal enum class InputMode { BROWSER, SETTINGS, DIAGNOSTICS, LEARNING, REVIEW, PRACTICE }
 
-internal data class InputPress(val device: Int, val profile: ControllerProfile?, val binding: InputBinding)
+internal data class InputPress(val device: Int, val profile: ControllerProfile?, val binding: InputBinding, val keyboard: Boolean = false)
 
-internal data class InputResult(val consumed: Boolean, val action: InputAction?, val candidate: InputPress? = null)
+internal data class InputResult(val consumed: Boolean, val action: InputAction?, val candidate: InputPress? = null,
+    val reason: String = "unmapped"
+)
 
 internal class InputRouter(
     var layout: InputLayout,
@@ -16,13 +18,17 @@ internal class InputRouter(
         val action: InputAction?,
         val consumed: Boolean,
         var nextRepeat: Long?,
-        val executed: Boolean = false
+        val executed: Boolean = false,
+        var dualRepresentation: Boolean = false
     )
 
     private data class Released(val press: InputPress, val consumed: Boolean, val time: Long)
 
     private val held = mutableListOf<Held>()
     private val released = mutableListOf<Released>()
+    private var repeatContext = 0L
+    var settingsNavigation = false
+    var onPhysicalReleased: ((InputPress) -> Unit)? = null
     var onActionReleased: ((InputAction) -> Unit)? = null
     var mode: InputMode = InputMode.BROWSER
         set(value) {
@@ -35,58 +41,77 @@ internal class InputRouter(
         val active = held.firstOrNull {
             it.press.device == press.device && it.press.binding.equivalent(press.binding)
         }
-        val action = layout.action(press.profile, press.binding)
+        val action = layout.action(press.profile, press.binding, press.keyboard)
         val isolated = mode == InputMode.DIAGNOSTICS || mode == InputMode.LEARNING
         if (!down) {
             if (active == null) return InputResult(isolated, action)
             if (active.bindings.remove(press.binding) && active.bindings.isEmpty()) {
                 held.remove(active)
-                released.add(Released(press, active.consumed, time))
+                if (!active.dualRepresentation) released.add(Released(press, active.consumed, time))
                 notifyRelease(active)
+                onPhysicalReleased?.invoke(active.press)
             }
-            return InputResult(active.consumed || isolated, active.action)
+            return InputResult(active.consumed || isolated, active.action, reason = if (down) "held" else "released")
         }
         if (active != null) {
+            if (active.press.binding.crossesAxis(press.binding)) active.dualRepresentation = true
             active.bindings.add(press.binding)
-            return InputResult(active.consumed || isolated, active.action)
+            return InputResult(active.consumed || isolated, active.action, reason = if (down) "held" else "released")
         }
-        if (repeat > 0) return InputResult(isolated, action)
+        if (repeat > 0) return InputResult(isolated, action, reason = "platform repeat without ownership")
         val alias = released.lastOrNull {
-            it.press.device == press.device && it.press.binding != press.binding &&
+            it.press.device == press.device && it.press.binding.crossesAxis(press.binding) &&
                 it.press.binding.equivalent(press.binding)
         }
         if (alias != null) {
-            held.add(Held(press, mutableSetOf(press.binding), action, alias.consumed, null))
-            return InputResult(alias.consumed || isolated, action)
+            released.remove(alias)
+            held.add(Held(press, mutableSetOf(press.binding), action, alias.consumed, null, dualRepresentation = true))
+            return InputResult(alias.consumed || isolated, action, reason = "equivalent release duplicate")
         }
 
-        val canExecute = mode == InputMode.BROWSER ||
-            ((mode == InputMode.SETTINGS || mode == InputMode.DIAGNOSTICS) && action == InputAction.BACK)
+        val canExecute = when (mode) {
+            InputMode.BROWSER, InputMode.PRACTICE -> true
+            InputMode.SETTINGS, InputMode.REVIEW -> settingsNavigation || action == InputAction.BACK
+            InputMode.DIAGNOSTICS -> settingsNavigation || action == InputAction.BACK
+            InputMode.LEARNING -> false
+        }
         if (canExecute && action == InputAction.SELECT &&
             held.any { it.executed && it.action == InputAction.SELECT }
         ) {
             held.add(Held(press, mutableSetOf(press.binding), action, consumed = true, nextRepeat = null, executed = true))
             return InputResult(true, action)
         }
+        val context = repeatContext
         val executed = canExecute && action != null && perform(action)
         val consumed = isolated || executed
-        val next = if (executed && action?.repeatable == true) time + 350 else null
+        val next = if (context == repeatContext && executed && action?.repeatable == true) time + 350 else null
         held.add(Held(press, mutableSetOf(press.binding), action, consumed, next, executed))
         val candidate = if (mode == InputMode.LEARNING && press.profile != null) press else null
-        return InputResult(consumed, action, candidate)
+        return InputResult(consumed, action, candidate, when { executed -> "executed"; isolated -> "isolated"; action == null -> "unmapped"; else -> "delegated" })
     }
 
     fun repeat(time: Long) {
-        if (mode != InputMode.BROWSER) return
+        if (mode != InputMode.BROWSER && mode != InputMode.PRACTICE && mode != InputMode.SETTINGS && mode != InputMode.REVIEW && mode != InputMode.DIAGNOSTICS) return
         held.forEach {
             val due = it.nextRepeat
             if (due != null && due <= time && it.action != null) {
-                it.nextRepeat = if (perform(it.action)) time + 90 else null
+                val context = repeatContext
+                val executed = perform(it.action)
+                it.nextRepeat = if (executed && context == repeatContext) time + 90 else null
             }
         }
     }
 
-    fun stopRepeating() = held.forEach { it.nextRepeat = null }
+    fun owns(press: InputPress): Boolean = held.any {
+        it.consumed && it.press.device == press.device && it.press.binding.equivalent(press.binding)
+    }
+
+    fun isActionHeld(action: InputAction): Boolean = held.any { it.executed && it.action == action }
+
+    fun stopRepeating() {
+        repeatContext++
+        held.forEach { it.nextRepeat = null }
+    }
 
     fun hasRepeat(): Boolean = held.any { it.nextRepeat != null }
 
@@ -96,6 +121,8 @@ internal class InputRouter(
         released.removeAll { device == null || it.press.device == device }
         removed.distinctBy { it.action to it.executed }.forEach(::notifyRelease)
     }
+
+    private fun InputBinding.crossesAxis(other: InputBinding): Boolean = (axis >= 0) != (other.axis >= 0)
 
     private fun notifyRelease(press: Held) {
         val action = press.action ?: return
@@ -108,17 +135,21 @@ internal class InputRouter(
 /** A direction is armed only after a sample in its neutral zone. */
 internal class AxisLatch {
     private var armed = false
+    private var neutral = false
+    val awaitingNeutral: Boolean get() = !armed
     var direction: Int = 0
         private set
 
-    fun requireNeutral() {
-        armed = false
+    fun beginCapture() {
+        // A neutral sample already observed still applies until the axis leaves neutral.
+        if (!neutral) armed = false
     }
 
     fun sample(value: Float): Int {
         if (!value.isFinite()) return direction
+        neutral = value in -0.35f..0.35f
         if (direction != 0 && value * direction > 0.35f) return direction
-        if (value in -0.35f..0.35f) {
+        if (neutral) {
             armed = true
             direction = 0
         } else if (armed && value >= 0.65f) {
