@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 internal data class ConnectedController(val profile: ControllerProfile, val name: String, val deviceId: Int, val keyboard: Boolean = false)
+internal data class ActiveInput(val deviceId: Int, val profile: ControllerProfile, val keyboard: Boolean)
 
 internal data class DiagnosticEvent(val details: String, val actions: List<InputAction> = emptyList())
 
@@ -24,6 +25,9 @@ internal class AndroidInputAdapter(
     private val store = InputBindingStore(context)
     var browserHandler: ((InputAction) -> Boolean)? = null
     var onSelectionEnded: (() -> Unit)? = null
+    var onSelectionHeld: (() -> Unit)?
+        get() = router.onSelectionHeld
+        set(value) { router.onSelectionHeld = value }
     var onSettingsBack: (() -> Unit)? = null
     var settingsHandler: ((InputAction) -> Boolean)? = null
     var browserTraceContext: (() -> String)? = null
@@ -88,12 +92,14 @@ internal class AndroidInputAdapter(
         private set
     var candidateReleased by mutableStateOf(false)
         private set
-    var activeProfile by mutableStateOf<ControllerProfile?>(null)
+    var activeInput by mutableStateOf<ActiveInput?>(null)
         private set
+    val activeProfile: ControllerProfile? get() = activeInput?.profile
     var ambiguous by mutableStateOf(false)
         private set
 
     private var repeatScheduled = false
+    private val selectionTick = Runnable { router.fireSelectionTimer(SystemClock.uptimeMillis()) }
 
     private val repeatTick = object : Runnable {
         override fun run() {
@@ -215,6 +221,7 @@ internal class AndroidInputAdapter(
     }
 
     fun observeSystemBack() {
+        cancelSelectionTimer()
         traceEvent { "Android Back callback" }
         if (mode == InputMode.DIAGNOSTICS) log("Android Back callback", emptyList())
     }
@@ -232,6 +239,11 @@ internal class AndroidInputAdapter(
 
     fun isSelectionPressed(): Boolean = router.isActionHeld(InputAction.SELECT)
 
+    fun cancelSelectionTimer() {
+        router.cancelSelectionTimer()
+        handler.removeCallbacks(selectionTick)
+    }
+
     private fun save(value: InputLayout) {
         layout = value
         router.layout = value
@@ -248,7 +260,9 @@ internal class AndroidInputAdapter(
             !event.isFromSource(InputDevice.SOURCE_GAMEPAD)
         val textFocused = keyboard && mode != InputMode.LEARNING &&
             installedWindow?.currentFocus?.onCheckIsTextEditor() == true
-        if (!textFocused && event.action == KeyEvent.ACTION_DOWN && profile != null) activeProfile = profile
+        if (!textFocused && event.action == KeyEvent.ACTION_DOWN && profile != null && isBindableKey(event.keyCode)) {
+            activeInput = ActiveInput(event.deviceId, profile, keyboard)
+        }
         val down = event.action == KeyEvent.ACTION_DOWN
         val up = event.action == KeyEvent.ACTION_UP
         val actionName = when (event.action) {
@@ -270,6 +284,7 @@ internal class AndroidInputAdapter(
         val result = if (eligible) {
             router.handle(press, down, event.repeatCount, event.eventTime)
         } else {
+            if (down && event.repeatCount == 0) cancelSelectionTimer()
             InputResult(false, null)
         }
         val hardwareKey = BackKeyPair.HardwareKey(event.deviceId, event.scanCode, event.eventTime)
@@ -346,7 +361,7 @@ internal class AndroidInputAdapter(
                     if (recording) reasons.add(result.reason)
                 }
                 if (direction != 0) {
-                    if (profile != null) activeProfile = profile
+                    if (profile != null) activeInput = ActiveInput(event.deviceId, profile, keyboard = false)
                     val press = InputPress(event.deviceId, profile, InputBinding(event.source, axis = axis, direction = direction))
                     val result = router.handle(press, true, 0, event.eventTime)
                     result.action?.let(actions::add)
@@ -388,6 +403,8 @@ internal class AndroidInputAdapter(
     }
 
     private fun scheduleRepeat() {
+        handler.removeCallbacks(selectionTick)
+        router.selectionAt?.let { handler.postAtTime(selectionTick, it) }
         if (router.hasRepeat() && !repeatScheduled) {
             repeatScheduled = true
             handler.postDelayed(repeatTick, 30)
@@ -397,6 +414,7 @@ internal class AndroidInputAdapter(
     private fun stopRepeat() {
         handler.removeCallbacks(repeatTick)
         repeatScheduled = false
+        handler.removeCallbacks(selectionTick)
     }
 
     fun reset(device: Int? = null) {
@@ -404,6 +422,7 @@ internal class AndroidInputAdapter(
         diagnosticBackPending = false
         onSelectionEnded?.invoke()
         router.reset(device)
+        handler.removeCallbacks(selectionTick)
         backPair.reset(device)
         axes.keys.removeAll { device == null || it.device == device }
         consumedAxes.removeAll { device == null || it.device == device }
@@ -419,6 +438,7 @@ internal class AndroidInputAdapter(
     override fun onInputDeviceRemoved(deviceId: Int) {
         traceEvent { "device disconnected/changed $deviceId" }
         reset(deviceId)
+        if (activeInput?.deviceId == deviceId) activeInput = null
         if (candidate?.device == deviceId) {
             candidate = null
             candidateReleased = false

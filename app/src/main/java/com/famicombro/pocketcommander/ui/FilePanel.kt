@@ -67,6 +67,7 @@ internal fun FilePanel(
     onToggleSelection: (PanelEntry.File) -> Unit,
     onContext: (PanelEntry.File) -> Unit,
     onKeepCursorVisible: (String) -> Unit,
+    onUserScroll: () -> Unit,
     onVisibleCount: (Int) -> Unit,
     onPosition: (BrowserLocation, Long, ListPosition) -> Unit,
     modifier: Modifier = Modifier
@@ -170,6 +171,7 @@ internal fun FilePanel(
 
             LaunchedEffect(listState, entries) {
                 listState.interactionSource.interactions.collectLatest { interaction ->
+                    if (interaction is DragInteraction.Start) onUserScroll()
                     if (interaction is DragInteraction.Stop || interaction is DragInteraction.Cancel) {
                         withFrameNanos { }
                         snapshotFlow { listState.isScrollInProgress }.first { !it }

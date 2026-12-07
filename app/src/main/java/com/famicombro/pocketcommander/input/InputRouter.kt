@@ -30,6 +30,9 @@ internal class InputRouter(
     var settingsNavigation = false
     var onPhysicalReleased: ((InputPress) -> Unit)? = null
     var onActionReleased: ((InputAction) -> Unit)? = null
+    var onSelectionHeld: (() -> Unit)? = null
+    var selectionAt: Long? = null
+        private set
     var mode: InputMode = InputMode.BROWSER
         set(value) {
             if (value != field) stopRepeating()
@@ -47,6 +50,7 @@ internal class InputRouter(
             if (active == null) return InputResult(isolated, action)
             if (active.bindings.remove(press.binding) && active.bindings.isEmpty()) {
                 held.remove(active)
+                if (active.action == InputAction.SELECT) cancelSelectionTimer()
                 if (!active.dualRepresentation) released.add(Released(press, active.consumed, time))
                 notifyRelease(active)
                 onPhysicalReleased?.invoke(active.press)
@@ -68,6 +72,7 @@ internal class InputRouter(
             held.add(Held(press, mutableSetOf(press.binding), action, alias.consumed, null, dualRepresentation = true))
             return InputResult(alias.consumed || isolated, action, reason = "equivalent release duplicate")
         }
+        cancelSelectionTimer()
 
         val canExecute = when (mode) {
             InputMode.BROWSER, InputMode.PRACTICE -> true
@@ -85,6 +90,9 @@ internal class InputRouter(
         val executed = canExecute && action != null && perform(action)
         val consumed = isolated || executed
         val next = if (context == repeatContext && executed && action?.repeatable == true) time + 350 else null
+        if (executed && action == InputAction.SELECT && held.isEmpty() && context == repeatContext &&
+            onSelectionHeld != null && (mode == InputMode.BROWSER || mode == InputMode.PRACTICE)
+        ) selectionAt = time + 2_500
         held.add(Held(press, mutableSetOf(press.binding), action, consumed, next, executed))
         val candidate = if (mode == InputMode.LEARNING && press.profile != null) press else null
         return InputResult(consumed, action, candidate, when { executed -> "executed"; isolated -> "isolated"; action == null -> "unmapped"; else -> "delegated" })
@@ -108,14 +116,28 @@ internal class InputRouter(
 
     fun isActionHeld(action: InputAction): Boolean = held.any { it.executed && it.action == action }
 
+    fun cancelSelectionTimer() {
+        selectionAt = null
+    }
+
+    fun fireSelectionTimer(time: Long) {
+        val due = selectionAt ?: return
+        if (due <= time) {
+            cancelSelectionTimer()
+            onSelectionHeld?.invoke()
+        }
+    }
+
     fun stopRepeating() {
         repeatContext++
+        cancelSelectionTimer()
         held.forEach { it.nextRepeat = null }
     }
 
     fun hasRepeat(): Boolean = held.any { it.nextRepeat != null }
 
     fun reset(device: Int? = null) {
+        cancelSelectionTimer()
         val removed = held.filter { device == null || it.press.device == device }
         held.removeAll(removed.toSet())
         released.removeAll { device == null || it.press.device == device }

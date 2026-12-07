@@ -33,6 +33,7 @@ internal class BrowserViewModel(
     private data class SelectionHold(val panel: PanelId, val location: BrowserLocation, val select: Boolean)
     private var selectionHold: SelectionHold? = null
     private var pendingAccess: PanelId? = null
+    val operations = BrowserOperations()
 
     fun activate(id: PanelId) {
         if (id != state.value.active) endSelectionHold()
@@ -207,6 +208,27 @@ internal class BrowserViewModel(
         selectionHold = null
     }
 
+    fun selectAllFromHold() {
+        val hold = selectionHold ?: return
+        val snapshot = state.value
+        if (snapshot.active == hold.panel && snapshot.panel(hold.panel).location == hold.location) {
+            endSelectionHold()
+            selectAll(hold.panel)
+        }
+    }
+
+    fun selectAll(id: PanelId) {
+        val panel = state.value.panel(id)
+        if (panel.status == ReadStatus.READY && panel.location != BrowserLocation.Volumes) {
+            update(id, panel.copy(selectedIds = panel.files.mapTo(mutableSetOf()) { it.resource.id }))
+        }
+    }
+
+    fun clearSelection(id: PanelId) {
+        val panel = state.value.panel(id)
+        if (panel.selectedIds.isNotEmpty()) update(id, panel.copy(selectedIds = emptySet()))
+    }
+
     fun toggleSelection(id: PanelId, entry: PanelEntry?) {
         val file = (entry as? PanelEntry.File)?.item ?: return
         val panel = state.value.panel(id)
@@ -239,6 +261,16 @@ internal class BrowserViewModel(
         state.value.volumes.firstOrNull { it.primary }?.let { BrowserLocation.Shared(it) }
             ?: BrowserLocation.Volumes
 
+    fun operationDestination(id: PanelId): BrowserLocation? =
+        (state.value.panel(id).location ?: defaultLocation()).takeUnless { it == BrowserLocation.Volumes }
+
+    fun refreshAfterOperations() {
+        // The same directory may be open through two different access mechanisms.
+        PanelId.entries.forEach { id ->
+            if (state.value.panel(id).location != null) load(id, preserveOperationPosition = true)
+        }
+    }
+
     private fun invalidate(id: PanelId, status: ReadStatus) {
         if (id == state.value.active) endSelectionHold()
         reads.remove(id)?.cancel()
@@ -246,7 +278,7 @@ internal class BrowserViewModel(
         update(id, panel.copy(request = panel.request + 1, status = status, files = emptyList()))
     }
 
-    private fun load(id: PanelId) {
+    private fun load(id: PanelId, preserveOperationPosition: Boolean = false) {
         val panel = state.value.panel(id)
         val location = panel.location ?: return
         if (location == BrowserLocation.Volumes) {
@@ -271,7 +303,12 @@ internal class BrowserViewModel(
                 is VolumeUnavailableException, is FileNotFoundException, is NoSuchFileException -> ReadStatus.UNAVAILABLE
                 else -> ReadStatus.ERROR
             }
-            update(id, state.value.panel(id).complete(request, result.getOrDefault(emptyList()), status))
+            val current = state.value.panel(id)
+            if (current.request != request) return@launch
+            val loaded = current.complete(request, result.getOrDefault(emptyList()), status)
+            update(id, if (preserveOperationPosition && status == ReadStatus.READY) {
+                loaded.restoreOperationPosition(panel)
+            } else loaded)
         }
     }
 

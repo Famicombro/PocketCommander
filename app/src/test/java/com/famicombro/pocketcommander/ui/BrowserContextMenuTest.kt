@@ -9,6 +9,7 @@ import com.famicombro.pocketcommander.input.InputPress
 import com.famicombro.pocketcommander.input.InputRouter
 import com.famicombro.pocketcommander.model.FileItem
 import com.famicombro.pocketcommander.model.LocalResource
+import com.famicombro.pocketcommander.filesystem.OperationSource
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -36,28 +37,75 @@ class BrowserContextMenuTest {
     }
 
     @Test
-    fun navigationClampsAndBackDismissesWithoutPreview() {
+    fun navigationWrapsAndBackDismissesWithoutDispatch() {
         val menu = ContextMenuState(ContextSubject.Directory)
-        assertEquals(menu, menu.handle(InputAction.MOVE_UP).menu)
+        val last = menu.copy(index = menu.commands.lastIndex)
+        assertEquals(last, menu.handle(InputAction.MOVE_UP).menu)
         val moved = menu.handle(InputAction.MOVE_DOWN).menu!!
         assertEquals(1, moved.index)
-        val last = menu.copy(index = ContextCommand.entries.lastIndex)
-        assertEquals(last, last.handle(InputAction.MOVE_DOWN).menu)
+        assertEquals(menu, last.handle(InputAction.MOVE_DOWN).menu)
         assertEquals(ContextMenuResult(null), moved.handle(InputAction.BACK))
     }
 
     @Test
-    fun backgroundActionsAreIgnoredAndEveryCommandOnlyCreatesAPreview() {
+    fun backgroundActionsAreIgnoredAndUnavailableCommandsKeepMenuOpen() {
         val menu = ContextMenuState(ContextSubject.Selection(2))
         for (blocked in listOf(
             InputAction.SELECT, InputAction.PANEL_ONE, InputAction.PANEL_TWO,
-            InputAction.OPEN_APP_MENU, InputAction.CONTEXT_MENU, InputAction.PAGE_DOWN
+            InputAction.OPEN_APP_MENU, InputAction.PAGE_DOWN
         )) {
             assertEquals(ContextMenuResult(menu), menu.handle(blocked))
         }
         for (command in ContextCommand.entries) {
-            assertEquals(ContextMenuResult(null, ContextPreview(command, menu.subject)), menu.choose(command))
+            val expected = if (command.implemented) {
+                ContextMenuResult(null, ContextInvocation(command))
+            } else ContextMenuResult(menu)
+            assertEquals(expected, menu.choose(command))
+            assertEquals(ContextMenuResult(null, ContextInvocation(command)), menu.copy(practice = true).choose(command))
         }
+    }
+
+    @Test
+    fun contextActionRequestsQuickTransferOnlyOnCopyAndCut() {
+        val initial = ContextMenuState(ContextSubject.Item("One"))
+        for ((index, command) in initial.commands.withIndex()) {
+            val menu = initial.copy(index = index)
+            val result = menu.handle(InputAction.CONTEXT_MENU)
+            if (command.canQuickTransfer) {
+                assertEquals(ContextInvocation(command, quick = true), result.invocation)
+            } else assertEquals(ContextMenuResult(menu), result)
+        }
+    }
+
+    @Test
+    fun clearSelectionOnlyAppearsForASelectionAndDeleteStillWraps() {
+        val empty = ContextMenuState(ContextSubject.Item("One"))
+        val selected = ContextMenuState(ContextSubject.Selection(2))
+        assertFalse(ContextCommand.CLEAR_SELECTION in empty.commands)
+        assertTrue(ContextCommand.CLEAR_SELECTION in selected.commands)
+        assertEquals(ContextCommand.DELETE, selected.commands[selected.handle(InputAction.MOVE_UP).menu!!.index])
+    }
+
+    @Test
+    fun quickHintUsesCurrentControllerOrKeyboardBindingIncludingDisabledAction() {
+        val controller = ControllerProfile("gamepad", 1, 2)
+        val keyboard = ControllerProfile("keyboard", 3, 4)
+        val action = InputAction.CONTEXT_MENU
+        val replacement = InputBinding(1, key = KeyEvent.KEYCODE_BUTTON_SELECT)
+        val layout = InputLayout().assign(controller, action, replacement).remove(keyboard, action)
+        assertEquals(replacement, layout.bindingFor(controller, false, action))
+        assertNull(layout.bindingFor(keyboard, true, action))
+        assertEquals(KeyEvent.KEYCODE_F8, InputLayout().bindingFor(keyboard, true, action)?.key)
+        assertEquals(KeyEvent.KEYCODE_BUTTON_X, layout.bindingFor(null, false, action)?.key)
+    }
+
+    @Test
+    fun cutBufferRetainsOnlyUnfinishedItems() {
+        val source = OperationSource(BrowserLocation.Private(), first)
+        val remaining = OperationSource(BrowserLocation.Private(), second)
+        val buffer = FileBuffer(listOf(source, remaining), move = true)
+        assertEquals(listOf(remaining), buffer.afterMove(setOf(source))?.items)
+        assertNull(buffer.afterMove(setOf(source, remaining)))
     }
 
     @Test
@@ -68,14 +116,14 @@ class BrowserContextMenuTest {
         val selected = panel.copy(selectedIds = setOf("one", "two"))
         val browser = BrowserState(first = selected, second = panel.copy(cursorId = "file:two"))
         var menu: ContextMenuState? = null
-        val previews = mutableListOf<ContextPreview>()
+        val commands = mutableListOf<ContextInvocation>()
         val routed = mutableListOf<BrowserCommand>()
         val router = InputRouter(layout) { action ->
             val current = menu
             if (current != null) {
                 val result = current.handle(action)
                 menu = result.menu
-                result.preview?.let(previews::add)
+                result.invocation?.let(commands::add)
             } else {
                 val command = browserCommand(action, menuOpen = false)
                 routed.add(command)
@@ -98,7 +146,7 @@ class BrowserContextMenuTest {
         assertTrue(router.handle(confirm, true, 1, 500).consumed)
         router.repeat(700)
         assertTrue(router.handle(confirm, false, 0, 800).consumed)
-        assertEquals(listOf(ContextPreview(ContextCommand.COPY, ContextSubject.Selection(2))), previews)
+        assertEquals(listOf(ContextInvocation(ContextCommand.COPY)), commands)
         assertEquals(listOf(BrowserCommand.CONTEXT_MENU), routed)
         assertNull(menu)
         assertEquals(first.resource.id, browser.first.cursorId?.removePrefix("file:"))

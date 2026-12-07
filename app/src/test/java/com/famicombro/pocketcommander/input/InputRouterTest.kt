@@ -6,6 +6,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InputRouterTest {
+    @Test
+    fun remappedSelectionHoldFiresOnceAndAnyOtherPressCancelsIt() {
+        val device = ControllerProfile("custom", 1, 2)
+        val custom = InputBinding(1, key = KeyEvent.KEYCODE_BUTTON_SELECT)
+        val press = InputPress(1, device, custom)
+        val other = press.copy(binding = InputBinding(1, key = KeyEvent.KEYCODE_DPAD_DOWN))
+        val router = InputRouter(InputLayout().assign(device, InputAction.SELECT, custom)) { true }
+        var fires = 0
+        router.onSelectionHeld = { fires++ }
+        router.handle(press, true, 0, 100)
+        router.fireSelectionTimer(2_599)
+        assertEquals(0, fires)
+        router.handle(press, true, 1, 2_599)
+        router.fireSelectionTimer(2_600)
+        router.fireSelectionTimer(8_000)
+        assertEquals(1, fires)
+        router.handle(press, false, 0, 8_100)
+
+        router.handle(press, true, 0, 9_000)
+        router.handle(other, true, 0, 9_100)
+        router.handle(other, false, 0, 9_200)
+        router.fireSelectionTimer(14_000)
+        assertEquals(1, fires)
+        router.handle(press, false, 0, 14_100)
+
+        router.handle(press, true, 0, 15_000)
+        router.reset(1)
+        router.fireSelectionTimer(20_000)
+        assertEquals(1, fires)
+    }
     private val profile = ControllerProfile("controller", 1, 2)
     private val left = InputPress(1, profile, InputBinding(1, key = KeyEvent.KEYCODE_DPAD_LEFT))
     private val hatLeft = InputPress(1, profile, InputBinding(2, axis = MotionEvent.AXIS_HAT_X, direction = -1))

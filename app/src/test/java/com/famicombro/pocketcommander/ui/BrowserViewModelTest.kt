@@ -34,6 +34,8 @@ class BrowserViewModelTest {
         yield()
         assertEquals(BrowserLocation.Shared(volume), browser.state.value.first.location)
         assertNull(browser.state.value.second.location)
+        assertEquals(BrowserLocation.Shared(volume), browser.operationDestination(second))
+        assertEquals(first, browser.state.value.active)
         assertEquals(1, reads.size)
         browser.activate(second)
         yield()
@@ -104,5 +106,68 @@ class BrowserViewModelTest {
         assertTrue(browser.state.value.first.files.isEmpty())
         assertEquals(ReadStatus.READY, browser.state.value.second.status)
         assertEquals("visible", browser.state.value.second.files.single().name)
+    }
+
+    @Test
+    fun operationRefreshUpdatesBothOpenPanelsAndRetainsSurvivingPositionAndSelection() = runBlocking {
+        var files = listOf(item("stay"), item("removed"))
+        val directory = BrowserLocation.Private()
+        val browser = BrowserViewModel(
+            readDirectory = { Result.success(files) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this
+        )
+        browser.navigate(first, directory)
+        browser.navigate(second, directory)
+        yield()
+        val position = ListPosition("file:stay", 10)
+        browser.setCursor(first, "file:stay")
+        browser.rememberPosition(first, directory, browser.state.value.first.request, position)
+        files.forEach { browser.toggleSelection(first, PanelEntry.File(it)) }
+        files = listOf(item("stay"), item("new"))
+        browser.refreshAfterOperations()
+        yield()
+        assertEquals(files, browser.state.value.first.files)
+        assertEquals(files, browser.state.value.second.files)
+        assertEquals("file:stay", browser.state.value.first.cursorId)
+        assertEquals(position, browser.state.value.first.visit?.position)
+        assertEquals(setOf("stay"), browser.state.value.first.selectedIds)
+        assertTrue(browser.state.value.second.selectedIds.isEmpty())
+    }
+
+    @Test
+    fun operationRefreshUsesNextSurvivorThenPreviousWithoutMovingOtherPanel() = runBlocking {
+        val directory = BrowserLocation.Private(listOf("target"))
+        var files = listOf("a", "b", "c", "d", "e").map(::item)
+        val browser = BrowserViewModel(
+            readDirectory = { Result.success(if (it == directory) files else listOf(item("other"))) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this
+        )
+        val other = BrowserLocation.Private(listOf("other"))
+        browser.navigate(first, directory)
+        browser.navigate(second, other)
+        yield()
+        browser.setCursor(first, "file:c")
+        browser.rememberPosition(first, directory, browser.state.value.first.request, ListPosition("file:c", 9))
+        browser.setCursor(second, "file:other")
+        browser.rememberPosition(second, other, browser.state.value.second.request, ListPosition("file:other", 7))
+        browser.selectAll(first)
+        files = listOf("a", "b", "e").map(::item)
+        browser.refreshAfterOperations()
+        yield()
+        assertEquals("file:e", browser.state.value.first.cursorId)
+        assertEquals(ListPosition("file:e", 9), browser.state.value.first.visit?.position)
+        assertEquals(setOf("a", "b", "e"), browser.state.value.first.selectedIds)
+        files = listOf("a", "b").map(::item)
+        browser.refreshAfterOperations()
+        yield()
+        assertEquals("file:b", browser.state.value.first.cursorId)
+        assertEquals("file:other", browser.state.value.second.cursorId)
+        assertEquals(ListPosition("file:other", 7), browser.state.value.second.visit?.position)
     }
 }

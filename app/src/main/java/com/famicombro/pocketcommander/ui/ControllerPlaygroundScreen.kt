@@ -1,5 +1,9 @@
 package com.famicombro.pocketcommander.ui
 
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.input.AndroidInputAdapter
 import com.famicombro.pocketcommander.input.InputAction
 import com.famicombro.pocketcommander.input.InputMode
@@ -38,8 +43,15 @@ internal fun practiceDirectory(location: BrowserLocation): Result<List<FileItem>
     })
 }
 
+internal data class BrowserPracticeMode(
+    val report: (InputAction, Boolean, Boolean) -> Unit,
+    val onCommand: (ContextCommand) -> Unit
+)
+
 @Composable
 internal fun ControllerPlaygroundScreen(input: AndroidInputAdapter, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val practice = remember(scope) {
         BrowserViewModel(
@@ -76,11 +88,14 @@ internal fun ControllerPlaygroundScreen(input: AndroidInputAdapter, modifier: Mo
             style = MaterialTheme.typography.bodySmall)
         FileManagerScreen(
             practice, Modifier.weight(1f), input, onExit = ::exit,
-            practiceReport = { action, performed, groupChanged ->
+            practiceMode = BrowserPracticeMode(report = { action, performed, groupChanged ->
                 last = action to performed
                 if (performed) checks = checks + action
                 if (groupChanged) groupChecked = true
-            }
+            }, onCommand = { command ->
+                val message = resources.getString(R.string.context_test_result, resources.getString(command.label))
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            })
         )
     }
 }

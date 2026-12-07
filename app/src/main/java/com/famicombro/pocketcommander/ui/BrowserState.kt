@@ -110,6 +110,27 @@ internal data class PanelState(
             selectedIds = if (readStatus == ReadStatus.READY) existing else selectedIds
         )
     }
+
+    fun restoreOperationPosition(previous: PanelState): PanelState {
+        if (previous.location != location || previous.status != ReadStatus.READY) return this
+        val oldIds = previous.files.map { "file:${it.resource.id}" }
+        val newIds = files.map { "file:${it.resource.id}" }
+        val surviving = newIds.toHashSet()
+        val parent = PanelEntry.Parent.id.takeIf { location?.parent() != null }
+
+        fun resolve(anchor: String): String? {
+            if (anchor == parent || anchor in surviving) return anchor
+            val index = oldIds.indexOf(anchor)
+            if (index < 0) return null
+            for (i in index + 1 until oldIds.size) if (oldIds[i] in surviving) return oldIds[i]
+            for (i in index - 1 downTo 0) if (oldIds[i] in surviving) return oldIds[i]
+            return newIds.getOrNull(index.coerceAtMost(newIds.lastIndex)) ?: parent
+        }
+
+        val oldPosition = previous.visit?.position
+        val position = oldPosition?.let { old -> resolve(old.firstVisibleId)?.let { old.copy(firstVisibleId = it) } }
+        return copy(cursorId = previous.cursorId?.let(::resolve), visit = visit?.copy(position = position))
+    }
 }
 
 internal data class BrowserState(

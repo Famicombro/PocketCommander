@@ -18,6 +18,7 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import android.os.Build
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -46,6 +47,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
@@ -59,9 +61,14 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
+import com.famicombro.pocketcommander.filesystem.OperationSource
+import com.famicombro.pocketcommander.filesystem.OperationStorage
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun FileManagerScreen(
@@ -69,12 +76,15 @@ internal fun FileManagerScreen(
     modifier: Modifier = Modifier,
     input: AndroidInputAdapter,
     onExit: () -> Unit,
-    practiceReport: ((InputAction, Boolean, Boolean) -> Unit)? = null
+    practiceMode: BrowserPracticeMode? = null
 ) {
     val context = LocalContext.current.applicationContext
     val resources = LocalResources.current
-    val practice = practiceReport != null
+    val practice = practiceMode != null
     val access = remember(context) { SharedStorageAccess(context) }
+    val operationStorage = remember(context) { OperationStorage(context) }
+    val operations = browser.operations
+    val operationScope = rememberCoroutineScope()
     val state by browser.state.collectAsState()
     var pickerPanel by rememberSaveable { mutableStateOf<String?>(null) }
     var requestedLegacyPermission by rememberSaveable { mutableStateOf(false) }
@@ -94,7 +104,7 @@ internal fun FileManagerScreen(
             }
         }
     }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         requestedLegacyPermission = true
         browser.checkSources(openGrantedRoot = true)
     }
@@ -110,7 +120,7 @@ internal fun FileManagerScreen(
         browser.expectSharedAccess(state.active)
         try {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && !requestedLegacyPermission) {
-                permission.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                permission.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
             } else {
                 try {
                     settings.launch(access.settingsIntent())
@@ -135,6 +145,9 @@ internal fun FileManagerScreen(
     ) { mutableStateOf(emptyList()) }
     var toolbarFocus by rememberSaveable { mutableStateOf<ToolbarItem?>(null) }
     var contextMenu by remember { mutableStateOf<ContextMenuState?>(null) }
+    var contextItems by remember { mutableStateOf(emptyList<OperationSource>()) }
+    var contextPanel by remember { mutableStateOf(PanelId.FIRST) }
+    var contextDirectory by remember { mutableStateOf<BrowserLocation?>(null) }
     var restoreBrowserFocus by remember { mutableStateOf(false) }
     val browserFocus = remember { FocusRequester() }
     val rows = remember { PanelEntriesCache() }
@@ -193,6 +206,7 @@ internal fun FileManagerScreen(
 
     fun activateToolbar(item: ToolbarItem) {
         if (contextMenu != null) return
+        input.cancelSelectionTimer()
         when (item) {
             ToolbarItem.SOURCES -> show(MenuPage.SOURCES)
             ToolbarItem.DISPLAY -> show(MenuPage.DISPLAY)
@@ -210,27 +224,92 @@ internal fun FileManagerScreen(
         val id = if (activePanel.selectedIds.isNotEmpty()) active else touchedPanel ?: active
         val touched = snapshot.panel(id)
         val panel = if (id == active) touched else touched.copy(selectedIds = emptySet())
-        val entry = target ?: rows.read(id, snapshot).let { entries ->
+        val entry = target.takeIf { id == touchedPanel } ?: rows.read(id, snapshot).let { entries ->
             entries.firstOrNull { it.id == panel.cursorId } ?: entries.firstOrNull()
         }
         input.stopRepeating()
         browser.endSelectionHold()
         focusToolbar(null)
-        contextMenu = ContextMenuState(ContextSubject.from(panel, entry))
+        if (id != active) browser.activate(id)
+        contextPanel = id
+        contextDirectory = panel.location.takeIf { it != BrowserLocation.Volumes && panel.status == ReadStatus.READY }
+        val parent = contextDirectory
+        contextItems = if (parent == null) emptyList() else {
+            val items = if (panel.selectedIds.isNotEmpty()) panel.files.filter { it.resource.id in panel.selectedIds }
+                else panel.files.filter { it.resource.id == (entry as? PanelEntry.File)?.item?.resource?.id }
+            items.map { OperationSource(parent, it) }
+        }
+        contextMenu = ContextMenuState(
+            ContextSubject.from(panel, entry), practice = practice, canSelectAll = contextDirectory != null && panel.files.isNotEmpty()
+        )
     }
 
     fun applyContext(result: ContextMenuResult) {
         if (contextMenu == null) return
+        val previous = contextMenu
         contextMenu = result.menu
         if (result.menu == null) {
             input.stopRepeating()
             restoreBrowserFocus = true
         }
-        result.preview?.let {
-            val label = resources.getString(it.command.label)
-            Toast.makeText(context, resources.getString(R.string.context_test_result, label), Toast.LENGTH_SHORT).show()
+        result.invocation?.let { choice ->
+            when (choice.command) {
+                ContextCommand.SELECT_ALL -> {
+                    if (browser.state.value.panel(contextPanel).location == contextDirectory) browser.selectAll(contextPanel)
+                    return
+                }
+                ContextCommand.CLEAR_SELECTION -> {
+                    if (browser.state.value.panel(contextPanel).location == contextDirectory) browser.clearSelection(contextPanel)
+                    return
+                }
+                else -> Unit
+            }
+            if (practiceMode != null) {
+                practiceMode.onCommand(choice.command)
+                return
+            }
+            val label = resources.getString(choice.command.label)
+            if (choice.command != ContextCommand.PASTE && contextItems.isEmpty()) {
+                if (choice.command == ContextCommand.PROPERTIES) operations.message(label, "Выберите файл или папку.")
+                else operations.notifyFailure(label, "Выберите файл или папку.")
+                return
+            }
+            when (choice.command) {
+                ContextCommand.COPY, ContextCommand.MOVE -> {
+                    val move = choice.command == ContextCommand.MOVE
+                    if (choice.quick) {
+                        val other = if (contextPanel == PanelId.FIRST) PanelId.SECOND else PanelId.FIRST
+                        operations.execute(operationScope, operationStorage, contextItems,
+                            browser.operationDestination(other), move = move, refresh = browser::refreshAfterOperations)
+                    } else {
+                        operations.stage(contextItems, move)
+                        Toast.makeText(context, "В буфере: ${contextItems.size}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                ContextCommand.PASTE -> {
+                    val buffer = operations.buffer
+                    if (buffer == null) operations.notifyFailure(label, "Файловый буфер пуст.")
+                    else operations.execute(operationScope, operationStorage, buffer.items, contextDirectory,
+                        move = buffer.move, useBuffer = true, refresh = browser::refreshAfterOperations)
+                }
+                ContextCommand.DELETE -> {
+                    contextMenu = previous
+                    operations.confirm(contextItems)
+                }
+                ContextCommand.PROPERTIES -> operations.properties(operationScope, operationStorage, contextItems)
+                else -> Unit
+            }
         }
     }
+
+    fun confirmDelete(items: List<OperationSource>) {
+        contextMenu = null
+        operations.execute(operationScope, operationStorage, items, destination = null,
+            delete = true, refresh = browser::refreshAfterOperations)
+    }
+
+    var confirmFocused by remember { mutableStateOf(true) }
+    LaunchedEffect(operations.dialog) { confirmFocused = true }
 
     fun choices(page: MenuPage): List<MenuChoice> {
         val active = browser.state.value.active
@@ -267,7 +346,10 @@ internal fun FileManagerScreen(
                         sourceError = R.string.browser_saf_error
                     }
                 })
-                if (browser.state.value.access == SharedAccessStatus.PERMISSION_REQUIRED) {
+                if (browser.state.value.access == SharedAccessStatus.PERMISSION_REQUIRED ||
+                    (Build.VERSION.SDK_INT < 30 && browser.state.value.access == SharedAccessStatus.ALLOWED &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
+                ) {
                     add(MenuChoice(R.string.allow_shared_storage) { show(null); requestAccess() })
                 }
                 add(MenuChoice(R.string.browser_refresh) { show(null); browser.refresh(active) })
@@ -310,10 +392,23 @@ internal fun FileManagerScreen(
             }
             return@handler true
         }
+        operations.dialog?.let { dialog ->
+            when (action) {
+                InputAction.MOVE_UP, InputAction.PAGE_UP -> confirmFocused = true
+                InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> confirmFocused = false
+                InputAction.OPEN -> when (dialog) {
+                    is FileOperationDialog.Confirm -> if (confirmFocused) confirmDelete(dialog.items) else operations.close()
+                    is FileOperationDialog.Message, is FileOperationDialog.Running -> operations.close()
+                }
+                InputAction.BACK -> operations.close()
+                else -> Unit
+            }
+            return@handler true
+        }
         contextMenu?.let {
             val result = it.handle(action)
             applyContext(result)
-            practiceReport?.invoke(action, result.menu != it, false)
+            practiceMode?.report?.invoke(action, result.menu != it, false)
             return@handler true
         }
         val snapshot = browser.state.value
@@ -373,7 +468,7 @@ internal fun FileManagerScreen(
             }
         }
         val updated = browser.state.value
-        practiceReport?.invoke(action,
+        practiceMode?.report?.invoke(action,
             updated != snapshot || menu != page || contextMenu != null || toolbarFocus != previousToolbar ||
                 (page != null && (cursor != previousMenuCursor || command == BrowserCommand.MENU_OPEN)),
             command in setOf(BrowserCommand.UP, BrowserCommand.DOWN, BrowserCommand.PAGE_UP, BrowserCommand.PAGE_DOWN) &&
@@ -383,6 +478,7 @@ internal fun FileManagerScreen(
     DisposableEffect(input) {
         input.browserHandler = { handleInput(it) }
         input.onSelectionEnded = browser::endSelectionHold
+        input.onSelectionHeld = browser::selectAllFromHold
         input.browserTraceContext = {
             "panel=${browser.state.value.active.number} overlay=${if (contextMenu != null) "context" else menu?.name ?: toolbarFocus?.let { "toolbar:$it" } ?: "list"}"
         }
@@ -391,14 +487,17 @@ internal fun FileManagerScreen(
             input.browserHandler = null
             input.browserTraceContext = null
             input.onSelectionEnded = null
+            input.onSelectionHeld = null
+            input.cancelSelectionTimer()
         }
     }
 
-    BackHandler(enabled = practice || promptVisible || contextMenu != null || menu != null || toolbarFocus != null ||
+    BackHandler(enabled = practice || promptVisible || operations.dialog != null || contextMenu != null || menu != null || toolbarFocus != null ||
         state.panel(state.active).history.isNotEmpty()) {
         input.observeSystemBack()
         when {
             promptVisible -> finishPermissionPrompt(false)
+            operations.dialog != null -> operations.close()
             contextMenu != null -> applyContext(ContextMenuResult(null))
             menu != null -> closeOrBack()
             toolbarFocus != null -> focusToolbar(null)
@@ -406,14 +505,22 @@ internal fun FileManagerScreen(
             else -> browser.goBack(browser.state.value.active)
         }
     }
-    LaunchedEffect(restoreBrowserFocus, contextMenu) {
-        if (restoreBrowserFocus && contextMenu == null && menu == null) {
+    LaunchedEffect(restoreBrowserFocus, contextMenu, operations.dialog) {
+        if (restoreBrowserFocus && contextMenu == null && menu == null && operations.dialog == null) {
             browserFocus.requestFocus()
             restoreBrowserFocus = false
         }
     }
+    val notice = operations.notice
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay((notice.expiresAt - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+            operations.dismissNotice(notice)
+        }
+    }
     Box(modifier.fillMaxSize()) {
-        val underlying = if (contextMenu == null && !promptVisible) Modifier else Modifier.clearAndSetSemantics { }
+        val operationDialog = operations.dialog
+        val underlying = if (contextMenu == null && !promptVisible && operationDialog == null) Modifier else Modifier.clearAndSetSemantics { }
         Column(underlying.fillMaxSize().padding(horizontal = 4.dp)) {
             BrowserToolbar(
                 state.active,
@@ -462,16 +569,18 @@ internal fun FileManagerScreen(
                                     volumes = state.volumes,
                                     volumeStatus = state.volumeStatus,
                                     legacyUnavailable = state.access == SharedAccessStatus.LEGACY_UNAVAILABLE,
-                                    inputBlocked = contextMenu != null || promptVisible,
-                                    marqueeEnabled = toolbarFocus == null && contextMenu == null && !promptVisible,
+                                    inputBlocked = contextMenu != null || promptVisible || operationDialog != null,
+                                    marqueeEnabled = toolbarFocus == null && contextMenu == null && !promptVisible && operationDialog == null,
                                     onActivate = {
                                         if (contextMenu == null) {
+                                            input.cancelSelectionTimer()
                                             focusToolbar(null)
                                             browser.activate(id)
                                         }
                                     },
                                     onOpen = { entry ->
                                         if (contextMenu == null) {
+                                            input.cancelSelectionTimer()
                                             focusToolbar(null)
                                             browser.activate(id)
                                             browser.setCursor(id, entry.id)
@@ -481,11 +590,13 @@ internal fun FileManagerScreen(
                                     onContext = { entry -> openContext(entry, id) },
                                     onToggleSelection = { entry ->
                                         if (contextMenu == null) {
+                                            input.cancelSelectionTimer()
                                             focusToolbar(null)
                                             browser.toggleSelection(id, entry)
                                         }
                                     },
                                     onKeepCursorVisible = { if (contextMenu == null) browser.setCursor(id, it) },
+                                    onUserScroll = input::cancelSelectionTimer,
                                     onVisibleCount = { visibleRows[id] = state.panel(id).request to it },
                                     onPosition = { location, request, position ->
                                         browser.rememberPosition(id, location, request, position)
@@ -498,14 +609,33 @@ internal fun FileManagerScreen(
                 }
             }
         }
-        contextMenu?.let { current ->
+        contextMenu.takeIf { operationDialog == null }?.let { current ->
+            val active = input.activeInput
+            val fallback = input.devices.firstOrNull()
+            val quickBinding = input.layout.bindingFor(
+                active?.profile ?: fallback?.profile,
+                active?.keyboard ?: (fallback?.keyboard == true),
+                InputAction.CONTEXT_MENU
+            )?.friendlyName()
             BrowserContextMenu(
                 current,
+                bufferLabel = operations.buffer?.let {
+                    "Буфер: ${it.items.size} · ${if (it.move) "перемещение" else "копирование"}"
+                },
+                quickBinding = quickBinding,
                 onDismiss = { applyContext(ContextMenuResult(null)) },
-                onChoose = { command ->
-                    contextMenu?.let { applyContext(it.choose(command)) }
+                onChoose = { command, quick ->
+                    contextMenu?.let { applyContext(it.choose(command, quick)) }
                 }
             )
+        }
+        if (operationDialog != null) {
+            FileOperationOverlay(operationDialog, operations, confirmFocused, ::confirmDelete)
+        }
+        if (!practice && operationDialog == null && notice != null &&
+            notice.expiresAt > SystemClock.elapsedRealtime()
+        ) {
+            FileOperationNoticeBar(notice, Modifier.align(Alignment.BottomCenter))
         }
         if (promptVisible) {
             Box(

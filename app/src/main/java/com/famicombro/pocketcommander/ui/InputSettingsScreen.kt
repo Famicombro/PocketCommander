@@ -191,10 +191,13 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
 
 @Composable
 internal fun bindingName(layout: InputLayout, profile: ControllerProfile?, keyboard: Boolean, action: InputAction): String {
-    val overrides = profile?.let(layout::overrides).orEmpty()
-    val binding = if (action in overrides) overrides[action]
+    return layout.bindingFor(profile, keyboard, action)?.friendlyName() ?: stringResource(R.string.input_unassigned)
+}
+
+internal fun InputLayout.bindingFor(profile: ControllerProfile?, keyboard: Boolean, action: InputAction): InputBinding? {
+    val overrides = profile?.let(::overrides).orEmpty()
+    return if (action in overrides) overrides[action]
     else (if (keyboard) keyboardBindings else defaultBindings)[action]
-    return binding?.friendlyName() ?: stringResource(R.string.input_unassigned)
 }
 
 internal fun InputBinding.friendlyName(): String {

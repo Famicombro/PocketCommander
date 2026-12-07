@@ -64,12 +64,16 @@
     <string name="browser_select_item">Выделение: %1$s</string>
     <string name="context_copy">Копировать</string>
     <string name="context_paste">Вставить</string>
-    <string name="context_move">Переместить</string>
+    <string name="context_move">Вырезать</string>
+    <string name="context_quick_copy">Быстрое копирование</string>
+    <string name="context_quick_move">Быстрое перемещение</string>
     <string name="context_quick_folders">Быстрые папки</string>
     <string name="context_create_folder">Создать папку</string>
     <string name="context_rename">Переименовать</string>
     <string name="context_properties">Свойства</string>
     <string name="context_delete">Удалить</string>
+    <string name="context_select_all">Выделить всё</string>
+    <string name="context_clear_selection">Снять выделение</string>
     <string name="context_directory">Текущий каталог</string>
     <string name="context_test_menu">Тестовое меню. Файловые операции отключены.</string>
     <string name="context_test_result">%1$s — тестовое действие. Файлы не изменены.</string>
