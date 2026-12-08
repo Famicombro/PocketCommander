@@ -47,6 +47,7 @@ internal fun BrowserToolbar(
     focused: ToolbarItem?,
     panelsEnabled: Boolean,
     showLabels: Boolean,
+    folderPicker: Boolean = false,
     onAction: (ToolbarItem) -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -55,7 +56,9 @@ internal fun BrowserToolbar(
         val actions: @Composable (List<ToolbarAction>, Modifier) -> Unit = { group, modifier ->
             Row(modifier, verticalAlignment = Alignment.CenterVertically) {
                 group.forEach { action ->
-                    ToolbarIcon(action, Modifier.weight(1f), focused == action.item, showLabels) { onAction(action.item) }
+                    ToolbarIcon(action, Modifier.weight(1f), focused == action.item, showLabels,
+                        enabled = !folderPicker || (action.item != ToolbarItem.SEARCH && action.item != ToolbarItem.SETTINGS)
+                    ) { onAction(action.item) }
                 }
             }
         }
@@ -106,17 +109,20 @@ internal fun BrowserToolbar(
 }
 
 @Composable
-private fun ToolbarIcon(action: ToolbarAction, modifier: Modifier, focused: Boolean, showLabel: Boolean, onClick: () -> Unit) {
+private fun ToolbarIcon(action: ToolbarAction, modifier: Modifier, focused: Boolean, showLabel: Boolean,
+    enabled: Boolean, onClick: () -> Unit
+) {
     val label = stringResource(action.label)
     Column(
-        modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(role = Role.Button, onClick = onClick)
+        modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .toolbarFocus(focused)
             .semantics { contentDescription = label }
             .padding(horizontal = 2.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(painterResource(action.icon), contentDescription = null, modifier = Modifier.size(24.dp))
+        val ink = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f)
+        Icon(painterResource(action.icon), contentDescription = null, modifier = Modifier.size(24.dp), tint = ink)
         if (showLabel) Text(label, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }

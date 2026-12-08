@@ -39,8 +39,8 @@
     <string name="zip_extract_beside">Рядом с архивом</string>
     <string name="zip_extract_other">Вторая панель</string>
     <string name="zip_extract_pick">Выбрать папку</string>
-    <string name="zip_extract_choose_current">Извлечь в эту папку</string>
-    <string name="zip_extract_open_saf">Добавить папку через SAF</string>
+    <string name="zip_extract_choose_current">Выбрать эту папку</string>
+    <string name="zip_extract_pick_destination">Выберите папку назначения</string>
     <string name="zip_extract_unavailable">Каталог недоступен для записи</string>
     <string name="browser_archive_read_error">ZIP повреждён, недоступен или использует неподдерживаемый формат.</string>
     <string name="browser_search_progress">Каталогов проверено: %1$d · Найдено: %2$d</string>

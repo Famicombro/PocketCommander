@@ -50,7 +50,6 @@ internal class BrowserViewModel(
     val operations = BrowserOperations()
     var zipDestination by mutableStateOf<ZipDestinationRequest?>(null)
         private set
-    private var zipFolderRead: Job? = null
 
     fun requestZipDestination(
         panel: PanelId, archive: OperationSource, selected: List<OperationSource>? = null,
@@ -63,67 +62,46 @@ internal class BrowserViewModel(
     }
 
     fun openZipPicker(request: ZipDestinationRequest) {
-        if (zipDestination !== request) return
-        request.picker = ZipFolderPicker()
-        request.cursor = 0
+        if (zipDestination === request) request.browsing = true
     }
 
-    fun browseZipFolder(request: ZipDestinationRequest, location: BrowserLocation?) {
-        if (zipDestination !== request) return
-        val picker = request.picker ?: return
-        zipFolderRead?.cancel()
-        request.cursor = 0
-        picker.location = location
-        picker.folders = emptyList()
-        picker.safError = false
-        picker.status = if (location == null) ReadStatus.READY else ReadStatus.LOADING
-        if (location == null) return
-        zipFolderRead = scope.launch {
-            val result = try {
-                readSearchDirectory(location)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Result.failure(error)
+    fun createZipFolderBrowser(pickerScope: CoroutineScope): BrowserViewModel {
+        val snapshot = state.value
+        return BrowserViewModel(
+            readDirectory = { location -> readSearchDirectory(location).map { files -> files.filter { it.isDirectory } } },
+            discoverVolumes = discoverVolumes,
+            checkAccess = checkAccess,
+            hasSafAccess = hasSafAccess,
+            testScope = pickerScope
+        ).also { picker ->
+            picker.mutableState.value = snapshot.copy(
+                first = PanelState(sort = snapshot.first.sort),
+                second = PanelState(sort = snapshot.second.sort)
+            )
+        }
+    }
+
+    fun initializeZipFolderBrowser(picker: BrowserViewModel, request: ZipDestinationRequest) {
+        val original = state.value
+        PanelId.entries.forEach { id ->
+            val current = original.panel(id).location
+            val target = when (current) {
+                is BrowserLocation.Archive -> current.source.parent
+                null -> if (id == original.active) request.archive.parent else BrowserLocation.Volumes
+                else -> current
             }
-            ensureActive()
-            val error = result.exceptionOrNull()
-            if (error is CancellationException) throw error
-            val status = when (error) {
-                null -> ReadStatus.READY
-                is SecurityException, is AccessDeniedException -> ReadStatus.NO_ACCESS
-                else -> ReadStatus.ERROR
-            }
-            val files = result.getOrDefault(emptyList()).filter { it.isDirectory }
-            picker.folders = orderFiles(files, PanelSort()).mapNotNull(location::child)
-            picker.status = status
+            picker.navigate(id, target)
         }
     }
 
     fun backFromZipDestination(request: ZipDestinationRequest) {
-        if (zipDestination !== request) return
-        val picker = request.picker
-        when {
-            picker == null -> closeZipDestination()
-            picker.location != null -> browseZipFolder(request, picker.parent())
-            else -> {
-                zipFolderRead?.cancel()
-                request.picker = null
-                request.cursor = ZipDestinationChoice.PICK.ordinal
-            }
-        }
+        if (zipDestination === request) zipDestination = null
     }
 
     fun confirmZipDestination(request: ZipDestinationRequest, storage: OperationStorage, location: BrowserLocation) {
         if (zipDestination !== request || location.zipWritableLocation() == null) return
-        closeZipDestination()
-        extractZip(storage, request.archive, location, request.separateFolder, request.selected)
-    }
-
-    private fun closeZipDestination() {
-        zipFolderRead?.cancel()
-        zipFolderRead = null
         zipDestination = null
+        extractZip(storage, request.archive, location, request.separateFolder, request.selected)
     }
 
     val search = BrowserSearch(readSearchDirectory)

@@ -58,6 +58,7 @@ internal fun FilePanel(
     active: Boolean,
     inputBlocked: Boolean,
     marqueeEnabled: Boolean,
+    selectionEnabled: Boolean = true,
     entries: List<PanelEntry>,
     volumes: List<SharedVolume>,
     volumeStatus: ReadStatus,
@@ -207,8 +208,9 @@ internal fun FilePanel(
                                 file.name, file.isDirectory, size, cursor,
                                 selected = file.resource.id in state.selectedIds,
                                 marquee = cursor && marqueeEnabled,
-                                onToggleSelection = { onToggleSelection(entry) },
-                                onLongPress = { onContext(entry) }
+                                showIcon = true,
+                                onToggleSelection = if (selectionEnabled) ({ onToggleSelection(entry) }) else null,
+                                onLongPress = if (selectionEnabled) ({ onContext(entry) }) else null
                             ) { onOpen(entry) }
                         }
                     }
@@ -243,6 +245,7 @@ private fun BrowserRow(
     cursor: Boolean = false,
     selected: Boolean = false,
     marquee: Boolean = false,
+    showIcon: Boolean = false,
     onToggleSelection: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null
@@ -262,6 +265,10 @@ private fun BrowserRow(
                 contentAlignment = Alignment.Center
             ) {
                 EntryIcon(directory, selected)
+            }
+        } else if (showIcon) {
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                EntryIcon(directory, selected = false)
             }
         }
         val content = Modifier.weight(1f)

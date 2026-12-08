@@ -1,6 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -23,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +34,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -222,7 +227,7 @@ internal fun BrowserContextMenu(
                 .clickable(onClickLabel = stringResource(R.string.context_close), onClick = onDismiss)
         )
         Surface(
-            modifier = Modifier.padding(12.dp).widthIn(max = 360.dp).fillMaxWidth()
+            modifier = Modifier.padding(12.dp).widthIn(max = 416.dp).fillMaxWidth()
                 .testTag("file-context-menu")
                 .focusRequester(focus)
                 .onPreviewKeyEvent { isBindableKey(it.nativeKeyEvent.keyCode) }
@@ -248,6 +253,7 @@ internal fun BrowserContextMenu(
                 if (menu.archiveSubmenu) TextButton(onClick = onDismiss) { Text(stringResource(R.string.browser_menu_back)) }
                 val hint = if (menu.archiveSubmenu) null else if (menu.practice) stringResource(R.string.context_test_menu) else bufferLabel
                 if (hint != null) Text(hint, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodySmall)
+                val rowHeight = with(LocalDensity.current) { (MaterialTheme.typography.bodyLarge.lineHeight.toDp() + 16.dp).coerceAtLeast(48.dp) }
                 LazyColumn(state = list, modifier = Modifier.weight(1f, fill = false).testTag("file-context-commands")) {
                     itemsIndexed(menu.commands) { index, command ->
                         val color = if (index == menu.index) MaterialTheme.colorScheme.secondaryContainer
@@ -258,14 +264,21 @@ internal fun BrowserContextMenu(
                                 .testTag("context-row-${command.name}")
                                 .semantics { selected = index == menu.index }
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.height(rowHeight), verticalAlignment = Alignment.CenterVertically) {
                                 Row(Modifier.weight(1f).clickable(enabled = available) { onChoose(command, false) }
-                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    .padding(horizontal = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
                                     val ink = if (available) MaterialTheme.colorScheme.onSurface
                                         else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                                     Icon(painterResource(command.icon), null, Modifier.padding(end = 8.dp).size(24.dp), tint = ink)
-                                    Text(stringResource(command.label) + if (available) "" else " (недоступно)", color = ink)
+                                    val marquee = index == menu.index && LocalWindowInfo.current.isWindowFocused
+                                    key(marquee) {
+                                        Text(stringResource(command.label) + if (available) "" else " (недоступно)",
+                                            modifier = if (marquee) Modifier.basicMarquee(
+                                                iterations = Int.MAX_VALUE, initialDelayMillis = 850, repeatDelayMillis = 1_500
+                                            ) else Modifier,
+                                            color = ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                                 if (!menu.practice && command.canQuickTransfer) {
                                     val label = stringResource(
@@ -273,12 +286,13 @@ internal fun BrowserContextMenu(
                                     )
                                     TextButton(
                                         onClick = { onChoose(command, true) },
-                                        modifier = Modifier.weight(1.45f).testTag("quick-${command.name}")
+                                        modifier = Modifier.weight(0.9f).testTag("quick-${command.name}")
                                     ) {
                                         Text(
                                             if (quickBinding == null) label else "$quickBinding $label",
                                             textAlign = TextAlign.Center,
-                                            maxLines = 2,
+                                            maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }

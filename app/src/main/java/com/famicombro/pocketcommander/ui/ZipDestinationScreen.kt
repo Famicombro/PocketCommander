@@ -23,12 +23,12 @@ import com.famicombro.pocketcommander.R
 
 @Composable
 internal fun ZipDestinationScreen(
-    request: ZipDestinationRequest, rows: List<ZipDestinationRow>,
-    onChoose: (ZipDestinationRow) -> Unit, onBack: () -> Unit
+    request: ZipDestinationRequest,
+    onChoose: (ZipDestinationChoice) -> Unit, onBack: () -> Unit
 ) {
-    val picker = request.picker
+    val rows = ZipDestinationChoice.entries
     val list = rememberLazyListState()
-    LaunchedEffect(request.cursor, picker?.location, rows.size) {
+    LaunchedEffect(request.cursor) {
         val index = request.cursor
         if (index in rows.indices && list.layoutInfo.visibleItemsInfo.none { it.index == index }) list.scrollToItem(index)
     }
@@ -45,18 +45,6 @@ internal fun ZipDestinationScreen(
                 request.selected.size == 1 -> request.selected.single().item.name
                 else -> pluralStringResource(R.plurals.context_selected_count, request.selected.size, request.selected.size)
             }, style = MaterialTheme.typography.bodyMedium)
-            if (picker != null) {
-                Text(picker.location?.let { locationLabel(it) } ?: stringResource(R.string.browser_sources),
-                    modifier = Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                when (picker.status) {
-                    ReadStatus.LOADING -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                    ReadStatus.ERROR -> Text(stringResource(R.string.browser_read_error))
-                    ReadStatus.NO_ACCESS -> Text(stringResource(R.string.browser_directory_no_access))
-                    else -> Unit
-                }
-                if (picker.safError) Text(stringResource(R.string.browser_saf_error))
-            }
             LazyColumn(Modifier.weight(1f), state = list) {
                 itemsIndexed(rows) { index, row ->
                     val enabled = request.enabled(row)
@@ -71,24 +59,15 @@ internal fun ZipDestinationScreen(
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalArrangement = Arrangement.Center
                         ) {
-                            val label = when (row) {
-                                is ZipDestinationRow.Shortcut -> stringResource(when (row.choice) {
-                                    ZipDestinationChoice.BESIDE -> R.string.zip_extract_beside
-                                    ZipDestinationChoice.OPPOSITE -> R.string.zip_extract_other
-                                    ZipDestinationChoice.PICK -> R.string.zip_extract_pick
-                                })
-                                is ZipDestinationRow.Folder -> {
-                                    val location = row.location
-                                    if (location is BrowserLocation.Shared && location.segments.isEmpty()) location.volume.label
-                                    else locationLabel(location)
-                                }
-                                ZipDestinationRow.ChooseCurrent -> stringResource(R.string.zip_extract_choose_current)
-                                ZipDestinationRow.OpenSaf -> stringResource(R.string.zip_extract_open_saf)
-                            }
+                            val label = stringResource(when (row) {
+                                ZipDestinationChoice.BESIDE -> R.string.zip_extract_beside
+                                ZipDestinationChoice.OPPOSITE -> R.string.zip_extract_other
+                                ZipDestinationChoice.PICK -> R.string.zip_extract_pick
+                            })
                             Text(label, color = if (enabled) ink else ink.copy(alpha = 0.5f),
                                 maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            if (row is ZipDestinationRow.Shortcut && row.choice != ZipDestinationChoice.PICK) {
-                                Text(row.location?.let { locationLabel(it) } ?: stringResource(R.string.zip_extract_unavailable),
+                            if (row != ZipDestinationChoice.PICK) {
+                                Text(request.location(row)?.let { locationLabel(it) } ?: stringResource(R.string.zip_extract_unavailable),
                                     color = ink.copy(alpha = if (enabled) 0.85f else 0.5f),
                                     style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
