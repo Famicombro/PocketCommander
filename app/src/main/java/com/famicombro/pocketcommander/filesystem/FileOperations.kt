@@ -11,6 +11,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.FileAlreadyExistsException
 import java.security.MessageDigest
+import java.util.UUID
 
 internal interface OperationNode {
     val name: String
@@ -24,6 +25,7 @@ internal interface OperationNode {
     fun openRead(): InputStream
     fun openWrite(): OutputStream
     fun create(name: String, directory: Boolean): OperationNode
+    fun namedChild(name: String): OperationNode? = children().singleOrNull { it.name == name }
     fun checkDeletion()
     fun deleteEmpty()
     fun setLastModified(value: Long): Boolean = false
@@ -39,6 +41,20 @@ internal data class FileProperties(
 )
 internal data class OperationFailure(val item: String, val reason: String)
 internal data class FileProgress(val item: String = "", val completed: Int = 0, val bytes: Long = 0)
+
+internal enum class ConflictChoice { REPLACE, MERGE, KEEP_BOTH, SKIP, CANCEL }
+
+internal data class ConflictItem(
+    val name: String, val isDirectory: Boolean, val size: Long?, val modified: Long?
+)
+
+internal data class TransferConflict(
+    val source: ConflictItem, val existing: ConflictItem, val canReplace: Boolean,
+    val sameObject: Boolean = false, val canMerge: Boolean = false,
+    val sourceFolders: List<String> = emptyList(), val destinationFolders: List<String> = emptyList()
+)
+
+private val copySuffix = Regex("(?: \\([1-9][0-9]*\\))+$")
 
 internal class FileOperations {
     suspend fun properties(items: List<OperationNode>): FileProperties = withContext(Dispatchers.IO) {
@@ -77,26 +93,129 @@ internal class FileOperations {
         destination: OperationNode,
         move: Boolean,
         sameParent: Boolean = false,
+        targetName: String? = null,
+        onCompleted: (OperationNode) -> Unit = {},
+        onConflict: (suspend (TransferConflict) -> ConflictChoice)? = null,
+        directoryIdentity: (OperationNode) -> Any = { it.identity },
+        onMergedEntry: () -> Unit = {},
         onBytes: (Int) -> Unit = {}
     ) = withContext(Dispatchers.IO) {
         if (move && sameParent) throw IOException("Объект уже находится в каталоге назначения")
-        val created = mutableListOf<OperationNode>()
         val snapshot = capture(source, 0, emptySet())
-        if (destination is LocalOperationNode) {
-            val bytes = treeSize(snapshot)
-            val directory = destination.path.toFile()
-            if (bytes != null && directory.totalSpace > 0 && bytes > directory.usableSpace) {
-                throw IOException("Недостаточно места")
+        val transfer = Transfer(move, onConflict, directoryIdentity, onMergedEntry, onBytes)
+        copyEntry(snapshot, destination, transfer, onCompleted, sameParent, targetName)
+    }
+
+    private class Transfer(
+        val move: Boolean,
+        val onConflict: (suspend (TransferConflict) -> ConflictChoice)?,
+        val directoryIdentity: (OperationNode) -> Any,
+        val onMergedEntry: () -> Unit,
+        val onBytes: (Int) -> Unit
+    )
+
+    private data class MergeBranch(
+        val sourceDirectories: Set<Any>,
+        val destinationAncestors: Set<Any> = emptySet(),
+        val sourceFolders: List<String> = emptyList(),
+        val destinationFolders: List<String> = emptyList()
+    )
+
+    private suspend fun copyEntry(
+        snapshot: Tree,
+        destination: OperationNode,
+        transfer: Transfer,
+        onCompleted: (OperationNode) -> Unit,
+        sameParent: Boolean = false,
+        targetName: String? = null,
+        branch: MergeBranch? = null
+    ): Int {
+        currentCoroutineContext().ensureActive()
+        val source = snapshot.node
+        val onConflict = transfer.onConflict
+        val name = targetName ?: source.name
+        val isDirectory = source.isDirectory
+        var replace: LocalOperationNode? = null
+        var replacementStamp: ReplacementStamp? = null
+        val target = when {
+            sameParent -> {
+                if (onConflict == null) throw FileAlreadyExistsException(name)
+                val item = conflictItem(source, snapshot)
+                when (onConflict(TransferConflict(item, item, canReplace = false, sameObject = true))) {
+                    ConflictChoice.KEEP_BOTH -> createSiblingCopy(source, destination)
+                    ConflictChoice.SKIP -> return 0
+                    ConflictChoice.CANCEL -> throw CancellationException("Операция отменена")
+                    ConflictChoice.REPLACE, ConflictChoice.MERGE -> throw IOException("Нельзя заменить или объединить объект с самим собой")
+                }
+            }
+            else -> try {
+                destination.create(name, isDirectory)
+            } catch (error: FileAlreadyExistsException) {
+                if (onConflict == null) throw error
+                val existing = destination.namedChild(name) ?: throw error
+                val merge = if (isDirectory && existing.isDirectory) {
+                    val parents = branch ?: MergeBranch(directoryIdentities(snapshot, transfer.directoryIdentity))
+                    val identity = transfer.directoryIdentity(existing)
+                    val insideSource = source is LocalOperationNode && existing is LocalOperationNode &&
+                        existing.path.startsWith(source.path)
+                    if (insideSource || identity in parents.sourceDirectories || identity in parents.destinationAncestors) {
+                        null
+                    } else {
+                        parents.copy(
+                            destinationAncestors = parents.destinationAncestors + identity,
+                            sourceFolders = parents.sourceFolders + name,
+                            destinationFolders = parents.destinationFolders + existing.name
+                        )
+                    }
+                } else null
+                if (branch != null && isDirectory && existing.isDirectory) {
+                    return mergeDirectories(snapshot, existing, transfer,
+                        merge ?: throw IOException("Каталоги пересекаются"), onCompleted)
+                }
+                val details = conflictItem(existing)
+                val local = existing as? LocalOperationNode
+                val canReplace = !isDirectory && destination is LocalOperationNode && local?.canReplaceWith(source) == true
+                val stamp = if (canReplace) local?.replacementStamp() else null
+                when (onConflict(TransferConflict(
+                    conflictItem(source, snapshot), details, canReplace, canMerge = merge != null,
+                    sourceFolders = branch?.sourceFolders.orEmpty(),
+                    destinationFolders = branch?.destinationFolders.orEmpty()
+                ))) {
+                    ConflictChoice.CANCEL -> throw CancellationException("Операция отменена")
+                    ConflictChoice.SKIP -> return 0
+                    ConflictChoice.MERGE -> return mergeDirectories(snapshot, existing, transfer,
+                        merge ?: throw IOException("Безопасное объединение недоступно"), onCompleted)
+                    ConflictChoice.KEEP_BOTH -> createSiblingCopy(source, destination)
+                    ConflictChoice.REPLACE -> {
+                        if (!canReplace) throw IOException("Безопасная замена недоступна")
+                        replace = local
+                        replacementStamp = stamp
+                        destination.create(".pocket-commander-${UUID.randomUUID()}.tmp", false)
+                    }
+                }
             }
         }
-        if (move) checkDeletion(snapshot)
-        val copied = try {
-            val result = copyTree(snapshot, destination, created, onBytes, chooseCopyName = sameParent)
+        val created = mutableListOf(target)
+        var timestampsSkipped: Int
+        var completedNode: OperationNode = target
+        try {
+            if (destination is LocalOperationNode) {
+                val bytes = treeSize(snapshot)
+                val directory = destination.path.toFile()
+                if (bytes != null && directory.totalSpace > 0 && bytes > directory.usableSpace) {
+                    throw IOException("Недостаточно места")
+                }
+            }
+            if (transfer.move) checkDeletion(snapshot)
+            val result = copyTree(snapshot, target, created, transfer.onBytes)
             // Verify source, destination and the full directory structure before committing a copy.
             verify(snapshot)
             verify(result)
+            timestampsSkipped = restoreModifiedTimes(result)
             currentCoroutineContext().ensureActive()
-            result
+            replace?.let { existing ->
+                completedNode = existing.replaceWith(target as LocalOperationNode, requireNotNull(replacementStamp))
+            }
         } catch (error: Exception) {
             val cleanup = created.asReversed().mapNotNull { node ->
                 try {
@@ -112,9 +231,7 @@ internal class FileOperations {
             }
             throw error
         }
-        val timestampsSkipped = restoreModifiedTimes(copied)
-        currentCoroutineContext().ensureActive()
-        if (move) {
+        if (transfer.move) {
             try {
                 withContext(NonCancellable) { remove(snapshot) }
             } catch (error: Exception) {
@@ -122,7 +239,42 @@ internal class FileOperations {
                 throw IOException("Копия сохранена. Исходный объект удалён не полностью: ${error.message.orEmpty()}", error)
             }
         }
-        timestampsSkipped
+        if (branch != null) transfer.onMergedEntry()
+        onCompleted(completedNode)
+        return timestampsSkipped
+    }
+
+    private fun directoryIdentities(tree: Tree, identity: (OperationNode) -> Any): Set<Any> = buildSet {
+        fun collect(entry: Tree) {
+            if (entry.node.isDirectory) {
+                add(identity(entry.node))
+                entry.children.forEach(::collect)
+            }
+        }
+        collect(tree)
+    }
+
+    private suspend fun mergeDirectories(
+        source: Tree, destination: OperationNode, transfer: Transfer,
+        branch: MergeBranch, onCompleted: (OperationNode) -> Unit
+    ): Int {
+        var timestampsSkipped = 0
+        var allCompleted = true
+        if (transfer.move) source.node.checkDeletion()
+        for (child in source.children) {
+            var completed = false
+            timestampsSkipped += copyEntry(child, destination, transfer, { completed = true }, branch = branch)
+            allCompleted = allCompleted && completed
+        }
+        if (allCompleted) {
+            currentCoroutineContext().ensureActive()
+            if (transfer.move) {
+                if (source.node.children().isNotEmpty()) throw IOException("Исходный каталог изменился и не пуст")
+                source.node.deleteEmpty()
+            }
+            onCompleted(destination)
+        }
+        return timestampsSkipped
     }
 
     suspend fun delete(source: OperationNode) = withContext(Dispatchers.IO) {
@@ -155,18 +307,20 @@ internal class FileOperations {
 
     private suspend fun copyTree(
         tree: Tree,
-        directory: OperationNode,
+        target: OperationNode,
         created: MutableList<OperationNode>,
-        onBytes: (Int) -> Unit,
-        chooseCopyName: Boolean = false
+        onBytes: (Int) -> Unit
     ): Tree {
         currentCoroutineContext().ensureActive()
         val source = tree.node
         val modified = optionalTimestamp { source.lastModified }
-        val target = if (chooseCopyName) createSiblingCopy(source, directory) else directory.create(source.name, source.isDirectory)
-        created.add(target)
         if (source.isDirectory) {
-            return Tree(target, tree.children.map { copyTree(it, target, created, onBytes) }, originalModified = modified)
+            return Tree(target, tree.children.map {
+                currentCoroutineContext().ensureActive()
+                val child = target.create(it.node.name, it.node.isDirectory)
+                created.add(child)
+                copyTree(it, child, created, onBytes)
+            }, originalModified = modified)
         }
         val sum = source.openRead().use { input ->
             target.openWrite().use { output -> digest(input, output, onBytes) }
@@ -197,7 +351,8 @@ internal class FileOperations {
         val isDirectory = source.isDirectory
         val dot = name.lastIndexOf('.')
         val extensionStart = if (!isDirectory && dot > 0 && dot < name.lastIndex) dot else name.length
-        val stem = name.substring(0, extensionStart)
+        val originalStem = name.substring(0, extensionStart)
+        val stem = originalStem.replace(copySuffix, "").ifEmpty { originalStem }
         val extension = name.substring(extensionStart)
         for (number in 1..10_000) {
             currentCoroutineContext().ensureActive()
@@ -208,6 +363,20 @@ internal class FileOperations {
             }
         }
         throw IOException("Не удалось подобрать свободное имя для копии")
+    }
+
+    private suspend fun conflictItem(node: OperationNode, snapshot: Tree? = null): ConflictItem {
+        val directory = node.isDirectory
+        val size = try {
+            if (!directory) node.size
+            else if (snapshot != null) treeSize(snapshot)
+            else properties(listOf(node)).takeUnless { it.incomplete }?.size
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        return ConflictItem(node.name, directory, size, optionalTimestamp { node.lastModified })
     }
 
     private suspend fun verify(tree: Tree) {

@@ -5,11 +5,16 @@ import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import com.famicombro.pocketcommander.filesystem.ConflictChoice
 import com.famicombro.pocketcommander.filesystem.FileOperations
 import com.famicombro.pocketcommander.filesystem.FileProgress
 import com.famicombro.pocketcommander.filesystem.OperationFailure
 import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.filesystem.OperationStorage
+import com.famicombro.pocketcommander.filesystem.TransferConflict
+import com.famicombro.pocketcommander.filesystem.validateOperationName
 import com.famicombro.pocketcommander.filesystem.VolumeUnavailableException
 import com.famicombro.pocketcommander.filesystem.formatFileSize
 import kotlinx.coroutines.CancellationException
@@ -17,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -29,11 +35,70 @@ internal data class FileBuffer(val items: List<OperationSource>, val move: Boole
         copy(items = items.filterNot(completed::contains)).takeIf { it.items.isNotEmpty() }
 }
 
+internal class TransferConflictPolicy {
+    private val choices = mutableMapOf<Pair<Boolean, Boolean>?, ConflictChoice>()
+
+    suspend fun resolve(conflict: TransferConflict, ask: suspend () -> ConflictAnswer): ConflictChoice {
+        // All self-copy conflicts expose the same choices, even in a mixed file/folder group.
+        val kind = if (conflict.sameObject) null else conflict.source.isDirectory to conflict.existing.isDirectory
+        val saved = choices[kind]
+        val compatible = when (saved) {
+            ConflictChoice.REPLACE -> conflict.canReplace
+            ConflictChoice.MERGE -> conflict.canMerge
+            else -> true
+        }
+        if (saved != null && compatible) return saved
+        val answer = ask()
+        if (answer.applyToAll && answer.choice != ConflictChoice.CANCEL) choices[kind] = answer.choice
+        return answer.choice
+    }
+}
+
 internal sealed interface FileOperationDialog {
     data class Confirm(val items: List<OperationSource>) : FileOperationDialog
-    data class Running(val command: String, val total: Int, val counting: Boolean = false) : FileOperationDialog
+    data class Running(
+        val command: String, val total: Int, val counting: Boolean = false, val cancellable: Boolean = true
+    ) : FileOperationDialog
     data class Message(val title: String, val lines: List<String>) : FileOperationDialog
+    class InstallApk(val source: OperationSource, allowed: Boolean) : FileOperationDialog {
+        var stage by mutableStateOf(if (allowed) ApkInstallStage.PREPARING else ApkInstallStage.PERMISSION)
+            private set
+
+        fun openSettings() = transition(ApkInstallStage.PERMISSION, ApkInstallStage.SETTINGS)
+
+        fun settingsReturned(allowed: Boolean) = transition(
+            ApkInstallStage.SETTINGS, if (allowed) ApkInstallStage.CONTINUE else ApkInstallStage.PERMISSION
+        )
+
+        fun continueInstall() = transition(ApkInstallStage.CONTINUE, ApkInstallStage.PREPARING)
+
+        fun requirePermission() = transition(ApkInstallStage.PREPARING, ApkInstallStage.PERMISSION)
+
+        private fun transition(from: ApkInstallStage, to: ApkInstallStage): Boolean {
+            if (stage != from) return false
+            stage = to
+            return true
+        }
+    }
+    class Name(
+        val panel: PanelId,
+        val directory: BrowserLocation,
+        val source: OperationSource?
+    ) : FileOperationDialog {
+        val title = if (source == null) "Создать папку" else "Переименовать"
+        private val initial = source?.item?.name.orEmpty()
+        var value by mutableStateOf(TextFieldValue(initial,
+            TextRange(0, if (source?.item?.isDirectory == false) extensionStart(initial) else initial.length)))
+        var error by mutableStateOf<String?>(null)
+        var confirmedExtension by mutableStateOf<String?>(null)
+        var submitting by mutableStateOf(false)
+    }
 }
+
+internal enum class ApkInstallStage { PERMISSION, SETTINGS, CONTINUE, PREPARING }
+
+private fun extensionStart(name: String): Int =
+    name.lastIndexOf('.').takeIf { it > 0 && it < name.lastIndex } ?: name.length
 
 internal class FileOperationNotice(
     val title: String,
@@ -53,6 +118,8 @@ internal class BrowserOperations {
         private set
     var dialog by mutableStateOf<FileOperationDialog?>(null)
         private set
+    var conflict by mutableStateOf<FileConflict?>(null)
+        private set
     var notice by mutableStateOf<FileOperationNotice?>(null)
         private set
     val progress = MutableStateFlow(FileProgress())
@@ -63,8 +130,84 @@ internal class BrowserOperations {
     }
 
     fun close() {
-        if (dialog is FileOperationDialog.Running) running?.cancel()
-        else dialog = null
+        when (val active = dialog) {
+            is FileOperationDialog.Name -> if (!active.submitting) dialog = null
+            is FileOperationDialog.Running -> if (active.cancellable) running?.cancel()
+            else -> dialog = null
+        }
+    }
+
+    fun editName(panel: PanelId, directory: BrowserLocation, source: OperationSource? = null) {
+        dialog = FileOperationDialog.Name(panel, directory, source)
+    }
+
+    fun requestApkInstall(source: OperationSource, allowed: Boolean) {
+        if (dialog == null) dialog = FileOperationDialog.InstallApk(source, allowed)
+    }
+
+    fun submitName(scope: CoroutineScope, storage: OperationStorage, browser: BrowserViewModel, edit: FileOperationDialog.Name) {
+        if (dialog !== edit || edit.submitting) return
+        val name = edit.value.text
+        try {
+            validateOperationName(name)
+        } catch (error: Exception) {
+            edit.error = describe(error)
+            return
+        }
+        val source = edit.source
+        if (source != null && !source.item.isDirectory &&
+            name.substring(extensionStart(name)) != source.item.name.substring(extensionStart(source.item.name)) &&
+            edit.confirmedExtension != name
+        ) {
+            edit.confirmedExtension = name
+            edit.error = "Расширение файла изменится. Подтвердите новое имя ещё раз."
+            return
+        }
+        if (!mutation.tryLock()) {
+            edit.error = "Дождитесь завершения другой файловой операции."
+            return
+        }
+        val snapshot = browser.state.value
+        val locations = PanelId.entries.flatMap { id ->
+            val panel = snapshot.panel(id)
+            listOfNotNull(panel.location) + panel.history.map { it.location }
+        }.distinct()
+        notice = null
+        edit.error = null
+        edit.submitting = true
+        running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(NonCancellable) {
+                    if (source == null) {
+                        val created = withContext(Dispatchers.IO) { storage.createFolder(edit.directory, name) }
+                        browser.folderCreated(edit.panel, edit.directory, created)
+                    } else {
+                        val (result, relocated) = withContext(Dispatchers.IO) {
+                            val changed = storage.rename(source, name)
+                            val updated = locations.mapNotNull { location ->
+                                val resolved = try {
+                                    storage.relocatedDirectory(location, source, changed)
+                                } catch (_: java.io.IOException) { null } catch (_: SecurityException) { null }
+                                resolved?.let { location to it }
+                            }.toMap()
+                            changed to updated
+                        }
+                        browser.itemRenamed(source, result, relocated)
+                    }
+                    notice = FileOperationNotice(edit.title,
+                        listOf(if (source == null) "Папка создана: $name" else "Новое имя: $name"), hasIssues = false)
+                    dialog = null
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                browser.refreshAfterOperations()
+                edit.error = describe(error)
+            } finally {
+                edit.submitting = false
+                mutation.unlock()
+            }
+        }
     }
 
     fun confirm(items: List<OperationSource>) {
@@ -153,8 +296,11 @@ internal class BrowserOperations {
         val originalBuffer = buffer
         val completed = linkedSetOf<OperationSource>()
         val failures = mutableListOf<OperationFailure>()
+        val policy = TransferConflictPolicy()
         var cancelled = false
         var processed = 0
+        var skipped = 0
+        var mergedEntries = 0
         var timestampsSkipped = 0
         notice = null
         progress.value = FileProgress()
@@ -169,11 +315,21 @@ internal class BrowserOperations {
                     try {
                         withContext(Dispatchers.IO) {
                             val source = storage.source(item)
-                            if (delete) engine.delete(source)
-                            else {
+                            if (delete) {
+                                engine.delete(source)
+                                completed.add(item)
+                            } else {
                                 val target = storage.directory(requireNotNull(destination))
                                 val sameParent = storage.checkTransfer(source, target, destination)
-                                timestampsSkipped += engine.copy(source, target, move, sameParent) { count ->
+                                timestampsSkipped += engine.copy(source, target, move, sameParent,
+                                    onCompleted = { completed.add(item) },
+                                    onConflict = { details ->
+                                        policy.resolve(details) { awaitConflict(details, item.parent, destination) }
+                                            .also { if (it == ConflictChoice.SKIP) skipped++ }
+                                    },
+                                    directoryIdentity = storage::transferIdentity,
+                                    onMergedEntry = { mergedEntries++ }
+                                ) { count ->
                                     bytes += count
                                     if (System.nanoTime() - lastUpdate > 100_000_000L) {
                                         lastUpdate = System.nanoTime()
@@ -181,8 +337,6 @@ internal class BrowserOperations {
                                     }
                                 }
                             }
-                            // Record completion before returning across a cancellable dispatcher boundary.
-                            completed.add(item)
                         }
                     } catch (error: CancellationException) {
                         throw error
@@ -204,6 +358,8 @@ internal class BrowserOperations {
                 val lines = buildList {
                     if (completed.isEmpty()) add("Не выполнено: ${items.size} из ${items.size}")
                     else add("Успешно: ${completed.size} из ${items.size}")
+                    if (skipped > 0) add("Пропущено: $skipped")
+                    if (mergedEntries > 0) add("При объединении обработано объектов: $mergedEntries")
                     if (cancelled) add("Операция отменена. Для текущего объекта проверьте состояние источника и назначения.")
                     if (timestampsSkipped > 0) add("Не удалось сохранить дату изменения для объектов: $timestampsSkipped.")
                     failures.forEach { add("${it.item} — ${it.reason}") }
@@ -212,6 +368,18 @@ internal class BrowserOperations {
                     title, lines, hasIssues = cancelled || completed.size != items.size || timestampsSkipped > 0
                 )
             }
+        }
+    }
+
+    private suspend fun awaitConflict(
+        details: TransferConflict, source: BrowserLocation, destination: BrowserLocation
+    ): ConflictAnswer = withContext(Dispatchers.Main.immediate) {
+        val request = FileConflict(details, source, destination)
+        conflict = request
+        try {
+            request.answer.await()
+        } finally {
+            conflict = null
         }
     }
 

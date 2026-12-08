@@ -73,6 +73,7 @@ internal data class PanelState(
     val request: Long = 0,
     val cursorId: String? = null,
     val selectedIds: Set<String> = emptySet(),
+    val sort: PanelSort = PanelSort(),
     private val lastVisits: Map<BrowserLocation, BrowserVisit> = emptyMap()
 ) {
     val location: BrowserLocation? get() = visit?.location
@@ -130,6 +131,31 @@ internal data class PanelState(
         val oldPosition = previous.visit?.position
         val position = oldPosition?.let { old -> resolve(old.firstVisibleId)?.let { old.copy(firstVisibleId = it) } }
         return copy(cursorId = previous.cursorId?.let(::resolve), visit = visit?.copy(position = position))
+    }
+
+    fun remapAfterRename(
+        parent: BrowserLocation,
+        oldId: String,
+        newId: String,
+        locations: Map<BrowserLocation, BrowserLocation>
+    ): PanelState {
+        fun key(value: String?) = if (value == "file:$oldId") "file:$newId" else value
+        fun transform(value: BrowserVisit): BrowserVisit {
+            val relocated = locations[value.location] ?: value.location
+            if (value.location != parent) return value.copy(location = relocated)
+            return value.copy(
+                location = relocated,
+                cursorId = key(value.cursorId),
+                position = value.position?.let { it.copy(firstVisibleId = requireNotNull(key(it.firstVisibleId))) }
+            )
+        }
+        return copy(
+            visit = visit?.let(::transform),
+            history = history.map(::transform),
+            lastVisits = lastVisits.values.map(::transform).associateBy { it.location },
+            cursorId = if (location == parent) key(cursorId) else cursorId,
+            selectedIds = if (location == parent && oldId in selectedIds) selectedIds - oldId + newId else selectedIds
+        )
     }
 }
 

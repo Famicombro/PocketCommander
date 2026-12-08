@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
@@ -24,6 +25,7 @@ import com.famicombro.pocketcommander.ui.InputSettingsScreen
 import com.famicombro.pocketcommander.ui.BrowserLocation
 import com.famicombro.pocketcommander.ui.BrowserViewModel
 import com.famicombro.pocketcommander.ui.FileManagerScreen
+import com.famicombro.pocketcommander.ui.PanelSortPreferences
 import com.famicombro.pocketcommander.ui.theme.PocketCommanderTheme
 
 class MainActivity : ComponentActivity() {
@@ -48,7 +50,8 @@ class MainActivity : ComponentActivity() {
                     },
                     discoverVolumes = access::volumes,
                     checkAccess = access::status,
-                    hasSafAccess = { files.hasSafAccess(it.treeUri.toUri()) }
+                    hasSafAccess = { files.hasSafAccess(it.treeUri.toUri()) },
+                    sortPreferences = PanelSortPreferences(context)
                 ) as T
             }
         })[BrowserViewModel::class.java]
@@ -63,7 +66,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             PocketCommanderTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    val modifier = Modifier.padding(innerPadding)
+                    val modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
                     val screenState = rememberSaveableStateHolder()
                     when (input.mode) {
                         InputMode.BROWSER -> screenState.SaveableStateProvider("browser") {
@@ -113,7 +116,10 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (::input.isInitialized) input.traceEvent { "window focus=" }
-        if (!hasFocus && ::input.isInitialized) input.reset()
+        if (!hasFocus && ::input.isInitialized) {
+            // The input dialog shares the router and may receive the release of a key pressed here.
+            if (input.browserTextEntry?.invoke() == true) input.stopRepeating() else input.reset()
+        }
     }
 
     override fun onDestroy() {

@@ -220,7 +220,7 @@ internal fun FilePanel(
 }
 
 @Composable
-private fun locationLabel(location: BrowserLocation?): String = when (location) {
+internal fun locationLabel(location: BrowserLocation?): String = when (location) {
     null -> ""
     BrowserLocation.Volumes -> stringResource(R.string.shared_storage)
     is BrowserLocation.Private ->

@@ -83,11 +83,7 @@ private suspend fun listLocalFiles(directoryPath: String): Result<List<FileItem>
             fileItems.add(FileItem(resource))
         }
         
-        // Сортируем: каталоги первыми, затем файлы, по имени
-        return Result.success(fileItems.sortedWith(
-            compareByDescending<FileItem> { it.resource.isDirectory }
-                .thenBy { it.resource.name.lowercase() }
-        ))
+        return Result.success(fileItems)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -191,12 +187,7 @@ private fun listDocuments(
         }
         checkCancellation()
         if (!hasSafAccess(treeUri)) throw SecurityException()
-        Result.success(files.distinctBy { it.resource.id }.sortedWith(
-            compareByDescending<FileItem> { it.isDirectory }
-                .thenBy { it.name.lowercase() }
-                .thenBy { it.name }
-                .thenBy { it.resource.id }
-        ))
+        Result.success(files.distinctBy { it.resource.id })
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

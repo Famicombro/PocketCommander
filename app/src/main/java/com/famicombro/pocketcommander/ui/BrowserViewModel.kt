@@ -4,6 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.filesystem.SharedVolume
+import com.famicombro.pocketcommander.filesystem.NameChange
+import com.famicombro.pocketcommander.filesystem.OperationSource
+import com.famicombro.pocketcommander.filesystem.OperationStorage
 import com.famicombro.pocketcommander.filesystem.VolumeUnavailableException
 import com.famicombro.pocketcommander.model.FileItem
 import java.io.FileNotFoundException
@@ -11,21 +14,28 @@ import java.nio.file.AccessDeniedException
 import java.nio.file.NoSuchFileException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal class BrowserViewModel(
     private val readDirectory: suspend (BrowserLocation) -> Result<List<FileItem>>,
     private val discoverVolumes: suspend () -> List<SharedVolume>,
     private val checkAccess: () -> SharedAccessStatus,
     private val hasSafAccess: (BrowserLocation.Saf) -> Boolean,
-    private val testScope: CoroutineScope? = null
+    private val testScope: CoroutineScope? = null,
+    private val sortPreferences: PanelSortPreferences? = null
 ) : ViewModel() {
     private val scope get() = testScope ?: viewModelScope
-    private val mutableState = MutableStateFlow(BrowserState())
+    private val mutableState = MutableStateFlow(BrowserState(
+        first = PanelState(sort = sortPreferences?.read(PanelId.FIRST) ?: PanelSort()),
+        second = PanelState(sort = sortPreferences?.read(PanelId.SECOND) ?: PanelSort())
+    ))
     val state = mutableState.asStateFlow()
     private val reads = mutableMapOf<PanelId, Job>()
     private var discovery: Job? = null
@@ -35,6 +45,18 @@ internal class BrowserViewModel(
     private var pendingAccess: PanelId? = null
     val operations = BrowserOperations()
 
+    fun submitName(storage: OperationStorage, edit: FileOperationDialog.Name) {
+        operations.submitName(scope, storage, this, edit)
+    }
+
+    fun transfer(
+        storage: OperationStorage, items: List<OperationSource>, destination: BrowserLocation?,
+        move: Boolean, useBuffer: Boolean = false
+    ) {
+        operations.execute(scope, storage, items, destination, move = move, useBuffer = useBuffer,
+            refresh = ::refreshAfterOperations)
+    }
+
     fun activate(id: PanelId) {
         if (id != state.value.active) endSelectionHold()
         mutableState.value = state.value.copy(active = id)
@@ -43,6 +65,21 @@ internal class BrowserViewModel(
 
     fun setDisplay(mode: DisplayMode) {
         mutableState.value = state.value.copy(mode = mode)
+    }
+
+    fun setSort(id: PanelId, sort: PanelSort) {
+        val panel = state.value.panel(id)
+        if (panel.sort == sort) return
+        sortPreferences?.write(id, sort)
+        update(id, panel.copy(sort = sort))
+        if (panel.files.size < 2) return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val ordered = orderFiles(panel.files, sort)
+            val current = state.value.panel(id)
+            if (current.sort == sort && current.request == panel.request && current.files === panel.files) {
+                update(id, current.copy(files = ordered))
+            }
+        }
     }
 
     fun showBoth() {
@@ -271,6 +308,21 @@ internal class BrowserViewModel(
         }
     }
 
+    fun folderCreated(id: PanelId, location: BrowserLocation, created: NameChange) {
+        refreshAfterOperations()
+        if (state.value.panel(id).location == location) setCursor(id, "file:${created.id}")
+    }
+
+    fun itemRenamed(source: OperationSource, result: NameChange, locations: Map<BrowserLocation, BrowserLocation>) {
+        PanelId.entries.forEach { id ->
+            val before = state.value.panel(id)
+            val mapped = before.remapAfterRename(source.parent, source.item.resource.id, result.id, locations)
+            update(id, mapped)
+            if (mapped.location != null) load(id, preserveOperationPosition = true,
+                matchNames = mapped.location != before.location)
+        }
+    }
+
     private fun invalidate(id: PanelId, status: ReadStatus) {
         if (id == state.value.active) endSelectionHold()
         reads.remove(id)?.cancel()
@@ -278,7 +330,7 @@ internal class BrowserViewModel(
         update(id, panel.copy(request = panel.request + 1, status = status, files = emptyList()))
     }
 
-    private fun load(id: PanelId, preserveOperationPosition: Boolean = false) {
+    private fun load(id: PanelId, preserveOperationPosition: Boolean = false, matchNames: Boolean = false) {
         val panel = state.value.panel(id)
         val location = panel.location ?: return
         if (location == BrowserLocation.Volumes) {
@@ -303,13 +355,51 @@ internal class BrowserViewModel(
                 is VolumeUnavailableException, is FileNotFoundException, is NoSuchFileException -> ReadStatus.UNAVAILABLE
                 else -> ReadStatus.ERROR
             }
-            val current = state.value.panel(id)
+            var current = state.value.panel(id)
             if (current.request != request) return@launch
-            val loaded = current.complete(request, result.getOrDefault(emptyList()), status)
+            val items = result.getOrDefault(emptyList())
+            var sort = current.sort
+            var ordered = orderFiles(items, sort)
+            current = state.value.panel(id)
+            while (current.request == request && current.sort != sort) {
+                sort = current.sort
+                ordered = orderFiles(items, sort)
+                current = state.value.panel(id)
+            }
+            if (current.request != request) return@launch
+            val previous = if (matchNames && status == ReadStatus.READY) {
+                remapChildren(panel, items)
+            } else panel
+            val loaded = (if (matchNames) current.copy(selectedIds = previous.selectedIds) else current)
+                .complete(request, ordered, status)
             update(id, if (preserveOperationPosition && status == ReadStatus.READY) {
-                loaded.restoreOperationPosition(panel)
+                loaded.restoreOperationPosition(previous).let { restored ->
+                    if (current.cursorId != panel.cursorId && items.any { "file:${it.resource.id}" == current.cursorId }) {
+                        restored.copy(cursorId = current.cursorId)
+                    } else restored
+                }
             } else loaded)
         }
+    }
+
+    private suspend fun orderFiles(items: List<FileItem>, sort: PanelSort): List<FileItem> = when {
+        items.size < 2 -> items
+        items.size < 256 -> sort.order(items)
+        else -> withContext(Dispatchers.Default) { sort.order(items) }
+    }
+
+    private fun remapChildren(panel: PanelState, items: List<FileItem>): PanelState {
+        val byName = items.groupBy { it.name }
+        val ids = panel.files.mapNotNull { old ->
+            byName[old.name]?.singleOrNull()?.let { old.resource.id to it.resource.id }
+        }.toMap()
+        fun renamed(key: String) = ids[key.removePrefix("file:")]?.let { "file:$it" } ?: key
+        val visit = panel.visit ?: return panel
+        return panel.copy(
+            cursorId = panel.cursorId?.let(::renamed),
+            selectedIds = panel.selectedIds.mapTo(mutableSetOf()) { ids[it] ?: it },
+            visit = visit.copy(position = visit.position?.let { it.copy(firstVisibleId = renamed(it.firstVisibleId)) })
+        )
     }
 
     private fun update(id: PanelId, panel: PanelState) {

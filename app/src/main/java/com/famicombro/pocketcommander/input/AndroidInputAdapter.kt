@@ -31,6 +31,7 @@ internal class AndroidInputAdapter(
     var onSettingsBack: (() -> Unit)? = null
     var settingsHandler: ((InputAction) -> Boolean)? = null
     var browserTraceContext: (() -> String)? = null
+    var browserTextEntry: (() -> Boolean)? = null
     val trace = processInputTrace
     private var learningDevice: ControllerProfile? = null
     private var learningDeviceId: Int? = null
@@ -112,9 +113,19 @@ internal class AndroidInputAdapter(
     fun install(window: Window) {
         if (installedWindow != null) return
         val callback = window.callback ?: return
+        original = callback
+        installedWindow = window
+        interceptWindowInput(window)
+        interceptor = window.callback
+        manager?.registerInputDeviceListener(this, handler)
+        refreshDevices()
+    }
+
+    fun interceptWindowInput(window: Window): () -> Unit {
+        val callback = window.callback ?: return {}
         val bridge = object : Window.Callback by callback {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-                handleKey(event) || callback.dispatchKeyEvent(event).also { handled ->
+                handleKey(event, window) || callback.dispatchKeyEvent(event).also { handled ->
                     traceEvent { "KeyEvent delegated; platform handled=$handled" }
                 }
 
@@ -123,12 +134,8 @@ internal class AndroidInputAdapter(
                     traceEvent { "MotionEvent delegated; platform handled=$handled" }
                 }
         }
-        original = callback
-        interceptor = bridge
-        installedWindow = window
         window.callback = bridge
-        manager?.registerInputDeviceListener(this, handler)
-        refreshDevices()
+        return { if (window.callback === bridge) window.callback = callback }
     }
 
     fun dispose() {
@@ -136,6 +143,7 @@ internal class AndroidInputAdapter(
         onSettingsBack = null
         settingsHandler = null
         browserTraceContext = null
+        browserTextEntry = null
         reset()
         onSelectionEnded = null
         manager?.unregisterInputDeviceListener(this)
@@ -250,7 +258,7 @@ internal class AndroidInputAdapter(
         store.save(value)
     }
 
-    private fun handleKey(event: KeyEvent): Boolean {
+    private fun handleKey(event: KeyEvent, window: Window): Boolean {
         val localDiagnostic = mode == InputMode.DIAGNOSTICS
         val recording = localDiagnostic || trace.enabled
         val device = event.device
@@ -258,8 +266,17 @@ internal class AndroidInputAdapter(
         val binding = InputBinding(event.source, key = event.keyCode, scan = event.scanCode)
         val keyboard = device?.isPhysicalKeyboard() == true && event.isFromSource(InputDevice.SOURCE_KEYBOARD) &&
             !event.isFromSource(InputDevice.SOURCE_GAMEPAD)
-        val textFocused = keyboard && mode != InputMode.LEARNING &&
-            installedWindow?.currentFocus?.onCheckIsTextEditor() == true
+        val editing = mode == InputMode.BROWSER && browserTextEntry?.invoke() == true
+        val editorShortcut = if (editing && keyboard && isBindableKey(event.keyCode) &&
+            !event.isPrintingKey && event.keyCode != KeyEvent.KEYCODE_SPACE
+        ) {
+            val action = router.layout.action(profile, binding, keyboard)
+            action == InputAction.OPEN || action == InputAction.BACK
+        } else {
+            false
+        }
+        val textFocused = keyboard && !editorShortcut && mode != InputMode.LEARNING &&
+            (editing || window.currentFocus?.onCheckIsTextEditor() == true)
         if (!textFocused && event.action == KeyEvent.ACTION_DOWN && profile != null && isBindableKey(event.keyCode)) {
             activeInput = ActiveInput(event.deviceId, profile, keyboard)
         }

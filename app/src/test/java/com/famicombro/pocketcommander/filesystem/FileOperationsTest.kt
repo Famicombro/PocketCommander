@@ -23,6 +23,24 @@ class FileOperationsTest {
     private fun node(root: Path, name: String) = LocalOperationNode(root, root.resolve(name))
 
     @Test
+    fun namedMoveRejectsConflictsAndFolderCreationHonorsWriteAccess() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val original = Files.write(root.resolve("old.txt"), byteArrayOf(1))
+        val existing = Files.write(root.resolve("new.txt"), byteArrayOf(2))
+        val directory = LocalOperationNode(root, root)
+        val result = runCatching { FileOperations().copy(node(root, "old.txt"), directory, move = true, targetName = "new.txt") }
+        assertTrue(result.exceptionOrNull() is java.nio.file.FileAlreadyExistsException)
+        assertArrayEquals(byteArrayOf(1), Files.readAllBytes(original))
+        assertArrayEquals(byteArrayOf(2), Files.readAllBytes(existing))
+        val readOnly = LocalOperationNode(root, root, { if (it) throw SecurityException() })
+        assertTrue(runCatching { readOnly.create("folder", true) }.exceptionOrNull() is SecurityException)
+        assertFalse(Files.exists(root.resolve("folder")))
+        for (name in listOf("", " ", ".", "..", "a/b", "a\\b", "a\u0000b")) {
+            assertTrue(runCatching { validateOperationName(name) }.isFailure)
+        }
+    }
+
+    @Test
     fun copiesAndMovesNestedDirectoriesAndReadsGroupSize() = runBlocking {
         val root = temporary.root.toPath().toRealPath()
         val source = Files.createDirectory(root.resolve("source"))
@@ -212,12 +230,255 @@ class FileOperationsTest {
         val reserved = Files.write(root.resolve("game (1).zip"), byteArrayOf(2))
         val directory = LocalOperationNode(root, root)
         val engine = FileOperations()
-        engine.copy(node(root, "game.zip"), directory, move = false, sameParent = true)
+        val keepBoth: suspend (TransferConflict) -> ConflictChoice = {
+            assertTrue(it.sameObject)
+            assertFalse(it.canReplace)
+            assertEquals(it.source, it.existing)
+            ConflictChoice.KEEP_BOTH
+        }
+        engine.copy(node(root, "game.zip"), directory, move = false, sameParent = true, onConflict = keepBoth)
         assertArrayEquals(byteArrayOf(1), Files.readAllBytes(root.resolve("game (2).zip")))
         assertArrayEquals(byteArrayOf(2), Files.readAllBytes(reserved))
-        assertTrue(runCatching { engine.copy(node(root, "game.zip"), directory, move = true, sameParent = true) }.isFailure)
+        engine.copy(node(root, "game (1).zip"), directory, move = false, sameParent = true, onConflict = keepBoth)
+        assertArrayEquals(byteArrayOf(2), Files.readAllBytes(root.resolve("game (3).zip")))
+        val folder = Files.createDirectory(root.resolve("Games.v2"))
+        Files.write(folder.resolve("save.bin"), byteArrayOf(5))
+        engine.copy(node(root, "Games.v2"), directory, move = false, sameParent = true, onConflict = keepBoth)
+        engine.copy(node(root, "Games.v2 (1)"), directory, move = false, sameParent = true, onConflict = keepBoth)
+        assertArrayEquals(byteArrayOf(5), Files.readAllBytes(root.resolve("Games.v2 (2)/save.bin")))
+        assertTrue(runCatching {
+            engine.copy(node(root, "game.zip"), directory, move = true, sameParent = true,
+                onConflict = { throw AssertionError("Move must fail before asking for a decision") })
+        }.exceptionOrNull() is IOException)
         assertTrue(Files.exists(source))
-        assertFalse(Files.exists(root.resolve("game (3).zip")))
+        assertFalse(Files.exists(root.resolve("game (4).zip")))
+        assertFalse(Files.exists(root.resolve("game (1) (1).zip")))
+    }
+
+    @Test
+    fun copyingIntoOwnDirectoryWaitsAndNeverReplacesTheSource() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val original = Files.writeString(root.resolve("game.zip"), "original")
+        val directory = LocalOperationNode(root, root)
+        val engine = FileOperations()
+        var completions = 0
+        suspend fun copy(choice: ConflictChoice) = engine.copy(
+            node(root, "game.zip"), directory, move = false, sameParent = true,
+            onConflict = {
+                assertEquals(listOf("game.zip"), directory.children().map { it.name })
+                choice
+            },
+            onCompleted = { completions++ }
+        )
+        copy(ConflictChoice.SKIP)
+        assertTrue(runCatching { copy(ConflictChoice.CANCEL) }.exceptionOrNull() is
+            kotlinx.coroutines.CancellationException)
+        assertTrue(runCatching { copy(ConflictChoice.REPLACE) }.exceptionOrNull() is IOException)
+        assertEquals(0, completions)
+        assertEquals("original", Files.readString(original))
+        assertEquals(listOf("game.zip"), directory.children().map { it.name })
+    }
+
+    @Test
+    fun conflictChoicesSkipKeepBothReplaceAndCancel() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val source = Files.writeString(root.resolve("game.zip"), "new")
+        val target = Files.createDirectory(root.resolve("dest"))
+        val existing = Files.writeString(target.resolve("game.zip"), "old")
+        val engine = FileOperations()
+        var completed = 0
+        suspend fun transfer(choice: ConflictChoice, move: Boolean = false) {
+            engine.copy(node(root, "game.zip"), node(root, "dest"), move,
+                onCompleted = { completed++ }, onConflict = {
+                    assertEquals(3L, it.source.size)
+                    assertEquals("game.zip", it.existing.name)
+                    assertTrue(it.canReplace)
+                    choice
+                })
+        }
+        transfer(ConflictChoice.SKIP, move = true)
+        assertEquals(0, completed)
+        assertEquals("old", Files.readString(existing))
+        assertTrue(Files.exists(source))
+        transfer(ConflictChoice.KEEP_BOTH)
+        assertEquals("new", Files.readString(target.resolve("game (1).zip")))
+        assertEquals("old", Files.readString(existing))
+        assertTrue(runCatching { transfer(ConflictChoice.CANCEL, move = true) }.exceptionOrNull() is
+            kotlinx.coroutines.CancellationException)
+        assertTrue(Files.exists(source))
+        assertEquals(1, completed)
+        assertEquals("old", Files.readString(existing))
+        transfer(ConflictChoice.REPLACE, move = true)
+        assertEquals(2, completed)
+        assertEquals("new", Files.readString(existing))
+        assertFalse(Files.exists(source))
+        assertEquals(2, node(root, "dest").children().size)
+    }
+
+    @Test
+    fun replacementFailureRemovesTemporaryFileAndPreservesBothObjects() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val source = Files.writeString(root.resolve("game.zip"), "new")
+        val target = Files.createDirectory(root.resolve("dest"))
+        val existing = Files.writeString(target.resolve("game.zip"), "old")
+        val engine = FileOperations()
+        val result = runCatching {
+            engine.copy(node(root, "game.zip"), node(root, "dest"), move = true,
+                onConflict = { ConflictChoice.REPLACE }) {
+                assertEquals("old", Files.readString(existing))
+                throw IOException("Ошибка после частичной записи")
+            }
+        }
+        assertTrue(result.exceptionOrNull() is IOException)
+        assertEquals("new", Files.readString(source))
+        assertEquals("old", Files.readString(existing))
+        assertEquals(listOf("game.zip"), node(root, "dest").children().map { it.name })
+
+        assertTrue(runCatching {
+            engine.copy(node(root, "game.zip"), node(root, "dest"), move = true,
+                onConflict = {
+                    Files.writeString(existing, "edited while waiting")
+                    ConflictChoice.REPLACE
+                })
+        }.exceptionOrNull() is IOException)
+        assertEquals("new", Files.readString(source))
+        assertEquals("edited while waiting", Files.readString(existing))
+        assertEquals(listOf("game.zip"), node(root, "dest").children().map { it.name })
+    }
+
+    @Test
+    fun directoryConflictCannotReplaceAndCanKeepBoth() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        Files.writeString(Files.createDirectory(root.resolve("Games")).resolve("new"), "new")
+        val target = Files.createDirectory(root.resolve("dest"))
+        val old = Files.writeString(Files.createDirectory(target.resolve("Games")).resolve("old"), "old")
+        val engine = FileOperations()
+        assertTrue(runCatching {
+            engine.copy(node(root, "Games"), node(root, "dest"), move = true, onConflict = {
+                assertFalse(it.canReplace)
+                assertTrue(it.canMerge)
+                ConflictChoice.REPLACE
+            })
+        }.isFailure)
+        engine.copy(node(root, "Games"), node(root, "dest"), move = true, onConflict = { ConflictChoice.KEEP_BOTH })
+        assertEquals("old", Files.readString(old))
+        assertFalse(Files.exists(target.resolve("Games/new")))
+        assertEquals("new", Files.readString(target.resolve("Games (1)/new")))
+        assertFalse(Files.exists(root.resolve("Games")))
+    }
+
+    @Test
+    fun mergeCopiesUniqueSubtreesAndUsesExistingChoicesForNestedFiles() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val source = Files.createDirectories(root.resolve("Games/Saves"))
+        Files.writeString(source.resolve("slot.sav"), "new slot")
+        Files.writeString(Files.createDirectories(source.parent.resolve("Manual")).resolve("info"), "manual")
+        val target = Files.createDirectories(root.resolve("dest/Games/Saves"))
+        Files.writeString(target.resolve("slot.sav"), "old slot")
+        Files.writeString(target.resolve("slot (1).sav"), "reserved slot")
+        Files.writeString(target.resolve("old.sav"), "old only")
+        val conflicts = mutableListOf<TransferConflict>()
+
+        FileOperations().copy(node(root, "Games"), node(root, "dest"), move = false, onConflict = {
+            conflicts.add(it)
+            if (it.canMerge) ConflictChoice.MERGE else ConflictChoice.KEEP_BOTH
+        })
+
+        assertEquals(listOf("Games", "slot.sav"), conflicts.map { it.source.name })
+        assertEquals(listOf("Games", "Saves"), conflicts.last().sourceFolders)
+        assertEquals(listOf("Games", "Saves"), conflicts.last().destinationFolders)
+        assertEquals("manual", Files.readString(target.parent.resolve("Manual/info")))
+        assertEquals("old slot", Files.readString(target.resolve("slot.sav")))
+        assertEquals("reserved slot", Files.readString(target.resolve("slot (1).sav")))
+        assertEquals("new slot", Files.readString(target.resolve("slot (2).sav")))
+        assertEquals("old only", Files.readString(target.resolve("old.sav")))
+        assertEquals("new slot", Files.readString(source.resolve("slot.sav")))
+    }
+
+    @Test
+    fun mergedMoveLeavesSkippedSourcesAndRemovesOnlyEmptiedFolders() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val source = Files.createDirectories(root.resolve("Games/Saves"))
+        Files.writeString(source.resolve("skip"), "original")
+        Files.writeString(source.resolve("unique"), "move")
+        Files.writeString(Files.createDirectories(source.parent.resolve("EmptyAfterMove")).resolve("only"), "move too")
+        val target = Files.createDirectories(root.resolve("dest/Games/Saves"))
+        Files.writeString(target.resolve("skip"), "keep destination")
+        Files.createDirectory(target.parent.resolve("EmptyAfterMove"))
+        var completed = false
+        val engine = FileOperations()
+        engine.copy(node(root, "Games"), node(root, "dest"), move = true,
+            onConflict = { if (it.canMerge) ConflictChoice.MERGE else ConflictChoice.SKIP },
+            onCompleted = { completed = true })
+        assertFalse(completed)
+        assertEquals("original", Files.readString(source.resolve("skip")))
+        assertEquals("keep destination", Files.readString(target.resolve("skip")))
+        assertEquals("move", Files.readString(target.resolve("unique")))
+        assertEquals("move too", Files.readString(target.parent.resolve("EmptyAfterMove/only")))
+        assertFalse(Files.exists(source.resolve("unique")))
+        assertFalse(Files.exists(source.parent.resolve("EmptyAfterMove")))
+
+        engine.copy(node(root, "Games"), node(root, "dest"), move = true,
+            onConflict = { if (it.canMerge) ConflictChoice.MERGE else ConflictChoice.KEEP_BOTH },
+            onCompleted = { completed = true })
+        assertTrue(completed)
+        assertFalse(Files.exists(source.parent))
+        assertEquals("original", Files.readString(target.resolve("skip (1)")))
+        assertEquals("keep destination", Files.readString(target.resolve("skip")))
+    }
+
+    @Test
+    fun cancelledOrFailedMergePreservesUnprocessedSourcesAndCompletedMoves() = runBlocking {
+        for (cancel in listOf(true, false)) {
+            val root = temporary.newFolder().toPath().toRealPath()
+            val source = Files.createDirectory(root.resolve("Games"))
+            Files.writeString(source.resolve("1-move"), "done")
+            Files.writeString(source.resolve("2-conflict"), "keep source")
+            Files.writeString(source.resolve("3-pending"), "untouched")
+            val target = Files.createDirectories(root.resolve("dest/Games"))
+            Files.writeString(target.resolve("2-conflict"), "keep destination")
+            val orderedSource = object : OperationNode by node(root, "Games") {
+                override fun children() = node(root, "Games").children().sortedBy { it.name }
+            }
+            val result = runCatching {
+                FileOperations().copy(orderedSource, node(root, "dest"), move = true, onConflict = {
+                    if (it.canMerge) ConflictChoice.MERGE
+                    else if (cancel) ConflictChoice.CANCEL
+                    else ConflictChoice.REPLACE
+                }) {
+                    if (!cancel && !Files.exists(source.resolve("1-move"))) throw IOException("Ошибка записи")
+                }
+            }
+            if (cancel) assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+            else assertTrue(result.exceptionOrNull() is IOException)
+            assertEquals("done", Files.readString(target.resolve("1-move")))
+            assertFalse(Files.exists(source.resolve("1-move")))
+            assertEquals("keep source", Files.readString(source.resolve("2-conflict")))
+            assertEquals("keep destination", Files.readString(target.resolve("2-conflict")))
+            assertEquals("untouched", Files.readString(source.resolve("3-pending")))
+            assertEquals(setOf("1-move", "2-conflict"), node(root, "dest/Games").children().map { it.name }.toSet())
+        }
+    }
+
+    @Test
+    fun mergeIsUnavailableForTheSameDirectoryOrADescendant() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val child = Files.createDirectories(root.resolve("Games/Nested/Games"))
+        val original = Files.writeString(root.resolve("Games/keep"), "original")
+        val engine = FileOperations()
+        val merge: suspend (TransferConflict) -> ConflictChoice = {
+            assertFalse(it.canMerge)
+            ConflictChoice.MERGE
+        }
+        assertTrue(runCatching {
+            engine.copy(node(root, "Games"), LocalOperationNode(root, root), false, sameParent = true, onConflict = merge)
+        }.exceptionOrNull() is IOException)
+        assertTrue(runCatching {
+            engine.copy(node(root, "Games"), node(root, "Games/Nested"), false, onConflict = merge)
+        }.exceptionOrNull() is IOException)
+        assertEquals("original", Files.readString(original))
+        assertTrue(node(root, "Games/Nested/Games").children().isEmpty())
+        assertTrue(Files.exists(child))
     }
 
     @Test

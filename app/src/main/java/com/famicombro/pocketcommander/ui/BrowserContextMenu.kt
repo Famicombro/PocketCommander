@@ -52,11 +52,12 @@ internal enum class ContextCommand(val label: Int) {
     PROPERTIES(R.string.context_properties),
     SELECT_ALL(R.string.context_select_all),
     CLEAR_SELECTION(R.string.context_clear_selection),
+    OPEN_WITH(R.string.context_open_with),
     DELETE(R.string.context_delete);
 
     val canQuickTransfer: Boolean get() = this == COPY || this == MOVE
     val implemented: Boolean get() = canQuickTransfer || this == PASTE || this == PROPERTIES || this == DELETE ||
-        this == SELECT_ALL || this == CLEAR_SELECTION
+        this == SELECT_ALL || this == CLEAR_SELECTION || this == CREATE_FOLDER || this == RENAME || this == OPEN_WITH
 }
 
 internal sealed interface ContextSubject {
@@ -85,7 +86,10 @@ internal data class ContextMenuState(
     val subject: ContextSubject,
     val index: Int = 0,
     val practice: Boolean = false,
-    val canSelectAll: Boolean = true
+    val canSelectAll: Boolean = true,
+    val canCreate: Boolean = true,
+    val canRename: Boolean = true,
+    val canOpenWith: Boolean = true
 ) {
     val commands: List<ContextCommand> get() = ContextCommand.entries.filter {
         it != ContextCommand.CLEAR_SELECTION || subject is ContextSubject.Selection
@@ -94,6 +98,9 @@ internal data class ContextMenuState(
     fun available(command: ContextCommand): Boolean = when (command) {
         ContextCommand.SELECT_ALL -> canSelectAll
         ContextCommand.CLEAR_SELECTION -> subject is ContextSubject.Selection
+        ContextCommand.CREATE_FOLDER -> practice || canCreate
+        ContextCommand.RENAME -> practice || canRename
+        ContextCommand.OPEN_WITH -> practice || canOpenWith
         else -> practice || command.implemented
     }
 

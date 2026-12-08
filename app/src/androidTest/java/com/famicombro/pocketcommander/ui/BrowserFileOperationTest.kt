@@ -1,5 +1,9 @@
 package com.famicombro.pocketcommander.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import androidx.core.content.IntentCompat
+
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyCharacterMap
@@ -11,7 +15,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -21,7 +28,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.Modifier
@@ -228,6 +237,12 @@ class BrowserFileOperationTest {
         choose(ContextCommand.COPY)
         openContext()
         choose(ContextCommand.PASTE)
+        waitForText("Конфликт имён")
+        compose.onNodeWithText("Заменить").assertIsNotEnabled()
+        assertFalse(File(source.parentFile, "sample (2).txt").exists())
+        assertFalse(File(source.parentFile, "Games (1)").exists())
+        press(KeyEvent.KEYCODE_BUTTON_Y)
+        press(KeyEvent.KEYCODE_BUTTON_A)
         awaitSuccess(count = 2)
         assertEquals("keep", reserved.readText())
         assertEquals("synthetic", File(source.parentFile, "sample (2).txt").readText())
@@ -235,6 +250,9 @@ class BrowserFileOperationTest {
 
         openContext()
         compose.onNodeWithTag("quick-COPY").performClick()
+        waitForText("Конфликт имён")
+        press(KeyEvent.KEYCODE_BUTTON_Y)
+        press(KeyEvent.KEYCODE_BUTTON_A)
         awaitSuccess(count = 2)
         assertEquals("synthetic", File(source.parentFile, "sample (3).txt").readText())
         assertEquals("inside", File(source.parentFile, "Games (2)/nested.bin").readText())
@@ -308,13 +326,60 @@ class BrowserFileOperationTest {
         press(KeyEvent.KEYCODE_BUTTON_R1)
         openContext()
         choose(ContextCommand.PASTE)
+        waitForText("Конфликт имён")
+        press(KeyEvent.KEYCODE_BUTTON_L1)
+        assertEquals(PanelId.SECOND, browser.state.value.active)
+        press(KeyEvent.KEYCODE_BUTTON_A, heldRepeat = true)
         waitForText("Успешно: 1 из 2")
+        waitForText("Пропущено: 1")
         val notice = compose.runOnIdle { requireNotNull(browser.operations.notice) }
         assertEquals(4_000L, notice.durationMillis)
         compose.onNodeWithText("Закрыть").assertDoesNotExist()
         assertEquals("existing", destination.readText())
         assertEquals("new", File(destination.parentFile, extra).readText())
         compose.waitUntil(6_000) { browser.operations.notice == null }
+    }
+
+    @Test
+    fun applyToAllKeepsBothFilesInQuickGroupCopy() {
+        val extra = "extra.txt"
+        showBrowser {
+            destination.writeText("old")
+            File(source.parentFile, extra).writeText("new extra")
+            File(destination.parentFile, extra).writeText("old extra")
+        }
+        openContext()
+        choose(ContextCommand.SELECT_ALL)
+        openContext()
+        compose.onNodeWithTag("quick-COPY").performClick()
+        waitForText("Конфликт имён")
+        press(KeyEvent.KEYCODE_BUTTON_Y)
+        compose.onNodeWithText("Сохранить оба").performScrollTo().performClick()
+        awaitSuccess(count = 2)
+        assertEquals("old", destination.readText())
+        assertEquals("synthetic", File(destination.parentFile, "sample (1).txt").readText())
+        assertEquals("old extra", File(destination.parentFile, extra).readText())
+        assertEquals("new extra", File(destination.parentFile, "extra (1).txt").readText())
+        compose.onNodeWithText("Конфликт имён").assertDoesNotExist()
+    }
+
+    @Test
+    fun backAtConflictCancelsRemainderAndKeepsCompletedMove() {
+        showBrowser {
+            destination.writeText("old")
+            File(source.parentFile, "aaa.txt").writeText("move first")
+        }
+        openContext()
+        choose(ContextCommand.SELECT_ALL)
+        openContext()
+        compose.onNodeWithTag("quick-MOVE").performClick()
+        waitForText("Конфликт имён")
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        waitForText("Успешно: 1 из 2")
+        assertEquals("old", destination.readText())
+        assertEquals("synthetic", source.readText())
+        assertEquals("move first", File(destination.parentFile, "aaa.txt").readText())
+        assertFalse(File(source.parentFile, "aaa.txt").exists())
     }
 
     @Test
@@ -426,10 +491,148 @@ class BrowserFileOperationTest {
         assertFullyVisible(commands[commands.lastIndex - 1])
     }
 
+    @Test
+    fun createsFolderInEmptyDirectoryAndRejectsBadNamesAndConflicts() {
+        showBrowser()
+        press(KeyEvent.KEYCODE_BUTTON_R1)
+        openContext()
+        choose(ContextCommand.CREATE_FOLDER)
+        enterName("../escape")
+        waitForText("Недопустимое имя файла")
+        enterName("Created")
+        waitForText("Папка создана: Created")
+        val created = File(destination.parentFile, "Created")
+        val row = "file:${created.canonicalPath}"
+        compose.waitUntil(5_000) { browser.state.value.second.cursorId == row }
+        assertTrue(created.isDirectory)
+        openContext()
+        choose(ContextCommand.CREATE_FOLDER)
+        enterName("Created")
+        waitForText("Объект с таким именем уже существует.")
+        enterName("Created again")
+        waitForText("Папка создана: Created again")
+        assertTrue(File(destination.parentFile, "Created again").isDirectory)
+        assertTrue(created.isDirectory)
+        assertFalse(File(fixture, "escape").exists())
+    }
+
+    @Test
+    fun renamingFileWarnsAboutExtensionAndRemapsSelectionAndCursor() {
+        showBrowser {
+            File(source.parentFile, "existing.txt").writeText("preserve")
+        }
+        press(KeyEvent.KEYCODE_BUTTON_Y)
+        openContext()
+        choose(ContextCommand.RENAME)
+        compose.runOnIdle {
+            val editor = browser.operations.dialog as FileOperationDialog.Name
+            assertEquals(6, editor.value.selection.end)
+            assertEquals("sample.txt", editor.value.text)
+        }
+        enterName("existing.txt")
+        waitForText("Объект с таким именем уже существует.")
+        assertEquals("preserve", File(source.parentFile, "existing.txt").readText())
+        assertTrue(source.exists())
+        enterName("Sample.md")
+        waitForText("Расширение файла изменится. Подтвердите новое имя ещё раз.")
+        assertTrue(source.exists())
+        press(KeyEvent.KEYCODE_BUTTON_A, heldRepeat = true)
+        waitForText("Новое имя: Sample.md")
+        val renamed = File(source.parentFile, "Sample.md")
+        assertEquals("synthetic", renamed.readText())
+        assertFalse(source.exists())
+        compose.waitUntil(5_000) { browser.state.value.first.status == ReadStatus.READY }
+        val state = browser.state.value.first
+        assertEquals("file:${renamed.canonicalPath}", state.cursorId)
+        assertEquals(setOf(renamed.canonicalPath), state.selectedIds)
+    }
+
+    @Test
+    fun gamepadBackCancelsNameEntryWithoutMovingOrTouchingFiles() {
+        showBrowser()
+        val cursor = browser.state.value.first.cursorId
+        openContext()
+        choose(ContextCommand.RENAME)
+        compose.onNode(hasSetTextAction()).performTextReplacement("cancelled.txt")
+        press(KeyEvent.KEYCODE_BUTTON_R1)
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        compose.runOnIdle {
+            assertNull(browser.operations.dialog)
+            assertEquals(PanelId.FIRST, browser.state.value.active)
+            assertEquals(cursor, browser.state.value.first.cursorId)
+        }
+        assertTrue(source.exists())
+        assertFalse(File(source.parentFile, "cancelled.txt").exists())
+    }
+
+    @Test
+    fun renamingDirectoryRetargetsTheOtherPanelInsideIt() {
+        showBrowser {
+            val nested = File(source.parentFile, "Games/Save")
+            check(nested.mkdirs())
+            File(nested, "data.txt").writeText("content")
+        }
+        val root = BrowserLocation.Private(listOf(fixture.name, "source"))
+        compose.runOnIdle { browser.navigate(PanelId.SECOND, root.copy(segments = root.segments + listOf("Games", "Save"))) }
+        compose.waitUntil(5_000) { browser.state.value.second.files.any { it.name == "data.txt" } }
+        compose.onNodeWithText("Games").performTouchInput { longClick() }
+        choose(ContextCommand.RENAME)
+        enterName("games")
+        waitForText("Новое имя: games")
+        compose.waitUntil(5_000) {
+            browser.state.value.second.location == root.copy(segments = root.segments + listOf("games", "Save")) &&
+                browser.state.value.second.files.any { it.name == "data.txt" }
+        }
+        assertEquals("content", File(source.parentFile, "games/Save/data.txt").readText())
+    }
+
+    @Test
+    fun browserOpensReadOnlyContentUrisAndReportsAMissingViewer() {
+        val launched = mutableListOf<Intent>()
+        var reject = false
+        showBrowser(launchExternal = {
+            if (reject) throw ActivityNotFoundException()
+            launched.add(it)
+        })
+        val before = browser.state.value
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        compose.waitUntil(5_000) { launched.size == 1 }
+        val view = compose.runOnIdle { launched.single() }
+        assertEquals(Intent.ACTION_VIEW, view.action)
+        assertEquals("content", view.data!!.scheme)
+        assertEquals("text/plain", view.type)
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, view.flags)
+        val resolver = compose.activity.contentResolver
+        assertEquals("synthetic", resolver.openInputStream(view.data!!)?.bufferedReader()?.use { it.readText() })
+        assertTrue(runCatching { resolver.openFileDescriptor(view.data!!, "rw")?.close() }.isFailure)
+
+        openContext()
+        choose(ContextCommand.OPEN_WITH)
+        compose.waitUntil(5_000) { launched.size == 2 }
+        val chooser = compose.runOnIdle { launched.last() }
+        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+        val chosen = IntentCompat.getParcelableExtra(chooser, Intent.EXTRA_INTENT, Intent::class.java)
+        assertEquals("content", chosen?.data?.scheme)
+        assertEquals(before.active, browser.state.value.active)
+        assertEquals(before.first.cursorId, browser.state.value.first.cursorId)
+        assertEquals(before.second.location, browser.state.value.second.location)
+
+        compose.runOnIdle { reject = true }
+        compose.onNodeWithText(source.name).performClick()
+        waitForText("Нет подходящего приложения.")
+        assertTrue(source.exists())
+    }
+
+    private fun enterName(name: String) {
+        compose.onNode(hasSetTextAction()).performTextReplacement(name)
+        compose.onNodeWithText("Подтвердить").performClick()
+    }
+
     private fun showBrowser(
         practice: BrowserPracticeMode? = null,
         sameDirectory: Boolean = false,
         windowHeight: Dp? = null,
+        launchExternal: ((Intent) -> Unit)? = null,
         populate: () -> Unit = {}
     ) {
         val activity = compose.activity
@@ -471,7 +674,8 @@ class BrowserFileOperationTest {
                 model.navigate(PanelId.SECOND, second)
             }
             val modifier = if (windowHeight == null) Modifier else Modifier.height(windowHeight)
-            MaterialTheme { FileManagerScreen(model, modifier = modifier, input = input, onExit = {}, practiceMode = practice) }
+            MaterialTheme { FileManagerScreen(model, modifier = modifier, input = input, onExit = {},
+                practiceMode = practice, launchExternal = launchExternal) }
         }
         waitForText(source.name)
         // A quick operation only needs the hidden panel's destination, not a loaded listing.
@@ -491,7 +695,7 @@ class BrowserFileOperationTest {
     private fun choose(command: ContextCommand) {
         val text = compose.activity.getString(command.label)
         compose.onNodeWithTag("file-context-commands").performScrollToNode(hasText(text))
-        compose.onNodeWithText(text).performClick()
+        compose.onNode(hasText(text) and hasClickAction()).performClick()
     }
 
     private fun awaitSuccess(count: Int = 1) {

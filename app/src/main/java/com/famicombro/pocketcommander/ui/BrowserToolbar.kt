@@ -31,6 +31,7 @@ import androidx.compose.ui.res.stringResource
 internal fun BrowserToolbar(
     active: PanelId,
     focused: ToolbarItem?,
+    panelsEnabled: Boolean = true,
     onSources: () -> Unit,
     onDisplay: () -> Unit,
     onSettings: () -> Unit,
@@ -53,7 +54,7 @@ internal fun BrowserToolbar(
                     val shape = RoundedCornerShape(6.dp)
                     Box(
                         Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .selectable(selected, role = Role.Tab, onClick = { onPanel(id) })
+                            .selectable(selected, enabled = panelsEnabled, role = Role.Tab, onClick = { onPanel(id) })
                             .semantics { contentDescription = label }
                             .toolbarFocus(routedFocus)
                             .padding(3.dp)

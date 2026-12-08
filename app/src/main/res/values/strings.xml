@@ -16,7 +16,17 @@
     <string name="choose_storage_folder">Выбрать каталог</string>
     <string name="browser_panel_number">Панель %1$d</string>
     <string name="browser_display">Вид</string>
-    <string name="browser_mode_auto">Автоматический</string>
+    <string name="browser_display_panels">Панели</string>
+    <string name="browser_display_sort">Сортировка</string>
+    <string name="browser_menu_back">Назад</string>
+    <string name="browser_sort_name">По имени</string>
+    <string name="browser_sort_extension">По расширению</string>
+    <string name="browser_sort_size">По размеру</string>
+    <string name="browser_sort_modified">По дате изменения</string>
+    <string name="browser_sort_ascending">По возрастанию</string>
+    <string name="browser_sort_descending">По убыванию</string>
+    <string name="browser_sort_folders_first">Папки сначала</string>
+    <string name="browser_mode_auto">Автоматически</string>
     <string name="browser_mode_single">Одна панель</string>
     <string name="browser_mode_dual">Две панели, если помещаются</string>
     <string name="browser_sources">Источники</string>
@@ -74,6 +84,7 @@
     <string name="context_delete">Удалить</string>
     <string name="context_select_all">Выделить всё</string>
     <string name="context_clear_selection">Снять выделение</string>
+    <string name="context_open_with">Открыть с помощью</string>
     <string name="context_directory">Текущий каталог</string>
     <string name="context_test_menu">Тестовое меню. Файловые операции отключены.</string>
     <string name="context_test_result">%1$s — тестовое действие. Файлы не изменены.</string>

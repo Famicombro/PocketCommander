@@ -8,14 +8,18 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Process
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.webkit.MimeTypeMap
+import android.system.Os
+import android.system.OsConstants
 import androidx.core.database.getLongOrNull
 import androidx.core.net.toUri
 import com.famicombro.pocketcommander.model.DocumentResource
 import com.famicombro.pocketcommander.model.FileItem
 import com.famicombro.pocketcommander.ui.BrowserLocation
+import com.famicombro.pocketcommander.ui.SafFolder
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.IOException
@@ -23,13 +27,19 @@ import java.nio.channels.Channels
 import java.nio.file.Files
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.FileTime
+import java.util.UUID
 
 internal data class OperationSource(val parent: BrowserLocation, val item: FileItem)
+
+internal data class NameChange(val id: String, val name: String, val documentId: String? = null)
 
 internal fun validateOperationName(name: String) {
     if (name.isBlank() || name == "." || name == ".." || name.any { it == '/' || it == '\\' || it.isISOControl() }) {
@@ -40,6 +50,104 @@ internal fun validateOperationName(name: String) {
 internal class OperationStorage(private val context: Context) {
     private val shared = SharedStorageAccess(context)
     private val resolver = context.contentResolver
+
+    fun createFolder(location: BrowserLocation, name: String): NameChange =
+        directory(location).create(name, directory = true).asNameChange()
+
+    suspend fun rename(source: OperationSource, name: String): NameChange {
+        validateOperationName(name)
+        val node = source(source)
+        val parent = directory(source.parent)
+        if (node.name == name) return node.asNameChange()
+        val caseOnly = node.name.equals(name, ignoreCase = true) &&
+            (parent !is LocalOperationNode || Files.exists(parent.path.resolve(name), NOFOLLOW_LINKS))
+        if (caseOnly && parent.children().any { it.name == name }) throw FileAlreadyExistsException(name)
+        val engine = FileOperations()
+        var result: OperationNode = node
+        if (caseOnly) {
+            val temporaryName = "PocketCommander-${UUID.randomUUID()}"
+            engine.copy(node, parent, move = true, targetName = temporaryName, onCompleted = { result = it })
+            try {
+                engine.copy(result, parent, move = true, targetName = name, onCompleted = { result = it })
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                throw IOException("Не удалось завершить смену регистра. Проверьте копию $temporaryName. ${error.message.orEmpty()}", error)
+            }
+        } else {
+            engine.copy(node, parent, move = true, targetName = name, onCompleted = { result = it })
+        }
+        return result.asNameChange()
+    }
+
+    fun relocatedDirectory(location: BrowserLocation, source: OperationSource, result: NameChange): BrowserLocation? {
+        if (!source.item.isDirectory) return null
+        val oldRoot = source.parent.child(source.item) ?: return null
+        fun newSegments(before: List<String>, current: List<String>): List<String>? =
+            if (current.take(before.size) == before) before.dropLast(1) + result.name + current.drop(before.size)
+            else null
+
+        return when {
+            oldRoot is BrowserLocation.Private && location is BrowserLocation.Private ->
+                newSegments(oldRoot.segments, location.segments)?.let { location.copy(segments = it) }
+            oldRoot is BrowserLocation.Shared && location is BrowserLocation.Shared &&
+                oldRoot.volume.matches(location.volume) ->
+                newSegments(oldRoot.segments, location.segments)?.let { location.copy(segments = it) }
+            location is BrowserLocation.Saf -> {
+                val index = if (oldRoot is BrowserLocation.Saf && oldRoot.treeUri == location.treeUri) {
+                    if (location.folders.take(oldRoot.folders.size).map { it.id } != oldRoot.folders.map { it.id }) return null
+                    oldRoot.folders.lastIndex
+                } else {
+                    val address = externalLocation(oldRoot) ?: return null
+                    location.folders.indexOfFirst { safAddress(location.treeUri.toUri(), it.id) == address }
+                }
+                // A separately granted root cannot be retargeted to a new document ID automatically.
+                if (index < 0) return null
+                var renamed = location.copy(folders = location.folders.take(index))
+                for (name in listOf(result.name) + location.folders.drop(index + 1).map { it.name }) {
+                    val child = directory(renamed).children().filterIsInstance<SafNode>()
+                        .singleOrNull { it.isDirectory && it.name == name } ?: break
+                    renamed = renamed.copy(folders = renamed.folders + SafFolder(child.id, child.name))
+                }
+                renamed
+            }
+            location is BrowserLocation.Shared && oldRoot is BrowserLocation.Saf -> {
+                // Match known volume/document identity against the direct panel's existing segments.
+                val origin = externalLocation(oldRoot) ?: return null
+                val target = externalLocation(location)
+                val depth = origin.parts.size
+                if (depth == 0 || target == null || target.volume != origin.volume ||
+                    target.parts.take(depth) != origin.parts
+                ) return null
+                location.copy(segments = location.segments.take(depth - 1) + result.name + location.segments.drop(depth))
+            }
+            else -> null
+        }
+    }
+
+    fun openTarget(source: OperationSource, forInstallation: Boolean = false): OpenTarget {
+        require(!forInstallation || source.item.isApkFile())
+        val node = source(source, requireUnchanged = forInstallation)
+        if (node.isDirectory) throw IOException("Выберите файл.")
+        val mime = if (forInstallation) APK_MIME_TYPE else when (node) {
+            is SafNode -> node.mime
+            else -> null
+        }?.takeUnless { it.isBlank() || it == "application/octet-stream" }
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(node.name.substringAfterLast('.', "").lowercase())
+            ?: "application/octet-stream"
+        val uri = when (node) {
+            is SafNode -> node.readUri()
+            is LocalOperationNode -> OpenFileProvider.register(context, node, mime)
+            else -> error("Unsupported storage")
+        }
+        return OpenTarget(uri, mime)
+    }
+
+    private fun OperationNode.asNameChange(): NameChange = when (this) {
+        is LocalOperationNode -> NameChange(path.toString(), name)
+        is SafNode -> NameChange(uri.toString(), name, id)
+        else -> error("Unsupported storage")
+    }
 
     fun source(source: OperationSource, requireUnchanged: Boolean = true): OperationNode {
         val expected = source.item
@@ -123,7 +231,27 @@ internal class OperationStorage(private val context: Context) {
         }
     }
 
+    fun transferIdentity(node: OperationNode): Any =
+        externalAddress(node) ?: if (node is SafNode) node.tree.authority to node.id else node.identity
+
     private data class ExternalAddress(val volume: String, val parts: List<String>)
+
+    private fun externalLocation(location: BrowserLocation): ExternalAddress? = when (location) {
+        is BrowserLocation.Shared -> {
+            val volume = if (location.volume.primary) "primary" else location.volume.uuid
+            volume?.let { ExternalAddress(it.lowercase(), location.segments.map(String::lowercase)) }
+        }
+        is BrowserLocation.Saf -> safAddress(location.treeUri.toUri(), location.documentId)
+        else -> null
+    }
+
+    private fun safAddress(tree: Uri, id: String): ExternalAddress? {
+        if (tree.authority != "com.android.externalstorage.documents" || ':' !in id) return null
+        val volume = id.substringBefore(':')
+        val parts = id.substringAfter(':').let { if (it.isEmpty()) emptyList() else it.split('/') }
+        if (volume.isEmpty() || parts.any { it.isEmpty() || it == "." || it == ".." || '\\' in it }) return null
+        return ExternalAddress(volume.lowercase(), parts.map(String::lowercase))
+    }
 
     private fun externalAddress(node: OperationNode): ExternalAddress? {
         val volume: String
@@ -134,9 +262,7 @@ internal class OperationStorage(private val context: Context) {
                 parts = node.segments
             }
             is SafNode -> {
-                if (node.tree.authority != "com.android.externalstorage.documents" || ':' !in node.id) return null
-                volume = node.id.substringBefore(':')
-                parts = node.id.substringAfter(':').let { if (it.isEmpty()) emptyList() else it.split('/') }
+                return safAddress(node.tree, node.id)
             }
             else -> return null
         }
@@ -164,7 +290,8 @@ internal class OperationStorage(private val context: Context) {
     private data class SafMetadata(val name: String, val mime: String, val flags: Int, val size: Long?, val modified: Long?)
 
     private inner class SafNode(val tree: Uri, val id: String, val parentId: String? = null) : OperationNode {
-        private val uri get() = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+        val uri get() = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+        val mime get() = metadata().mime
         override val identity: Any get() = tree to id
         override val name get() = metadata().name
         override val isDirectory get() = metadata().mime == DocumentsContract.Document.MIME_TYPE_DIR
@@ -223,6 +350,13 @@ internal class OperationStorage(private val context: Context) {
             return childEntries(id).keys.map { child -> SafNode(tree, child, id) }
         }
 
+        override fun namedChild(name: String): OperationNode? {
+            val entries = childEntries(id)
+            val exact = entries.filterValues { it == name }
+            val matches = exact.ifEmpty { entries.filterValues { it.equals(name, ignoreCase = true) } }
+            return matches.keys.singleOrNull()?.let { SafNode(tree, it, id) }
+        }
+
         override suspend fun propertyChildren(onSkipped: () -> Unit): List<OperationNode> {
             val coroutine = currentCoroutineContext()
             return childEntries(id, coroutine::ensureActive).keys.map { child ->
@@ -233,6 +367,13 @@ internal class OperationStorage(private val context: Context) {
 
         private fun checkParent() {
             if (parentId != null && id !in childEntries(parentId)) throw IOException("Документ перемещён или удалён")
+        }
+
+        fun readUri(): Uri {
+            permission(false)
+            checkParent()
+            openRead().close()
+            return uri
         }
 
         override fun openRead(): java.io.InputStream {
@@ -303,6 +444,8 @@ internal fun validateLocalTransfer(source: Path, destination: Path) {
         throw IOException("Нельзя копировать объект в себя или свой подкаталог")
     }
 }
+
+internal data class ReplacementStamp(val size: Long, val modified: FileTime, val created: FileTime)
 
 internal class LocalOperationNode(
     private val root: Path,
@@ -384,9 +527,52 @@ internal class LocalOperationNode(
         return LocalOperationNode(root, path.resolve(name), access, volumeId)
     }
 
+    override fun namedChild(name: String): OperationNode? = try {
+        child(name)
+    } catch (_: NoSuchFileException) {
+        null
+    }
+
+    fun canReplaceWith(source: OperationNode): Boolean = runCatching {
+        checkDeletion()
+        val attrs = checked(false)
+        attrs.isRegularFile && (key != null || attrs.creationTime().toMillis() > 0) &&
+            (source !is LocalOperationNode || !Files.isSameFile(source.path, path))
+    }.getOrDefault(false)
+
+    fun replacementStamp(): ReplacementStamp =
+        checked(false).let { ReplacementStamp(it.size(), it.lastModifiedTime(), it.creationTime()) }
+
+    fun replaceWith(prepared: LocalOperationNode, expected: ReplacementStamp): OperationNode {
+        checkDeletion()
+        if (prepared.path.parent != path.parent || !prepared.checked(true).isRegularFile ||
+            !checked(true).isRegularFile || replacementStamp() != expected
+        ) throw IOException("Объект назначения изменился")
+        Files.move(prepared.path, path, ATOMIC_MOVE, REPLACE_EXISTING)
+        return LocalOperationNode(root, path, access, volumeId)
+    }
+
     override fun openRead(): java.io.InputStream {
         checked(false)
         return Channels.newInputStream(Files.newByteChannel(path, StandardOpenOption.READ, NOFOLLOW_LINKS))
+    }
+
+    fun openReadDescriptor(): ParcelFileDescriptor {
+        if (!checked(false).isRegularFile) throw IOException("Объект не является файлом")
+        val closeOnExec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) OsConstants.O_CLOEXEC else 0
+        val flags = OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or closeOnExec
+        val descriptor = Os.open(path.toString(), flags, 0)
+        try {
+            checked(false)
+            val current = Os.lstat(path.toString())
+            val opened = Os.fstat(descriptor)
+            if (opened.st_dev != current.st_dev || opened.st_ino != current.st_ino || !OsConstants.S_ISREG(opened.st_mode)) {
+                throw IOException("Объект был заменён")
+            }
+            return ParcelFileDescriptor.dup(descriptor)
+        } finally {
+            Os.close(descriptor)
+        }
     }
 
     override fun openWrite(): java.io.OutputStream {

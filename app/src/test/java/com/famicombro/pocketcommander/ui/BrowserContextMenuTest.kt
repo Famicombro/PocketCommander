@@ -87,6 +87,15 @@ class BrowserContextMenuTest {
     }
 
     @Test
+    fun namedCommandsRespectContextAndOpenWithRequiresOneFile() {
+        val group = ContextMenuState(ContextSubject.Selection(2), canRename = false, canOpenWith = false)
+        assertTrue(group.available(ContextCommand.CREATE_FOLDER))
+        assertFalse(group.available(ContextCommand.RENAME))
+        assertFalse(group.available(ContextCommand.OPEN_WITH))
+        assertEquals(ContextMenuResult(group), group.choose(ContextCommand.OPEN_WITH))
+    }
+
+    @Test
     fun quickHintUsesCurrentControllerOrKeyboardBindingIncludingDisabledAction() {
         val controller = ControllerProfile("gamepad", 1, 2)
         val keyboard = ControllerProfile("keyboard", 3, 4)

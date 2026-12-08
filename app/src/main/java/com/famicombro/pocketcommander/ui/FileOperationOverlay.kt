@@ -21,6 +21,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -55,17 +56,35 @@ internal fun FileOperationOverlay(
     dialog: FileOperationDialog,
     operations: BrowserOperations,
     confirmFocused: Boolean,
-    onConfirm: (List<OperationSource>) -> Unit
+    onConfirm: (List<OperationSource>) -> Unit,
+    onInstallAction: (FileOperationDialog.InstallApk) -> Unit
 ) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
             .clickable(onClick = {}).clearAndSetSemantics { })
         Surface(
-            modifier = Modifier.padding(12.dp).widthIn(max = 420.dp).fillMaxWidth(),
+            modifier = Modifier.imePadding().padding(12.dp).widthIn(max = 420.dp).fillMaxWidth(),
             shape = MaterialTheme.shapes.large
         ) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
                 when (dialog) {
+                    is FileOperationDialog.Name -> Unit
+                    is FileOperationDialog.InstallApk -> {
+                        Text("Установка APK", style = MaterialTheme.typography.titleLarge)
+                        Text(dialog.source.item.name)
+                        when (dialog.stage) {
+                            ApkInstallStage.PERMISSION -> {
+                                Text("Разрешите установку из Pocket Commander в настройках Android.")
+                                OperationButton("Открыть настройки", confirmFocused) { onInstallAction(dialog) }
+                            }
+                            ApkInstallStage.CONTINUE ->
+                                OperationButton("Продолжить установку", confirmFocused) { onInstallAction(dialog) }
+                            ApkInstallStage.SETTINGS -> Text("Ожидание возврата из настроек Android")
+                            ApkInstallStage.PREPARING ->
+                                LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                        }
+                        OperationButton("Отмена", !confirmFocused, operations::close)
+                    }
                     is FileOperationDialog.Confirm -> {
                         Text("Удаление", style = MaterialTheme.typography.titleLarge)
                         Text(dialog.items.singleOrNull()?.item?.name ?: "Выбрано объектов: ${dialog.items.size}")
@@ -84,7 +103,7 @@ internal fun FileOperationOverlay(
                             if (progress.bytes > 0) Text("Передано: ${formatFileSize(progress.bytes)}")
                         }
                         LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                        OperationButton("Отмена", true, operations::close)
+                        if (dialog.cancellable) OperationButton("Отмена", true, operations::close)
                     }
                     is FileOperationDialog.Message -> {
                         Text(dialog.title, style = MaterialTheme.typography.titleLarge)

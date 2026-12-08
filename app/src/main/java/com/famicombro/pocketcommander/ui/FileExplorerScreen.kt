@@ -3,6 +3,7 @@ package com.famicombro.pocketcommander.ui
 import android.Manifest
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,17 +60,26 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
 import com.famicombro.pocketcommander.R
+import com.famicombro.pocketcommander.filesystem.ConflictChoice
+import com.famicombro.pocketcommander.filesystem.apkPermissionSettingsIntent
+import com.famicombro.pocketcommander.filesystem.installIntent
+import com.famicombro.pocketcommander.filesystem.isApkFile
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
 import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.filesystem.OperationStorage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun FileManagerScreen(
@@ -76,9 +87,11 @@ internal fun FileManagerScreen(
     modifier: Modifier = Modifier,
     input: AndroidInputAdapter,
     onExit: () -> Unit,
-    practiceMode: BrowserPracticeMode? = null
+    practiceMode: BrowserPracticeMode? = null,
+    launchExternal: ((Intent) -> Unit)? = null
 ) {
-    val context = LocalContext.current.applicationContext
+    val activityContext = LocalContext.current
+    val context = activityContext.applicationContext
     val resources = LocalResources.current
     val practice = practiceMode != null
     val access = remember(context) { SharedStorageAccess(context) }
@@ -110,6 +123,63 @@ internal fun FileManagerScreen(
     }
     val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         browser.checkSources(openGrantedRoot = true)
+    }
+    val apkSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val request = operations.dialog as? FileOperationDialog.InstallApk
+        if (request?.stage == ApkInstallStage.SETTINGS) {
+            val allowed = context.packageManager.canRequestPackageInstalls()
+            request.settingsReturned(allowed)
+            if (!allowed) {
+                operations.close()
+                operations.notifyFailure("Установка APK", "Android не разрешил установку из Pocket Commander.")
+            }
+        }
+    }
+
+    fun advanceApkInstall(request: FileOperationDialog.InstallApk) {
+        if (operations.dialog !== request) return
+        if (request.openSettings()) {
+            try {
+                apkSettings.launch(apkPermissionSettingsIntent(context))
+            } catch (_: ActivityNotFoundException) {
+                operations.close()
+                operations.notifyFailure("Установка APK", "На устройстве недоступны настройки разрешения установки.")
+            } catch (_: SecurityException) {
+                operations.close()
+                operations.notifyFailure("Установка APK", "Android заблокировал открытие настроек установки.")
+            }
+        } else {
+            request.continueInstall()
+        }
+    }
+
+    val apkRequest = operations.dialog as? FileOperationDialog.InstallApk
+    LaunchedEffect(apkRequest, apkRequest?.stage) {
+        if (apkRequest?.stage != ApkInstallStage.PREPARING) return@LaunchedEffect
+        try {
+            if (!context.packageManager.canRequestPackageInstalls()) {
+                apkRequest.requirePermission()
+                return@LaunchedEffect
+            }
+            val intent = withContext(Dispatchers.IO) {
+                operationStorage.openTarget(apkRequest.source, forInstallation = true).installIntent(context)
+            }
+            if (operations.dialog !== apkRequest || input.mode != InputMode.BROWSER) return@LaunchedEffect
+            if (!context.packageManager.canRequestPackageInstalls()) {
+                apkRequest.requirePermission()
+                return@LaunchedEffect
+            }
+            if (launchExternal != null) launchExternal(intent) else activityContext.startActivity(intent)
+            operations.close()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: ActivityNotFoundException) {
+            operations.close()
+            operations.notifyFailure("Установка APK", "Системный установщик Android недоступен.")
+        } catch (_: Exception) {
+            operations.close()
+            operations.notifyFailure("Установка APK", "APK изменился, недоступен или Android отказал в доступе.")
+        }
     }
 
     LaunchedEffect(browser, practice) { if (!practice) browser.checkSources() }
@@ -211,8 +281,8 @@ internal fun FileManagerScreen(
             ToolbarItem.SOURCES -> show(MenuPage.SOURCES)
             ToolbarItem.DISPLAY -> show(MenuPage.DISPLAY)
             ToolbarItem.SETTINGS -> show(MenuPage.SETTINGS)
-            ToolbarItem.FIRST -> browser.activate(PanelId.FIRST)
-            ToolbarItem.SECOND -> browser.activate(PanelId.SECOND)
+            ToolbarItem.FIRST -> if (menu == null) browser.activate(PanelId.FIRST)
+            ToolbarItem.SECOND -> if (menu == null) browser.activate(PanelId.SECOND)
         }
     }
 
@@ -240,8 +310,48 @@ internal fun FileManagerScreen(
             items.map { OperationSource(parent, it) }
         }
         contextMenu = ContextMenuState(
-            ContextSubject.from(panel, entry), practice = practice, canSelectAll = contextDirectory != null && panel.files.isNotEmpty()
+            ContextSubject.from(panel, entry),
+            practice = practice,
+            canSelectAll = contextDirectory != null && panel.files.isNotEmpty(),
+            canCreate = contextDirectory != null,
+            canRename = contextItems.size == 1,
+            canOpenWith = contextItems.singleOrNull()?.item?.isDirectory == false
         )
+    }
+
+    fun openExternal(source: OperationSource, chooser: Boolean) {
+        if (practice) return
+        if (source.item.isApkFile()) {
+            operations.requestApkInstall(source, context.packageManager.canRequestPackageInstalls())
+            return
+        }
+        operationScope.launch {
+            try {
+                val intent = withContext(Dispatchers.IO) {
+                    val view = operationStorage.openTarget(source).viewIntent()
+                    if (chooser && launchExternal == null &&
+                        context.packageManager.queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY).isEmpty()
+                    ) throw ActivityNotFoundException()
+                    if (chooser) Intent.createChooser(view, resources.getString(R.string.context_open_with)) else view
+                }
+                if (input.mode == InputMode.BROWSER) {
+                    if (launchExternal != null) launchExternal(intent) else activityContext.startActivity(intent)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: ActivityNotFoundException) {
+                operations.notifyFailure("Открытие файла", "Нет подходящего приложения.")
+            } catch (_: Exception) {
+                operations.notifyFailure("Открытие файла", "Файл недоступен или Android отказал в доступе.")
+            }
+        }
+    }
+
+    fun openEntry(id: PanelId, entry: PanelEntry?) {
+        if (entry is PanelEntry.File && !entry.item.isDirectory) {
+            val parent = browser.state.value.panel(id).location ?: return
+            if (!practice) openExternal(OperationSource(parent, entry.item), chooser = false)
+        } else browser.openEntry(id, entry)
     }
 
     fun applyContext(result: ContextMenuResult) {
@@ -268,6 +378,10 @@ internal fun FileManagerScreen(
                 practiceMode.onCommand(choice.command)
                 return
             }
+            if (choice.command == ContextCommand.CREATE_FOLDER) {
+                contextDirectory?.let { operations.editName(contextPanel, it) }
+                return
+            }
             val label = resources.getString(choice.command.label)
             if (choice.command != ContextCommand.PASTE && contextItems.isEmpty()) {
                 if (choice.command == ContextCommand.PROPERTIES) operations.message(label, "Выберите файл или папку.")
@@ -279,8 +393,7 @@ internal fun FileManagerScreen(
                     val move = choice.command == ContextCommand.MOVE
                     if (choice.quick) {
                         val other = if (contextPanel == PanelId.FIRST) PanelId.SECOND else PanelId.FIRST
-                        operations.execute(operationScope, operationStorage, contextItems,
-                            browser.operationDestination(other), move = move, refresh = browser::refreshAfterOperations)
+                        browser.transfer(operationStorage, contextItems, browser.operationDestination(other), move)
                     } else {
                         operations.stage(contextItems, move)
                         Toast.makeText(context, "В буфере: ${contextItems.size}", Toast.LENGTH_SHORT).show()
@@ -289,14 +402,16 @@ internal fun FileManagerScreen(
                 ContextCommand.PASTE -> {
                     val buffer = operations.buffer
                     if (buffer == null) operations.notifyFailure(label, "Файловый буфер пуст.")
-                    else operations.execute(operationScope, operationStorage, buffer.items, contextDirectory,
-                        move = buffer.move, useBuffer = true, refresh = browser::refreshAfterOperations)
+                    else browser.transfer(operationStorage, buffer.items, contextDirectory,
+                        move = buffer.move, useBuffer = true)
                 }
                 ContextCommand.DELETE -> {
                     contextMenu = previous
                     operations.confirm(contextItems)
                 }
                 ContextCommand.PROPERTIES -> operations.properties(operationScope, operationStorage, contextItems)
+                ContextCommand.RENAME -> contextItems.singleOrNull()?.let { operations.editName(contextPanel, it.parent, it) }
+                ContextCommand.OPEN_WITH -> contextItems.singleOrNull()?.let { openExternal(it, chooser = true) }
                 else -> Unit
             }
         }
@@ -309,10 +424,13 @@ internal fun FileManagerScreen(
     }
 
     var confirmFocused by remember { mutableStateOf(true) }
-    LaunchedEffect(operations.dialog) { confirmFocused = true }
+    LaunchedEffect(operations.dialog, operations.conflict) {
+        confirmFocused = true
+        input.stopRepeating()
+    }
 
-    fun choices(page: MenuPage): List<MenuChoice> {
-        val active = browser.state.value.active
+    fun choices(page: MenuPage, snapshot: BrowserState = browser.state.value): List<MenuChoice> {
+        val active = snapshot.active
         return when (page) {
             MenuPage.MAIN -> listOf(
                 MenuChoice(R.string.browser_sources) { show(MenuPage.SOURCES, nested = true) },
@@ -356,14 +474,42 @@ internal fun FileManagerScreen(
                 add(MenuChoice(R.string.browser_history_back) { show(null); browser.goBack(active) })
             }
             MenuPage.DISPLAY -> listOf(
+                MenuChoice(R.string.browser_display_panels) { show(MenuPage.PANELS, nested = true) },
+                MenuChoice(R.string.browser_display_sort) { show(MenuPage.SORT, nested = true) }
+            )
+            MenuPage.PANELS -> listOf(
                 DisplayMode.AUTO to R.string.browser_mode_auto,
                 DisplayMode.SINGLE to R.string.browser_mode_single,
                 DisplayMode.DUAL to R.string.browser_mode_dual
             ).map { (mode, label) ->
-                MenuChoice(label, selected = mode == browser.state.value.mode) {
+                MenuChoice(label, selected = mode == snapshot.mode) {
                     browser.setDisplay(mode)
                     closeOrBack()
                 }
+            }
+            MenuPage.SORT -> {
+                val sort = snapshot.panel(active).sort
+                listOf(
+                    SortKey.NAME to R.string.browser_sort_name,
+                    SortKey.EXTENSION to R.string.browser_sort_extension,
+                    SortKey.SIZE to R.string.browser_sort_size,
+                    SortKey.MODIFIED to R.string.browser_sort_modified
+                ).map { (key, label) ->
+                    MenuChoice(label, selected = sort.key == key) {
+                        browser.setSort(active, browser.state.value.panel(active).sort.copy(key = key))
+                    }
+                } + listOf(
+                    MenuChoice(R.string.browser_sort_ascending, selected = sort.ascending) {
+                        browser.setSort(active, browser.state.value.panel(active).sort.copy(ascending = true))
+                    },
+                    MenuChoice(R.string.browser_sort_descending, selected = !sort.ascending) {
+                        browser.setSort(active, browser.state.value.panel(active).sort.copy(ascending = false))
+                    },
+                    MenuChoice(R.string.browser_sort_folders_first, selected = sort.foldersFirst, toggle = true) {
+                        val current = browser.state.value.panel(active).sort
+                        browser.setSort(active, current.copy(foldersFirst = !current.foldersFirst))
+                    }
+                )
             }
             MenuPage.SETTINGS -> buildList {
                 if (!practice) {
@@ -392,12 +538,30 @@ internal fun FileManagerScreen(
             }
             return@handler true
         }
+        operations.conflict?.let { conflict ->
+            when (action) {
+                InputAction.MOVE_UP -> conflict.move(-1)
+                InputAction.MOVE_DOWN -> conflict.move(1)
+                InputAction.OPEN -> conflict.choose(conflict.selected)
+                InputAction.BACK -> conflict.choose(ConflictChoice.CANCEL)
+                InputAction.SELECT -> {
+                    input.stopRepeating()
+                    conflict.applyToAll = !conflict.applyToAll
+                }
+                else -> Unit
+            }
+            return@handler true
+        }
         operations.dialog?.let { dialog ->
             when (action) {
                 InputAction.MOVE_UP, InputAction.PAGE_UP -> confirmFocused = true
                 InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> confirmFocused = false
                 InputAction.OPEN -> when (dialog) {
+                    is FileOperationDialog.Name -> if (confirmFocused) {
+                        browser.submitName(operationStorage, dialog)
+                    } else operations.close()
                     is FileOperationDialog.Confirm -> if (confirmFocused) confirmDelete(dialog.items) else operations.close()
+                    is FileOperationDialog.InstallApk -> if (confirmFocused) advanceApkInstall(dialog) else operations.close()
                     is FileOperationDialog.Message, is FileOperationDialog.Running -> operations.close()
                 }
                 InputAction.BACK -> operations.close()
@@ -446,7 +610,7 @@ internal fun FileManagerScreen(
                     val current = entries.firstOrNull { it.id == panel.cursorId } ?: entries.firstOrNull()
                     val step = visibleRows[id]?.takeIf { it.first == panel.request }?.second?.coerceAtLeast(1) ?: 1
                     when (command) {
-                        BrowserCommand.OPEN -> browser.openEntry(id, current)
+                        BrowserCommand.OPEN -> openEntry(id, current)
                         BrowserCommand.SELECT -> browser.beginSelectionHold(id, current)
                         BrowserCommand.UP -> {
                             val index = entries.indexOfFirst { it.id == panel.cursorId }
@@ -477,6 +641,7 @@ internal fun FileManagerScreen(
     }
     DisposableEffect(input) {
         input.browserHandler = { handleInput(it) }
+        input.browserTextEntry = { operations.dialog is FileOperationDialog.Name }
         input.onSelectionEnded = browser::endSelectionHold
         input.onSelectionHeld = browser::selectAllFromHold
         input.browserTraceContext = {
@@ -485,6 +650,7 @@ internal fun FileManagerScreen(
         onDispose {
             browser.endSelectionHold()
             input.browserHandler = null
+            input.browserTextEntry = null
             input.browserTraceContext = null
             input.onSelectionEnded = null
             input.onSelectionHeld = null
@@ -497,6 +663,7 @@ internal fun FileManagerScreen(
         input.observeSystemBack()
         when {
             promptVisible -> finishPermissionPrompt(false)
+            operations.conflict != null -> operations.conflict?.choose(ConflictChoice.CANCEL)
             operations.dialog != null -> operations.close()
             contextMenu != null -> applyContext(ContextMenuResult(null))
             menu != null -> closeOrBack()
@@ -525,6 +692,7 @@ internal fun FileManagerScreen(
             BrowserToolbar(
                 state.active,
                 focused = toolbarFocus.takeIf { menu == null && contextMenu == null },
+                panelsEnabled = menu == null,
                 onSources = { activateToolbar(ToolbarItem.SOURCES) },
                 onDisplay = { activateToolbar(ToolbarItem.DISPLAY) },
                 onSettings = { activateToolbar(ToolbarItem.SETTINGS) },
@@ -533,23 +701,41 @@ internal fun FileManagerScreen(
 
             val page = menu
             if (page != null) {
-                val options = choices(page)
+                val options = choices(page, state)
                 val menuList = rememberLazyListState()
                 LaunchedEffect(page, cursor) {
                     val visible = menuList.layoutInfo.visibleItemsInfo
                     if (cursor !in visible.map { it.index }) menuList.scrollToItem(cursor)
                 }
-                Text(stringResource(page.title), style = MaterialTheme.typography.titleLarge)
+                if (page == MenuPage.DISPLAY || page == MenuPage.PANELS || page == MenuPage.SORT) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = ::closeOrBack) { Text(stringResource(R.string.browser_menu_back)) }
+                        Text(stringResource(page.title), style = MaterialTheme.typography.titleLarge)
+                    }
+                } else {
+                    Text(stringResource(page.title), style = MaterialTheme.typography.titleLarge)
+                }
                 if (page == MenuPage.RESET) Text(stringResource(R.string.input_reset_all_confirm))
                 LazyColumn(state = menuList, modifier = Modifier.weight(1f, fill = false)) {
                     itemsIndexed(options) { index, item ->
                         val background = if (index == cursor) MaterialTheme.colorScheme.secondaryContainer
                         else MaterialTheme.colorScheme.surface
-                        Text(
-                            text = (if (item.selected) "✓ " else "") + stringResource(item.title),
-                            modifier = Modifier.fillMaxWidth().background(background)
-                                .clickable { cursor = index; item.choose() }.padding(12.dp)
-                        )
+                        val row = Modifier.fillMaxWidth().background(background)
+                        val choose = { cursor = index; item.choose() }
+                        if (item.toggle) {
+                            Row(
+                                row.toggleable(item.selected, role = Role.Checkbox) { choose() }.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(checked = item.selected, onCheckedChange = null)
+                                Text(stringResource(item.title), Modifier.padding(start = 12.dp))
+                            }
+                        } else {
+                            Text(
+                                text = (if (item.selected) "✓ " else "") + stringResource(item.title),
+                                modifier = row.clickable(onClick = choose).padding(12.dp)
+                            )
+                        }
                     }
                 }
             } else {
@@ -584,7 +770,7 @@ internal fun FileManagerScreen(
                                             focusToolbar(null)
                                             browser.activate(id)
                                             browser.setCursor(id, entry.id)
-                                            browser.openEntry(id, entry)
+                                            openEntry(id, entry)
                                         }
                                     },
                                     onContext = { entry -> openContext(entry, id) },
@@ -629,8 +815,31 @@ internal fun FileManagerScreen(
                 }
             )
         }
-        if (operationDialog != null) {
-            FileOperationOverlay(operationDialog, operations, confirmFocused, ::confirmDelete)
+        val conflict = operations.conflict
+        if (conflict != null) {
+            FileConflictScreen(conflict, input)
+        } else if (operationDialog is FileOperationDialog.Name) {
+            AdaptiveInputScreen(
+                title = operationDialog.title,
+                value = operationDialog.value,
+                onValueChange = {
+                    if (it.text != operationDialog.value.text) {
+                        operationDialog.error = null
+                        operationDialog.confirmedExtension = null
+                    }
+                    operationDialog.value = it
+                },
+                error = operationDialog.error,
+                confirmLabel = "Подтвердить",
+                onConfirm = { browser.submitName(operationStorage, operationDialog) },
+                onCancel = operations::close,
+                submitting = operationDialog.submitting,
+                confirmFocused = confirmFocused,
+                fieldLabel = "Имя",
+                input = input
+            )
+        } else if (operationDialog != null) {
+            FileOperationOverlay(operationDialog, operations, confirmFocused, ::confirmDelete, ::advanceApkInstall)
         }
         if (!practice && operationDialog == null && notice != null &&
             notice.expiresAt > SystemClock.elapsedRealtime()
@@ -667,12 +876,16 @@ internal fun FileManagerScreen(
     }
 }
 
-private data class MenuChoice(val title: Int, val selected: Boolean = false, val choose: () -> Unit)
+private data class MenuChoice(
+    val title: Int, val selected: Boolean = false, val toggle: Boolean = false, val choose: () -> Unit
+)
 
 private enum class MenuPage(val title: Int) {
     MAIN(R.string.input_app_menu),
     SOURCES(R.string.browser_sources),
     DISPLAY(R.string.browser_display),
     SETTINGS(R.string.browser_settings),
-    RESET(R.string.input_reset)
+    RESET(R.string.input_reset),
+    PANELS(R.string.browser_display_panels),
+    SORT(R.string.browser_display_sort)
 }
