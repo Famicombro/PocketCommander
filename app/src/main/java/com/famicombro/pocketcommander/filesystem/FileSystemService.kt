@@ -21,6 +21,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileNotFoundException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Locale
 import kotlin.coroutines.resume
 
@@ -36,7 +40,7 @@ class FileSystemService(private val context: Context) {
 /**
  * Список локальных файлов в указанной директории.
  */
-private suspend fun listLocalFiles(directoryPath: String): Result<List<FileItem>> {
+private suspend fun listLocalFiles(directoryPath: String, followLinks: Boolean): Result<List<FileItem>> {
     val directory = File(directoryPath)
     
     // Проверяем, существует ли каталог
@@ -65,8 +69,16 @@ private suspend fun listLocalFiles(directoryPath: String): Result<List<FileItem>
         val coroutineContext = currentCoroutineContext()
         for (file in files) {
             coroutineContext.ensureActive()
-            val size = if (file.isFile) file.length() else null
-            val lastModified = file.lastModified()
+            val attributes = if (followLinks) null else try {
+                Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            } catch (_: NoSuchFileException) {
+                continue
+            }
+            if (attributes != null && !attributes.isDirectory && !attributes.isRegularFile) continue
+            val isDirectory = attributes?.isDirectory ?: file.isDirectory
+            val size = if (attributes != null) attributes.size().takeIf { attributes.isRegularFile }
+                else if (file.isFile) file.length() else null
+            val lastModified = attributes?.lastModifiedTime()?.toMillis() ?: file.lastModified()
             
             // Для файлов пробуем определить MIME тип по расширению
             val mimeType = getMimeType(file.name)
@@ -74,7 +86,7 @@ private suspend fun listLocalFiles(directoryPath: String): Result<List<FileItem>
             val resource = LocalResource(
                 id = file.absolutePath,
                 name = file.name,
-                isDirectory = file.isDirectory,
+                isDirectory = isDirectory,
                 mimeType = mimeType,
                 size = size,
                 lastModified = if (lastModified > 0) lastModified else null
@@ -96,11 +108,12 @@ private suspend fun listLocalFiles(directoryPath: String): Result<List<FileItem>
 internal suspend fun listSharedDirectory(
     access: SharedStorageAccess,
     volume: SharedVolume,
-    segments: List<String>
+    segments: List<String>,
+    followLinks: Boolean = true
 ): Result<List<FileItem>> = withContext(Dispatchers.IO) {
     try {
         access.requireReadable(volume)
-        val result = listLocalFiles(resolveWithinRoot(volume.root, segments).path)
+        val result = listLocalFiles(resolveWithinRoot(volume.root, segments, followLinks).path, followLinks)
         currentCoroutineContext().ensureActive()
         access.requireReadable(volume)
         result
@@ -111,10 +124,10 @@ internal suspend fun listSharedDirectory(
     }
 }
 
-internal suspend fun listPrivateDirectory(segments: List<String>): Result<List<FileItem>> =
+internal suspend fun listPrivateDirectory(segments: List<String>, followLinks: Boolean = true): Result<List<FileItem>> =
     withContext(Dispatchers.IO) {
         try {
-            listLocalFiles(resolveWithinRoot(context.filesDir, segments).path)
+            listLocalFiles(resolveWithinRoot(context.filesDir, segments, followLinks).path, followLinks)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -230,14 +243,17 @@ internal fun formatFileSize(size: Long): String {
     }
 }
 
-internal fun resolveWithinRoot(root: File, segments: List<String>): File {
+internal fun resolveWithinRoot(root: File, segments: List<String>, followLinks: Boolean = true): File {
     val boundary = root.toPath().toRealPath()
     var child = boundary
     for (segment in segments) {
         if (segment.isEmpty() || segment == "." || segment == ".." || segment.contains(File.separatorChar)) {
             throw SecurityException("Invalid directory segment")
         }
-        child = child.resolve(segment).toRealPath()
+        val next = child.resolve(segment)
+        if (!followLinks && Files.isSymbolicLink(next)) throw SecurityException("Symbolic links are excluded from search")
+        child = next.toRealPath()
+        if (!followLinks && child != next) throw SecurityException("Directory changed while resolving the search path")
         if (!child.startsWith(boundary)) {
             throw SecurityException("Directory is outside the chosen root")
         }

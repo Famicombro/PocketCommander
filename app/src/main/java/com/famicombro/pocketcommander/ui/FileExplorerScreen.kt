@@ -71,6 +71,7 @@ import com.famicombro.pocketcommander.filesystem.ConflictChoice
 import com.famicombro.pocketcommander.filesystem.apkPermissionSettingsIntent
 import com.famicombro.pocketcommander.filesystem.installIntent
 import com.famicombro.pocketcommander.filesystem.isApkFile
+import com.famicombro.pocketcommander.filesystem.isZip
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
 import com.famicombro.pocketcommander.filesystem.OperationSource
@@ -103,6 +104,9 @@ internal fun FileManagerScreen(
     var requestedLegacyPermission by rememberSaveable { mutableStateOf(false) }
     var sourceError by remember { mutableStateOf<Int?>(null) }
     val launchPreferences = remember(context) { context.getSharedPreferences("browser_launch", Context.MODE_PRIVATE) }
+    var showIconLabels by remember { mutableStateOf(launchPreferences.getBoolean("toolbar_labels", false)) }
+    val searchSession = browser.search.session
+    val zipDestination = browser.zipDestination
     var permissionPrompt by rememberSaveable { mutableStateOf(false) }
     var grantFocused by rememberSaveable { mutableStateOf(true) }
 
@@ -114,6 +118,52 @@ internal fun FileManagerScreen(
                 browser.navigate(panel, BrowserLocation.Saf(uri.toString(), DocumentsContract.getTreeDocumentId(uri)))
             } else {
                 sourceError = R.string.browser_saf_error
+            }
+        }
+    }
+
+    val zipSafPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val request = browser.zipDestination
+        val folders = request?.picker
+        if (request != null && folders?.pickingSaf == true) {
+            folders.pickingSaf = false
+            if (uri != null) {
+                if (uri.scheme == "content" && DocumentsContract.isTreeUri(uri) &&
+                    context.checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    browser.browseZipFolder(request, BrowserLocation.Saf(uri.toString(), DocumentsContract.getTreeDocumentId(uri)))
+                } else folders.safError = true
+            }
+        }
+    }
+
+    fun chooseZipDestination(request: ZipDestinationRequest, row: ZipDestinationRow) {
+        if (browser.zipDestination !== request || !request.enabled(row)) return
+        input.stopRepeating()
+        when (row) {
+            is ZipDestinationRow.Shortcut -> when (row.choice) {
+                ZipDestinationChoice.PICK -> browser.openZipPicker(request)
+                else -> row.location?.let { browser.confirmZipDestination(request, operationStorage, it) }
+            }
+            is ZipDestinationRow.Folder -> browser.browseZipFolder(request, row.location)
+            ZipDestinationRow.ChooseCurrent -> request.picker?.location?.let {
+                browser.confirmZipDestination(request, operationStorage, it)
+            }
+            ZipDestinationRow.OpenSaf -> request.picker?.let { folders ->
+                if (!folders.pickingSaf) {
+                    folders.safError = false
+                    folders.pickingSaf = true
+                    try {
+                        zipSafPicker.launch(null)
+                    } catch (_: ActivityNotFoundException) {
+                        folders.pickingSaf = false
+                        folders.safError = true
+                    } catch (_: SecurityException) {
+                        folders.pickingSaf = false
+                        folders.safError = true
+                    }
+                }
             }
         }
     }
@@ -275,10 +325,16 @@ internal fun FileManagerScreen(
     }
 
     fun activateToolbar(item: ToolbarItem) {
-        if (contextMenu != null) return
+        if (contextMenu != null || browser.search.session != null) return
         input.cancelSelectionTimer()
         when (item) {
             ToolbarItem.SOURCES -> show(MenuPage.SOURCES)
+            ToolbarItem.SEARCH -> {
+                show(null)
+                if (!browser.openSearch()) operations.notifyFailure(
+                    resources.getString(R.string.browser_search), resources.getString(R.string.browser_search_choose_folder)
+                )
+            }
             ToolbarItem.DISPLAY -> show(MenuPage.DISPLAY)
             ToolbarItem.SETTINGS -> show(MenuPage.SETTINGS)
             ToolbarItem.FIRST -> if (menu == null) browser.activate(PanelId.FIRST)
@@ -286,7 +342,37 @@ internal fun FileManagerScreen(
         }
     }
 
+    fun closeSearch() {
+        input.stopRepeating()
+        browser.search.close()
+        restoreBrowserFocus = true
+    }
+
+    fun openSearchContext(results: SearchSession.Results, target: SearchMatch? = null) {
+        if (contextMenu != null || operations.dialog != null) return
+        target?.let(results::pointTo)
+        val matches = results.targets()
+        if (matches.isEmpty()) return
+        input.stopRepeating()
+        results.endSelectionHold()
+        contextPanel = results.panel
+        contextDirectory = null
+        contextItems = matches.map { it.source() }
+        val single = matches.singleOrNull()
+        contextMenu = ContextMenuState(
+            subject = if (results.selectedIds.isNotEmpty()) ContextSubject.Selection(matches.size)
+                else ContextSubject.Item(matches.first().item.name),
+            practice = practice,
+            canRename = single != null,
+            canOpenWith = single?.item?.isDirectory == false,
+            searchResults = true,
+            canGoToFolder = single != null,
+            archiveActions = if (!practice && single?.item?.isZip() == true) zipFileActions else emptyList()
+        )
+    }
+
     fun openContext(target: PanelEntry.File? = null, touchedPanel: PanelId? = null) {
+        if (browser.search.session != null) return
         if (menu != null || contextMenu != null) return
         val snapshot = browser.state.value
         val active = snapshot.active
@@ -309,13 +395,21 @@ internal fun FileManagerScreen(
                 else panel.files.filter { it.resource.id == (entry as? PanelEntry.File)?.item?.resource?.id }
             items.map { OperationSource(parent, it) }
         }
+        val insideArchive = parent is BrowserLocation.Archive
+        val archiveActions = if (practice) emptyList() else if (insideArchive) {
+            listOfNotNull(ContextCommand.ZIP_SELECTED.takeIf { contextItems.isNotEmpty() }, ContextCommand.ZIP_ALL)
+        } else if (contextItems.isNotEmpty()) {
+            listOf(ContextCommand.ZIP_CREATE) + if (contextItems.singleOrNull()?.item?.isZip() == true) zipFileActions else emptyList()
+        } else emptyList()
         contextMenu = ContextMenuState(
             ContextSubject.from(panel, entry),
             practice = practice,
             canSelectAll = contextDirectory != null && panel.files.isNotEmpty(),
             canCreate = contextDirectory != null,
             canRename = contextItems.size == 1,
-            canOpenWith = contextItems.singleOrNull()?.item?.isDirectory == false
+            canOpenWith = contextItems.singleOrNull()?.item?.isDirectory == false,
+            insideArchive = insideArchive,
+            archiveActions = archiveActions
         )
     }
 
@@ -350,26 +444,85 @@ internal fun FileManagerScreen(
     fun openEntry(id: PanelId, entry: PanelEntry?) {
         if (entry is PanelEntry.File && !entry.item.isDirectory) {
             val parent = browser.state.value.panel(id).location ?: return
-            if (!practice) openExternal(OperationSource(parent, entry.item), chooser = false)
+            if (practice) return
+            val source = OperationSource(parent, entry.item)
+            when {
+                parent is BrowserLocation.Archive -> operations.properties(operationScope, operationStorage, listOf(source))
+                entry.item.isZip() -> browser.navigate(id, BrowserLocation.Archive(source))
+                else -> openExternal(source, chooser = false)
+            }
         } else browser.openEntry(id, entry)
+    }
+
+    fun openResult(results: SearchSession.Results, match: SearchMatch) {
+        if (contextMenu != null || operations.dialog != null) return
+        input.stopRepeating()
+        results.endSelectionHold()
+        results.pointTo(match)
+        if (match.item.isDirectory) {
+            browser.openSearchDirectory(results, match)
+            focusToolbar(null)
+            restoreBrowserFocus = true
+        } else if (!practice && match.item.isZip()) {
+            closeSearch()
+            focusToolbar(null)
+            browser.navigate(results.panel, BrowserLocation.Archive(match.source()))
+        } else openExternal(match.source(), chooser = false)
     }
 
     fun applyContext(result: ContextMenuResult) {
         if (contextMenu == null) return
         val previous = contextMenu
+        if (result.invocation?.command == ContextCommand.ARCHIVER && previous != null) {
+            input.stopRepeating()
+            contextMenu = previous.copy(index = 0, archiveSubmenu = true)
+            return
+        }
         contextMenu = result.menu
         if (result.menu == null) {
             input.stopRepeating()
             restoreBrowserFocus = true
         }
         result.invocation?.let { choice ->
+            val search = browser.search.session as? SearchSession.Results
             when (choice.command) {
                 ContextCommand.SELECT_ALL -> {
-                    if (browser.state.value.panel(contextPanel).location == contextDirectory) browser.selectAll(contextPanel)
+                    if (search != null) search.selectAll()
+                    else if (browser.state.value.panel(contextPanel).location == contextDirectory) browser.selectAll(contextPanel)
                     return
                 }
                 ContextCommand.CLEAR_SELECTION -> {
-                    if (browser.state.value.panel(contextPanel).location == contextDirectory) browser.clearSelection(contextPanel)
+                    if (search != null) search.clearSelection()
+                    else if (browser.state.value.panel(contextPanel).location == contextDirectory) browser.clearSelection(contextPanel)
+                    return
+                }
+                ContextCommand.GO_TO_FOLDER -> {
+                    if (search != null) contextItems.singleOrNull()?.let { target ->
+                        browser.openSearchMatch(search, SearchMatch(target.item, target.parent))
+                        focusToolbar(null)
+                    }
+                    return
+                }
+                ContextCommand.ZIP_CREATE -> {
+                    contextDirectory?.let { operations.nameZip(contextPanel, it, contextItems) }
+                    return
+                }
+                ContextCommand.ZIP_OPEN, ContextCommand.ZIP_HERE, ContextCommand.ZIP_FOLDER, ContextCommand.ZIP_OTHER -> {
+                    val zip = contextItems.singleOrNull()?.takeIf { it.item.isZip() } ?: return
+                    if (choice.command == ContextCommand.ZIP_OPEN) {
+                        if (search != null) closeSearch()
+                        browser.navigate(contextPanel, BrowserLocation.Archive(zip))
+                    } else {
+                        browser.requestZipDestination(contextPanel, zip,
+                            separateFolder = choice.command == ContextCommand.ZIP_FOLDER,
+                            preferOpposite = choice.command == ContextCommand.ZIP_OTHER)
+                    }
+                    return
+                }
+                ContextCommand.ZIP_SELECTED, ContextCommand.ZIP_ALL -> {
+                    val archive = (contextDirectory as? BrowserLocation.Archive)?.source ?: return
+                    val selected = if (choice.command == ContextCommand.ZIP_SELECTED) contextItems else null
+                    browser.requestZipDestination(contextPanel, archive, selected = selected)
                     return
                 }
                 else -> Unit
@@ -382,6 +535,7 @@ internal fun FileManagerScreen(
                 contextDirectory?.let { operations.editName(contextPanel, it) }
                 return
             }
+            val group = if (search == null) contextItems else contextItems.withoutSelectedDescendants()
             val label = resources.getString(choice.command.label)
             if (choice.command != ContextCommand.PASTE && contextItems.isEmpty()) {
                 if (choice.command == ContextCommand.PROPERTIES) operations.message(label, "Выберите файл или папку.")
@@ -393,10 +547,10 @@ internal fun FileManagerScreen(
                     val move = choice.command == ContextCommand.MOVE
                     if (choice.quick) {
                         val other = if (contextPanel == PanelId.FIRST) PanelId.SECOND else PanelId.FIRST
-                        browser.transfer(operationStorage, contextItems, browser.operationDestination(other), move)
+                        browser.transfer(operationStorage, group, browser.operationDestination(other), move)
                     } else {
-                        operations.stage(contextItems, move)
-                        Toast.makeText(context, "В буфере: ${contextItems.size}", Toast.LENGTH_SHORT).show()
+                        operations.stage(group, move)
+                        Toast.makeText(context, "В буфере: ${group.size}", Toast.LENGTH_SHORT).show()
                     }
                 }
                 ContextCommand.PASTE -> {
@@ -407,9 +561,9 @@ internal fun FileManagerScreen(
                 }
                 ContextCommand.DELETE -> {
                     contextMenu = previous
-                    operations.confirm(contextItems)
+                    operations.confirm(group)
                 }
-                ContextCommand.PROPERTIES -> operations.properties(operationScope, operationStorage, contextItems)
+                ContextCommand.PROPERTIES -> operations.properties(operationScope, operationStorage, group)
                 ContextCommand.RENAME -> contextItems.singleOrNull()?.let { operations.editName(contextPanel, it.parent, it) }
                 ContextCommand.OPEN_WITH -> contextItems.singleOrNull()?.let { openExternal(it, chooser = true) }
                 else -> Unit
@@ -475,7 +629,11 @@ internal fun FileManagerScreen(
             }
             MenuPage.DISPLAY -> listOf(
                 MenuChoice(R.string.browser_display_panels) { show(MenuPage.PANELS, nested = true) },
-                MenuChoice(R.string.browser_display_sort) { show(MenuPage.SORT, nested = true) }
+                MenuChoice(R.string.browser_display_sort) { show(MenuPage.SORT, nested = true) },
+                MenuChoice(R.string.browser_toolbar_labels, selected = showIconLabels, toggle = true) {
+                    showIconLabels = !showIconLabels
+                    launchPreferences.edit { putBoolean("toolbar_labels", showIconLabels) }
+                }
             )
             MenuPage.PANELS -> listOf(
                 DisplayMode.AUTO to R.string.browser_mode_auto,
@@ -569,11 +727,56 @@ internal fun FileManagerScreen(
             }
             return@handler true
         }
+        browser.zipDestination?.let { request ->
+            val candidates = request.rows(browser.state.value.volumes)
+            when (action) {
+                InputAction.MOVE_UP, InputAction.PAGE_UP -> request.move(-1, candidates)
+                InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> request.move(1, candidates)
+                InputAction.OPEN -> candidates.getOrNull(request.cursor)?.let { chooseZipDestination(request, it) }
+                InputAction.BACK -> {
+                    input.stopRepeating()
+                    browser.backFromZipDestination(request)
+                }
+                else -> Unit
+            }
+            return@handler true
+        }
         contextMenu?.let {
             val result = it.handle(action)
             applyContext(result)
             practiceMode?.report?.invoke(action, result.menu != it, false)
             return@handler true
+        }
+        when (val search = browser.search.session) {
+            is SearchSession.Draft -> {
+                when (action) {
+                    InputAction.OPEN -> if (search.confirmFocused) browser.submitSearch(search) else closeSearch()
+                    InputAction.BACK -> closeSearch()
+                    InputAction.MOVE_UP, InputAction.PAGE_UP -> search.confirmFocused = true
+                    InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> search.confirmFocused = false
+                    InputAction.SELECT -> {
+                        input.stopRepeating()
+                        search.recursive = !search.recursive
+                    }
+                    else -> Unit
+                }
+                return@handler true
+            }
+            is SearchSession.Results -> {
+                when (action) {
+                    InputAction.MOVE_UP -> search.move(-1)
+                    InputAction.MOVE_DOWN -> search.move(1)
+                    InputAction.PAGE_UP -> search.move(-search.pageSize)
+                    InputAction.PAGE_DOWN -> search.move(search.pageSize)
+                    InputAction.OPEN -> search.matches.getOrNull(search.cursor)?.let { openResult(search, it) }
+                    InputAction.SELECT -> search.beginSelectionHold()
+                    InputAction.CONTEXT_MENU -> openSearchContext(search)
+                    InputAction.BACK -> closeSearch()
+                    else -> Unit
+                }
+                return@handler true
+            }
+            null -> Unit
         }
         val snapshot = browser.state.value
         val id = snapshot.active
@@ -641,9 +844,15 @@ internal fun FileManagerScreen(
     }
     DisposableEffect(input) {
         input.browserHandler = { handleInput(it) }
-        input.browserTextEntry = { operations.dialog is FileOperationDialog.Name }
-        input.onSelectionEnded = browser::endSelectionHold
-        input.onSelectionHeld = browser::selectAllFromHold
+        input.browserTextEntry = { operations.dialog is FileOperationDialog.Name || browser.search.session is SearchSession.Draft }
+        input.onSelectionEnded = {
+            (browser.search.session as? SearchSession.Results)?.endSelectionHold()
+            browser.endSelectionHold()
+        }
+        input.onSelectionHeld = {
+            val search = browser.search.session as? SearchSession.Results
+            if (search == null) browser.selectAllFromHold() else search.selectAllFromHold()
+        }
         input.browserTraceContext = {
             "panel=${browser.state.value.active.number} overlay=${if (contextMenu != null) "context" else menu?.name ?: toolbarFocus?.let { "toolbar:$it" } ?: "list"}"
         }
@@ -658,22 +867,28 @@ internal fun FileManagerScreen(
         }
     }
 
-    BackHandler(enabled = practice || promptVisible || operations.dialog != null || contextMenu != null || menu != null || toolbarFocus != null ||
+    BackHandler(enabled = practice || promptVisible || operations.dialog != null || zipDestination != null || searchSession != null || contextMenu != null || menu != null || toolbarFocus != null ||
         state.panel(state.active).history.isNotEmpty()) {
         input.observeSystemBack()
         when {
             promptVisible -> finishPermissionPrompt(false)
             operations.conflict != null -> operations.conflict?.choose(ConflictChoice.CANCEL)
             operations.dialog != null -> operations.close()
-            contextMenu != null -> applyContext(ContextMenuResult(null))
+            zipDestination != null -> {
+                input.stopRepeating()
+                browser.backFromZipDestination(zipDestination)
+            }
+            contextMenu != null -> contextMenu?.let { applyContext(it.handle(InputAction.BACK)) }
+            browser.search.session != null -> closeSearch()
             menu != null -> closeOrBack()
             toolbarFocus != null -> focusToolbar(null)
             practice && browser.state.value.panel(browser.state.value.active).history.isEmpty() -> onExit()
             else -> browser.goBack(browser.state.value.active)
         }
     }
-    LaunchedEffect(restoreBrowserFocus, contextMenu, operations.dialog) {
-        if (restoreBrowserFocus && contextMenu == null && menu == null && operations.dialog == null) {
+    LaunchedEffect(restoreBrowserFocus, contextMenu, operations.dialog, searchSession, zipDestination) {
+        if (restoreBrowserFocus && contextMenu == null && menu == null && operations.dialog == null &&
+            searchSession == null && zipDestination == null) {
             browserFocus.requestFocus()
             restoreBrowserFocus = false
         }
@@ -687,16 +902,25 @@ internal fun FileManagerScreen(
     }
     Box(modifier.fillMaxSize()) {
         val operationDialog = operations.dialog
-        val underlying = if (contextMenu == null && !promptVisible && operationDialog == null) Modifier else Modifier.clearAndSetSemantics { }
-        Column(underlying.fillMaxSize().padding(horizontal = 4.dp)) {
+        val underlying = if (contextMenu == null && !promptVisible && operationDialog == null && searchSession == null && zipDestination == null)
+            Modifier else Modifier.clearAndSetSemantics { }
+        if (searchSession is SearchSession.Results) {
+            key(searchSession) {
+                FileSearchResults(
+                    searchSession,
+                    blocked = contextMenu != null || operationDialog != null || promptVisible || zipDestination != null,
+                    onOpen = { openResult(searchSession, it) },
+                    onContext = { openSearchContext(searchSession, it) },
+                    onClose = ::closeSearch
+                )
+            }
+        } else Column(underlying.fillMaxSize().padding(horizontal = 4.dp)) {
             BrowserToolbar(
                 state.active,
                 focused = toolbarFocus.takeIf { menu == null && contextMenu == null },
-                panelsEnabled = menu == null,
-                onSources = { activateToolbar(ToolbarItem.SOURCES) },
-                onDisplay = { activateToolbar(ToolbarItem.DISPLAY) },
-                onSettings = { activateToolbar(ToolbarItem.SETTINGS) },
-                onPanel = { activateToolbar(if (it == PanelId.FIRST) ToolbarItem.FIRST else ToolbarItem.SECOND) }
+                panelsEnabled = menu == null && searchSession == null,
+                showLabels = showIconLabels,
+                onAction = ::activateToolbar
             )
 
             val page = menu
@@ -755,17 +979,17 @@ internal fun FileManagerScreen(
                                     volumes = state.volumes,
                                     volumeStatus = state.volumeStatus,
                                     legacyUnavailable = state.access == SharedAccessStatus.LEGACY_UNAVAILABLE,
-                                    inputBlocked = contextMenu != null || promptVisible || operationDialog != null,
-                                    marqueeEnabled = toolbarFocus == null && contextMenu == null && !promptVisible && operationDialog == null,
+                                    inputBlocked = contextMenu != null || promptVisible || operationDialog != null || searchSession != null || zipDestination != null,
+                                    marqueeEnabled = toolbarFocus == null && contextMenu == null && !promptVisible && operationDialog == null && searchSession == null && zipDestination == null,
                                     onActivate = {
-                                        if (contextMenu == null) {
+                                        if (contextMenu == null && browser.search.session == null) {
                                             input.cancelSelectionTimer()
                                             focusToolbar(null)
                                             browser.activate(id)
                                         }
                                     },
                                     onOpen = { entry ->
-                                        if (contextMenu == null) {
+                                        if (contextMenu == null && browser.search.session == null) {
                                             input.cancelSelectionTimer()
                                             focusToolbar(null)
                                             browser.activate(id)
@@ -775,13 +999,15 @@ internal fun FileManagerScreen(
                                     },
                                     onContext = { entry -> openContext(entry, id) },
                                     onToggleSelection = { entry ->
-                                        if (contextMenu == null) {
+                                        if (contextMenu == null && browser.search.session == null) {
                                             input.cancelSelectionTimer()
                                             focusToolbar(null)
                                             browser.toggleSelection(id, entry)
                                         }
                                     },
-                                    onKeepCursorVisible = { if (contextMenu == null) browser.setCursor(id, it) },
+                                    onKeepCursorVisible = {
+                                        if (contextMenu == null && browser.search.session == null) browser.setCursor(id, it)
+                                    },
                                     onUserScroll = input::cancelSelectionTimer,
                                     onVisibleCount = { visibleRows[id] = state.panel(id).request to it },
                                     onPosition = { location, request, position ->
@@ -809,14 +1035,37 @@ internal fun FileManagerScreen(
                     "Буфер: ${it.items.size} · ${if (it.move) "перемещение" else "копирование"}"
                 },
                 quickBinding = quickBinding,
-                onDismiss = { applyContext(ContextMenuResult(null)) },
+                onDismiss = { contextMenu?.let { applyContext(it.handle(InputAction.BACK)) } },
                 onChoose = { command, quick ->
                     contextMenu?.let { applyContext(it.choose(command, quick)) }
                 }
             )
         }
         val conflict = operations.conflict
-        if (conflict != null) {
+        if (searchSession is SearchSession.Draft) {
+            AdaptiveInputScreen(
+                title = stringResource(R.string.browser_search),
+                value = searchSession.value,
+                onValueChange = { searchSession.value = it; searchSession.invalid = false },
+                error = if (searchSession.invalid) stringResource(R.string.browser_search_query_required) else null,
+                fieldLabel = stringResource(R.string.browser_search_query),
+                confirmLabel = stringResource(R.string.browser_search_submit),
+                confirmFocused = searchSession.confirmFocused,
+                onConfirm = { browser.submitSearch(searchSession) },
+                onCancel = ::closeSearch,
+                input = input
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().toggleable(searchSession.recursive, role = Role.Checkbox) {
+                        searchSession.recursive = it
+                    }.padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = searchSession.recursive, onCheckedChange = null)
+                    Text(stringResource(R.string.browser_search_recursive), Modifier.padding(start = 12.dp))
+                }
+            }
+        } else if (conflict != null) {
             FileConflictScreen(conflict, input)
         } else if (operationDialog is FileOperationDialog.Name) {
             AdaptiveInputScreen(
@@ -841,7 +1090,12 @@ internal fun FileManagerScreen(
         } else if (operationDialog != null) {
             FileOperationOverlay(operationDialog, operations, confirmFocused, ::confirmDelete, ::advanceApkInstall)
         }
-        if (!practice && operationDialog == null && notice != null &&
+        if (zipDestination != null && operationDialog == null) {
+            ZipDestinationScreen(zipDestination, zipDestination.rows(state.volumes),
+                onChoose = { chooseZipDestination(zipDestination, it) },
+                onBack = { input.stopRepeating(); browser.backFromZipDestination(zipDestination) })
+        }
+        if (!practice && operationDialog == null && zipDestination == null && searchSession !is SearchSession.Draft && notice != null &&
             notice.expiresAt > SystemClock.elapsedRealtime()
         ) {
             FileOperationNoticeBar(notice, Modifier.align(Alignment.BottomCenter))
@@ -879,6 +1133,8 @@ internal fun FileManagerScreen(
 private data class MenuChoice(
     val title: Int, val selected: Boolean = false, val toggle: Boolean = false, val choose: () -> Unit
 )
+
+private val zipFileActions = listOf(ContextCommand.ZIP_OPEN, ContextCommand.ZIP_HERE, ContextCommand.ZIP_FOLDER, ContextCommand.ZIP_OTHER)
 
 private enum class MenuPage(val title: Int) {
     MAIN(R.string.input_app_menu),

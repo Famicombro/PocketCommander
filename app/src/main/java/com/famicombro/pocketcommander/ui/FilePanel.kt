@@ -98,7 +98,11 @@ internal fun FilePanel(
                 else R.string.browser_directory_unavailable
             ))
             ReadStatus.ERROR -> Text(stringResource(
-                if (isVolumes) R.string.storage_discovery_error else R.string.browser_read_error
+                when {
+                    isVolumes -> R.string.storage_discovery_error
+                    location is BrowserLocation.Archive -> R.string.browser_archive_read_error
+                    else -> R.string.browser_read_error
+                }
             ))
             ReadStatus.READY -> Unit
         }
@@ -225,6 +229,7 @@ internal fun locationLabel(location: BrowserLocation?): String = when (location)
     BrowserLocation.Volumes -> stringResource(R.string.shared_storage)
     is BrowserLocation.Private ->
         (listOf(stringResource(R.string.browser_private)) + location.segments).joinToString(" / ")
+    is BrowserLocation.Archive -> (listOf(location.source.item.name) + location.segments).joinToString(" / ")
     is BrowserLocation.Shared -> (listOf(location.volume.root.path) + location.segments).joinToString("/")
     is BrowserLocation.Saf ->
         (listOf(stringResource(R.string.browser_saf_root)) + location.folders.map { it.name }).joinToString(" / ")
@@ -290,7 +295,7 @@ private fun BrowserRow(
 }
 
 @Composable
-private fun EntryIcon(directory: Boolean, selected: Boolean) {
+internal fun EntryIcon(directory: Boolean, selected: Boolean) {
     val ink = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(Modifier.size(20.dp)) {
         val w = size.width

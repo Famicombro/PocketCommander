@@ -2,6 +2,7 @@ package com.famicombro.pocketcommander.input
 
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -21,7 +22,7 @@ class TouchRecoveryTest {
         if (compose.onAllNodesWithText(later).fetchSemanticsNodes().isNotEmpty()) {
             compose.onNodeWithText(later).performClick()
         }
-        compose.onNodeWithText(compose.activity.getString(R.string.browser_settings)).performClick()
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.browser_settings)).performClick()
         compose.onNodeWithText(compose.activity.getString(R.string.input_reset)).performClick()
         compose.onNodeWithText(compose.activity.getString(R.string.input_reset_all_confirm)).assertExists()
         compose.onNodeWithText(compose.activity.getString(android.R.string.cancel)).performClick()

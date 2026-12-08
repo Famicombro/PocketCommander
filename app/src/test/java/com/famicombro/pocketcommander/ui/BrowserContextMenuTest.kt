@@ -14,6 +14,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BrowserContextMenuTest {
+    @Test
+    fun allContextCommandsHaveIconsWithoutChangingCyclicNavigation() {
+        assertTrue(ContextCommand.entries.all { it.icon != 0 })
+        val menu = ContextMenuState(ContextSubject.Item("sample.zip"),
+            archiveActions = listOf(ContextCommand.ZIP_OPEN, ContextCommand.ZIP_HERE))
+        val submenu = menu.copy(archiveSubmenu = true)
+        val last = requireNotNull(submenu.handle(InputAction.MOVE_UP).menu)
+        assertEquals(ContextCommand.ZIP_HERE, last.commands[last.index])
+        assertEquals(submenu, last.handle(InputAction.MOVE_DOWN).menu)
+    }
+
+    @Test
+    fun archiveSubmenuReturnsToParentAndKeepsTheVirtualDirectoryReadOnly() {
+        val menu = ContextMenuState(
+            ContextSubject.Item("save"), insideArchive = true,
+            archiveActions = listOf(ContextCommand.ZIP_SELECTED, ContextCommand.ZIP_ALL)
+        )
+        assertTrue(menu.available(ContextCommand.ARCHIVER))
+        assertTrue(menu.available(ContextCommand.PROPERTIES))
+        assertFalse(menu.available(ContextCommand.PASTE))
+        assertFalse(menu.available(ContextCommand.DELETE))
+        val submenu = menu.copy(archiveSubmenu = true)
+        assertEquals(listOf(ContextCommand.ZIP_SELECTED, ContextCommand.ZIP_ALL), submenu.commands)
+        assertFalse(submenu.available(ContextCommand.CREATE_FOLDER))
+        val back = requireNotNull(submenu.handle(InputAction.BACK).menu)
+        assertEquals(ContextCommand.ARCHIVER, back.commands[back.index])
+    }
+
     private val first = FileItem(LocalResource("one", "One", false, null, null, null))
     private val second = FileItem(LocalResource("two", "Two", true, null, null, null))
     private val position = ListPosition("file:one", 12)
@@ -56,7 +84,7 @@ class BrowserContextMenuTest {
         )) {
             assertEquals(ContextMenuResult(menu), menu.handle(blocked))
         }
-        for (command in ContextCommand.entries) {
+        for (command in menu.commands) {
             val expected = if (command.implemented) {
                 ContextMenuResult(null, ContextInvocation(command))
             } else ContextMenuResult(menu)

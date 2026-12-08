@@ -17,6 +17,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.famicombro.pocketcommander.filesystem.FileSystemService
+import com.famicombro.pocketcommander.filesystem.OperationStorage
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
 import com.famicombro.pocketcommander.input.AndroidInputAdapter
 import com.famicombro.pocketcommander.input.InputMode
@@ -26,6 +27,7 @@ import com.famicombro.pocketcommander.ui.BrowserLocation
 import com.famicombro.pocketcommander.ui.BrowserViewModel
 import com.famicombro.pocketcommander.ui.FileManagerScreen
 import com.famicombro.pocketcommander.ui.PanelSortPreferences
+import com.famicombro.pocketcommander.model.FileItem
 import com.famicombro.pocketcommander.ui.theme.PocketCommanderTheme
 
 class MainActivity : ComponentActivity() {
@@ -33,21 +35,23 @@ class MainActivity : ComponentActivity() {
         val context = applicationContext
         val access = SharedStorageAccess(context)
         val files = FileSystemService(context)
+        val storage = OperationStorage(context)
         ViewModelProvider(this, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 require(modelClass == BrowserViewModel::class.java)
+                suspend fun read(location: BrowserLocation, followLinks: Boolean): Result<List<FileItem>> =
+                    when (location) {
+                        is BrowserLocation.Private -> files.listPrivateDirectory(location.segments, followLinks)
+                        is BrowserLocation.Archive -> storage.listArchive(location)
+                        is BrowserLocation.Shared ->
+                            files.listSharedDirectory(access, location.volume, location.segments, followLinks)
+                        is BrowserLocation.Saf -> files.listSafDirectory(location.treeUri.toUri(), location.documentId)
+                        BrowserLocation.Volumes -> error("The volume list is not a directory")
+                    }
                 return BrowserViewModel(
-                    readDirectory = { location ->
-                        when (location) {
-                            is BrowserLocation.Private -> files.listPrivateDirectory(location.segments)
-                            is BrowserLocation.Shared ->
-                                files.listSharedDirectory(access, location.volume, location.segments)
-                            is BrowserLocation.Saf ->
-                                files.listSafDirectory(location.treeUri.toUri(), location.documentId)
-                            BrowserLocation.Volumes -> error("The volume list is not a directory")
-                        }
-                    },
+                    readDirectory = { read(it, followLinks = true) },
+                    readSearchDirectory = { read(it, followLinks = false) },
                     discoverVolumes = access::volumes,
                     checkAccess = access::status,
                     hasSafAccess = { files.hasSafAccess(it.treeUri.toUri()) },

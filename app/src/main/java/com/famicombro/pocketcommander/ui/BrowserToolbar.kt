@@ -10,10 +10,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -23,26 +25,38 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.R
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+
+private data class ToolbarAction(val item: ToolbarItem, val label: Int, val icon: Int)
+
+private val toolbarActions = listOf(
+    ToolbarAction(ToolbarItem.SOURCES, R.string.browser_sources, R.drawable.ic_toolbar_sources),
+    ToolbarAction(ToolbarItem.SEARCH, R.string.browser_search, R.drawable.ic_toolbar_search),
+    ToolbarAction(ToolbarItem.DISPLAY, R.string.browser_display, R.drawable.ic_toolbar_display),
+    ToolbarAction(ToolbarItem.SETTINGS, R.string.browser_settings, R.drawable.ic_toolbar_settings)
+)
 
 @Composable
 internal fun BrowserToolbar(
     active: PanelId,
     focused: ToolbarItem?,
-    panelsEnabled: Boolean = true,
-    onSources: () -> Unit,
-    onDisplay: () -> Unit,
-    onSettings: () -> Unit,
-    onPanel: (PanelId) -> Unit
+    panelsEnabled: Boolean,
+    showLabels: Boolean,
+    onAction: (ToolbarItem) -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val actions: @Composable (Modifier) -> Unit = { modifier ->
+        val width = maxWidth
+        val targetWidth = if (showLabels) (64 * LocalDensity.current.fontScale).coerceAtLeast(64f).dp else 48.dp
+        val actions: @Composable (List<ToolbarAction>, Modifier) -> Unit = { group, modifier ->
             Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-                ToolbarAction(R.string.browser_sources, Modifier.weight(1f), focused == ToolbarItem.SOURCES, onSources)
-                ToolbarAction(R.string.browser_display, Modifier.weight(1f), focused == ToolbarItem.DISPLAY, onDisplay)
-                ToolbarAction(R.string.browser_settings, Modifier.weight(1f), focused == ToolbarItem.SETTINGS, onSettings)
+                group.forEach { action ->
+                    ToolbarIcon(action, Modifier.weight(1f), focused == action.item, showLabels) { onAction(action.item) }
+                }
             }
         }
         val panels: @Composable () -> Unit = {
@@ -54,7 +68,9 @@ internal fun BrowserToolbar(
                     val shape = RoundedCornerShape(6.dp)
                     Box(
                         Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .selectable(selected, enabled = panelsEnabled, role = Role.Tab, onClick = { onPanel(id) })
+                            .selectable(selected, enabled = panelsEnabled, role = Role.Tab, onClick = {
+                                onAction(if (id == PanelId.FIRST) ToolbarItem.FIRST else ToolbarItem.SECOND)
+                            })
                             .semantics { contentDescription = label }
                             .toolbarFocus(routedFocus)
                             .padding(3.dp)
@@ -69,32 +85,40 @@ internal fun BrowserToolbar(
             }
         }
 
-        if (maxWidth >= 248.dp) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                actions(Modifier.weight(1f))
-                panels()
-            }
-        } else {
-            Column {
-                actions(Modifier.fillMaxWidth())
+        Column {
+            if (width >= targetWidth * 4 + 96.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    actions(toolbarActions, Modifier.weight(1f))
+                    panels()
+                }
+            } else {
+                val columns = if (width >= targetWidth * 4) 4 else 2
+                toolbarActions.chunked(columns).forEach { actions(it, Modifier.fillMaxWidth()) }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { panels() }
+            }
+            val focusedAction = toolbarActions.firstOrNull { it.item == focused }
+            if (focusedAction != null && showLabels && width < targetWidth * 2) {
+                Text(stringResource(focusedAction.label), Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelMedium)
             }
         }
     }
 }
 
 @Composable
-private fun ToolbarAction(label: Int, modifier: Modifier, focused: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier.sizeIn(minHeight = 48.dp).clickable(role = Role.Button, onClick = onClick)
+private fun ToolbarIcon(action: ToolbarAction, modifier: Modifier, focused: Boolean, showLabel: Boolean, onClick: () -> Unit) {
+    val label = stringResource(action.label)
+    Column(
+        modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(role = Role.Button, onClick = onClick)
             .toolbarFocus(focused)
+            .semantics { contentDescription = label }
             .padding(horizontal = 2.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        Text(
-            stringResource(label), textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.labelMedium
-        )
+        Icon(painterResource(action.icon), contentDescription = null, modifier = Modifier.size(24.dp))
+        if (showLabel) Text(label, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

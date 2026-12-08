@@ -63,8 +63,17 @@ internal fun browserCommand(action: InputAction, menuOpen: Boolean): BrowserComm
 internal fun nextCursorIndex(current: Int, delta: Int, count: Int): Int? =
     if (count == 0) null else (current.coerceAtLeast(0) + delta).coerceIn(0, count - 1)
 
+internal fun selectionThrough(
+    selection: Set<String>, start: Int, end: Int, select: Boolean, keyAt: (Int) -> String?
+): Set<String> = selection.toMutableSet().apply {
+    for (index in minOf(start, end)..maxOf(start, end)) {
+        val key = keyAt(index) ?: continue
+        if (select) add(key) else remove(key)
+    }
+}
+
 internal enum class ToolbarItem {
-    SOURCES, DISPLAY, SETTINGS, FIRST, SECOND;
+    SOURCES, SEARCH, DISPLAY, SETTINGS, FIRST, SECOND;
 
     fun move(delta: Int): ToolbarItem = entries[(ordinal + delta).coerceIn(0, entries.lastIndex)]
 }

@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
@@ -29,7 +32,8 @@ internal class BrowserViewModel(
     private val checkAccess: () -> SharedAccessStatus,
     private val hasSafAccess: (BrowserLocation.Saf) -> Boolean,
     private val testScope: CoroutineScope? = null,
-    private val sortPreferences: PanelSortPreferences? = null
+    private val sortPreferences: PanelSortPreferences? = null,
+    private val readSearchDirectory: suspend (BrowserLocation) -> Result<List<FileItem>> = readDirectory
 ) : ViewModel() {
     private val scope get() = testScope ?: viewModelScope
     private val mutableState = MutableStateFlow(BrowserState(
@@ -44,6 +48,115 @@ internal class BrowserViewModel(
     private var selectionHold: SelectionHold? = null
     private var pendingAccess: PanelId? = null
     val operations = BrowserOperations()
+    var zipDestination by mutableStateOf<ZipDestinationRequest?>(null)
+        private set
+    private var zipFolderRead: Job? = null
+
+    fun requestZipDestination(
+        panel: PanelId, archive: OperationSource, selected: List<OperationSource>? = null,
+        separateFolder: Boolean = false, preferOpposite: Boolean = false
+    ) {
+        if (zipDestination != null) return
+        val other = if (panel == PanelId.FIRST) PanelId.SECOND else PanelId.FIRST
+        endSelectionHold()
+        zipDestination = ZipDestinationRequest(archive, selected, separateFolder, state.value.panel(other).location, preferOpposite)
+    }
+
+    fun openZipPicker(request: ZipDestinationRequest) {
+        if (zipDestination !== request) return
+        request.picker = ZipFolderPicker()
+        request.cursor = 0
+    }
+
+    fun browseZipFolder(request: ZipDestinationRequest, location: BrowserLocation?) {
+        if (zipDestination !== request) return
+        val picker = request.picker ?: return
+        zipFolderRead?.cancel()
+        request.cursor = 0
+        picker.location = location
+        picker.folders = emptyList()
+        picker.safError = false
+        picker.status = if (location == null) ReadStatus.READY else ReadStatus.LOADING
+        if (location == null) return
+        zipFolderRead = scope.launch {
+            val result = try {
+                readSearchDirectory(location)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+            ensureActive()
+            val error = result.exceptionOrNull()
+            if (error is CancellationException) throw error
+            val status = when (error) {
+                null -> ReadStatus.READY
+                is SecurityException, is AccessDeniedException -> ReadStatus.NO_ACCESS
+                else -> ReadStatus.ERROR
+            }
+            val files = result.getOrDefault(emptyList()).filter { it.isDirectory }
+            picker.folders = orderFiles(files, PanelSort()).mapNotNull(location::child)
+            picker.status = status
+        }
+    }
+
+    fun backFromZipDestination(request: ZipDestinationRequest) {
+        if (zipDestination !== request) return
+        val picker = request.picker
+        when {
+            picker == null -> closeZipDestination()
+            picker.location != null -> browseZipFolder(request, picker.parent())
+            else -> {
+                zipFolderRead?.cancel()
+                request.picker = null
+                request.cursor = ZipDestinationChoice.PICK.ordinal
+            }
+        }
+    }
+
+    fun confirmZipDestination(request: ZipDestinationRequest, storage: OperationStorage, location: BrowserLocation) {
+        if (zipDestination !== request || location.zipWritableLocation() == null) return
+        closeZipDestination()
+        extractZip(storage, request.archive, location, request.separateFolder, request.selected)
+    }
+
+    private fun closeZipDestination() {
+        zipFolderRead?.cancel()
+        zipFolderRead = null
+        zipDestination = null
+    }
+
+    val search = BrowserSearch(readSearchDirectory)
+
+    fun openSearch(): Boolean {
+        val snapshot = state.value
+        val root = snapshot.panel(snapshot.active).location ?: return false
+        if (root == BrowserLocation.Volumes || root is BrowserLocation.Archive) return false
+        endSelectionHold()
+        search.open(snapshot.active, root)
+        return true
+    }
+
+    fun submitSearch(draft: SearchSession.Draft) = search.submit(draft, scope)
+
+    fun openSearchMatch(results: SearchSession.Results, match: SearchMatch) {
+        if (search.session !== results) return
+        search.close()
+        val id = results.panel
+        val panel = state.value.panel(id)
+        if (panel.location != match.parent) navigate(id, match.parent, readSearchDirectory)
+        else if (panel.files.none { it.resource.id == match.item.resource.id }) load(id, reader = readSearchDirectory)
+        setCursor(id, PanelEntry.File(match.item).id)
+        val current = state.value.panel(id)
+        update(id, current.copy(selectedIds = current.selectedIds + match.id))
+    }
+
+    fun openSearchDirectory(results: SearchSession.Results, match: SearchMatch) {
+        if (search.session !== results) return
+        val directory = match.parent.child(match.item) ?: return
+        search.close()
+        navigate(results.panel, directory, readSearchDirectory)
+    }
 
     fun submitName(storage: OperationStorage, edit: FileOperationDialog.Name) {
         operations.submitName(scope, storage, this, edit)
@@ -171,12 +284,16 @@ internal class BrowserViewModel(
         panel.location?.child(currentItem)?.let { navigate(id, it) }
     }
 
-    fun navigate(id: PanelId, target: BrowserLocation) {
+    fun navigate(id: PanelId, target: BrowserLocation) = navigate(id, target, readDirectory)
+
+    private fun navigate(
+        id: PanelId, target: BrowserLocation, reader: suspend (BrowserLocation) -> Result<List<FileItem>>
+    ) {
         val panel = state.value.panel(id)
         if (panel.location == target) return
         if (id == state.value.active) endSelectionHold()
         update(id, panel.navigate(target))
-        load(id)
+        load(id, reader = reader)
     }
 
     fun goToParent(id: PanelId) {
@@ -207,10 +324,8 @@ internal class BrowserViewModel(
             return
         }
         val start = index.coerceAtLeast(0)
-        val selection = panel.selectedIds.toMutableSet()
-        for (row in minOf(start, next)..maxOf(start, next)) {
-            val file = (rows[row] as? PanelEntry.File)?.item ?: continue
-            if (hold.select) selection.add(file.resource.id) else selection.remove(file.resource.id)
+        val selection = selectionThrough(panel.selectedIds, start, next, hold.select) {
+            (rows[it] as? PanelEntry.File)?.item?.resource?.id
         }
         update(id, panel.copy(cursorId = rows[next].id, selectedIds = selection))
     }
@@ -299,9 +414,19 @@ internal class BrowserViewModel(
             ?: BrowserLocation.Volumes
 
     fun operationDestination(id: PanelId): BrowserLocation? =
-        (state.value.panel(id).location ?: defaultLocation()).takeUnless { it == BrowserLocation.Volumes }
+        (state.value.panel(id).location ?: defaultLocation()).takeUnless {
+            it == BrowserLocation.Volumes || it is BrowserLocation.Archive
+        }
+
+    fun extractZip(
+        storage: OperationStorage, archive: OperationSource, destination: BrowserLocation?,
+        separateFolder: Boolean = false, selected: List<OperationSource>? = null
+    ) {
+        operations.extractZip(scope, storage, archive, destination, separateFolder, selected, ::refreshAfterOperations)
+    }
 
     fun refreshAfterOperations() {
+        search.refresh(scope)
         // The same directory may be open through two different access mechanisms.
         PanelId.entries.forEach { id ->
             if (state.value.panel(id).location != null) load(id, preserveOperationPosition = true)
@@ -314,6 +439,7 @@ internal class BrowserViewModel(
     }
 
     fun itemRenamed(source: OperationSource, result: NameChange, locations: Map<BrowserLocation, BrowserLocation>) {
+        search.refresh(scope, source.item.resource.id to result.id, locations)
         PanelId.entries.forEach { id ->
             val before = state.value.panel(id)
             val mapped = before.remapAfterRename(source.parent, source.item.resource.id, result.id, locations)
@@ -330,7 +456,10 @@ internal class BrowserViewModel(
         update(id, panel.copy(request = panel.request + 1, status = status, files = emptyList()))
     }
 
-    private fun load(id: PanelId, preserveOperationPosition: Boolean = false, matchNames: Boolean = false) {
+    private fun load(
+        id: PanelId, preserveOperationPosition: Boolean = false, matchNames: Boolean = false,
+        reader: suspend (BrowserLocation) -> Result<List<FileItem>> = readDirectory
+    ) {
         val panel = state.value.panel(id)
         val location = panel.location ?: return
         if (location == BrowserLocation.Volumes) {
@@ -341,7 +470,7 @@ internal class BrowserViewModel(
         val request = state.value.panel(id).request
         reads[id] = scope.launch {
             val result = try {
-                readDirectory(location)
+                reader(location)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

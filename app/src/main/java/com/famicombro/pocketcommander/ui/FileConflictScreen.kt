@@ -106,7 +106,9 @@ internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapt
                     Text(when (choice) {
                         ConflictChoice.REPLACE -> "Заменить"
                         ConflictChoice.MERGE -> "Объединить папки"
-                        ConflictChoice.KEEP_BOTH -> "Сохранить оба"
+                        ConflictChoice.KEEP_BOTH -> if (conflict.source is BrowserLocation.Archive &&
+                            conflict.details.source.isDirectory && conflict.details.existing.isDirectory
+                        ) "Сохранить обе" else "Сохранить оба"
                         ConflictChoice.SKIP -> "Пропустить"
                         ConflictChoice.CANCEL -> "Отменить операцию"
                     })

@@ -146,7 +146,8 @@ internal fun AdaptiveInputScreen(
     submitting: Boolean = false,
     confirmFocused: Boolean? = null,
     fieldLabel: String = "",
-    input: AndroidInputAdapter? = null
+    input: AndroidInputAdapter? = null,
+    options: (@Composable () -> Unit)? = null
 ) {
     var dialogImeHeight by remember { mutableFloatStateOf(0f) }
     val presentation = rememberInputMode(mode, dialogImeHeight)
@@ -212,6 +213,7 @@ internal fun AdaptiveInputScreen(
                         ),
                         keyboardActions = KeyboardActions(onDone = { if (singleLine && canEdit) onConfirm() })
                     )
+                    options?.invoke()
                     if (submitting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = onCancel, enabled = !submitting,

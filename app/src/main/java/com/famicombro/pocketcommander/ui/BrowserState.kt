@@ -2,6 +2,7 @@ package com.famicombro.pocketcommander.ui
 
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.filesystem.SharedVolume
+import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.model.DocumentResource
 import com.famicombro.pocketcommander.model.FileItem
 
@@ -23,6 +24,7 @@ internal data class SafFolder(val id: String, val name: String)
 internal sealed interface BrowserLocation {
     data object Volumes : BrowserLocation
     data class Private(val segments: List<String> = emptyList()) : BrowserLocation
+    data class Archive(val source: OperationSource, val segments: List<String> = emptyList()) : BrowserLocation
     data class Shared(val volume: SharedVolume, val segments: List<String> = emptyList()) : BrowserLocation
     data class Saf(
         val treeUri: String,
@@ -35,6 +37,7 @@ internal sealed interface BrowserLocation {
     fun parent(): BrowserLocation? = when (this) {
         Volumes -> null
         is Private -> if (segments.isEmpty()) null else copy(segments = segments.dropLast(1))
+        is Archive -> if (segments.isEmpty()) source.parent else copy(segments = segments.dropLast(1))
         is Shared -> if (segments.isEmpty()) Volumes else copy(segments = segments.dropLast(1))
         is Saf -> if (folders.isEmpty()) null else copy(folders = folders.dropLast(1))
     }
@@ -44,6 +47,7 @@ internal sealed interface BrowserLocation {
         return when (this) {
             Volumes -> null
             is Private -> copy(segments = segments + item.name)
+            is Archive -> copy(segments = segments + item.name)
             is Shared -> copy(segments = segments + item.name)
             is Saf -> {
                 val id = (item.resource as? DocumentResource)?.documentId

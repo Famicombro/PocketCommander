@@ -17,6 +17,7 @@ import com.famicombro.pocketcommander.filesystem.TransferConflict
 import com.famicombro.pocketcommander.filesystem.validateOperationName
 import com.famicombro.pocketcommander.filesystem.VolumeUnavailableException
 import com.famicombro.pocketcommander.filesystem.formatFileSize
+import com.famicombro.pocketcommander.filesystem.OperationNode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -83,10 +84,15 @@ internal sealed interface FileOperationDialog {
     class Name(
         val panel: PanelId,
         val directory: BrowserLocation,
-        val source: OperationSource?
+        val source: OperationSource?,
+        val archiveItems: List<OperationSource>? = null
     ) : FileOperationDialog {
-        val title = if (source == null) "Создать папку" else "Переименовать"
-        private val initial = source?.item?.name.orEmpty()
+        val title = when {
+            archiveItems != null -> "Создать ZIP-архив"
+            source == null -> "Создать папку"
+            else -> "Переименовать"
+        }
+        private val initial = source?.item?.name ?: if (archiveItems != null) "Архив.zip" else ""
         var value by mutableStateOf(TextFieldValue(initial,
             TextRange(0, if (source?.item?.isDirectory == false) extensionStart(initial) else initial.length)))
         var error by mutableStateOf<String?>(null)
@@ -141,6 +147,10 @@ internal class BrowserOperations {
         dialog = FileOperationDialog.Name(panel, directory, source)
     }
 
+    fun nameZip(panel: PanelId, directory: BrowserLocation, items: List<OperationSource>) {
+        if (items.isNotEmpty()) dialog = FileOperationDialog.Name(panel, directory, null, items)
+    }
+
     fun requestApkInstall(source: OperationSource, allowed: Boolean) {
         if (dialog == null) dialog = FileOperationDialog.InstallApk(source, allowed)
     }
@@ -152,6 +162,17 @@ internal class BrowserOperations {
             validateOperationName(name)
         } catch (error: Exception) {
             edit.error = describe(error)
+            return
+        }
+        edit.archiveItems?.let { items ->
+            val archiveName = if (name.endsWith(".zip", ignoreCase = true)) name else "$name.zip"
+            runArchive(scope, storage, edit.title, edit.directory, edit.directory, browser::refreshAfterOperations) {
+                val nodes = items.map(storage::source)
+                val protected = nodes.mapTo(hashSetOf(), storage::transferIdentity)
+                storage.withNewZip(archiveName, nodes, ::addBytes) { staged ->
+                    transfer(staged, protected)
+                }
+            }
             return
         }
         val source = edit.source
@@ -168,10 +189,11 @@ internal class BrowserOperations {
             return
         }
         val snapshot = browser.state.value
-        val locations = PanelId.entries.flatMap { id ->
+        val panelLocations = PanelId.entries.flatMap { id ->
             val panel = snapshot.panel(id)
             listOfNotNull(panel.location) + panel.history.map { it.location }
-        }.distinct()
+        }
+        val locations = (panelLocations + browser.search.anchoredLocations()).distinct()
         notice = null
         edit.error = null
         edit.submitting = true
@@ -235,7 +257,15 @@ internal class BrowserOperations {
             var result: List<String>? = null
             try {
                 result = withContext(Dispatchers.IO) {
-                    val properties = FileOperations().properties(items.map { storage.source(it, requireUnchanged = false) })
+                    val archive = (items.first().parent as? BrowserLocation.Archive)?.source
+                    val engine = FileOperations()
+                    val properties = if (archive == null) {
+                        engine.properties(items.map { storage.source(it, requireUnchanged = false) })
+                    } else storage.withArchive(archive) { root, node ->
+                        engine.properties(items.map { item ->
+                            node(root.at(item.item.resource.id.split('/')), item.item.name)
+                        })
+                    }
                     val item = items.singleOrNull()?.item
                     buildList {
                         if (item != null) {
@@ -383,8 +413,119 @@ internal class BrowserOperations {
         }
     }
 
+    fun extractZip(
+        scope: CoroutineScope, storage: OperationStorage, archive: OperationSource, destination: BrowserLocation?,
+        separateFolder: Boolean, selected: List<OperationSource>?, refresh: () -> Unit
+    ) {
+        if (destination == null) {
+            notifyFailure("Распаковка ZIP", "Каталог назначения отсутствует или недоступен.")
+            return
+        }
+        val source = selected?.firstOrNull()?.parent ?: BrowserLocation.Archive(archive)
+        runArchive(scope, storage, "Распаковка ZIP", source, destination, refresh) {
+            val protected = setOf(storage.transferIdentity(storage.source(archive)))
+            storage.withArchive(archive, ::addBytes) { root, node ->
+                val entries = when {
+                    separateFolder -> listOf(node(root, archive.item.name.dropLast(4).ifBlank { "Архив" }))
+                    selected != null -> selected.map { entry ->
+                        node(root.at(entry.item.resource.id.split('/')), entry.item.name)
+                    }
+                    else -> root.children.map { (name, entry) -> node(entry, name) }
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    dialog = FileOperationDialog.Running("Распаковка ZIP", entries.size)
+                }
+                entries.forEach { transfer(it, protected) }
+            }
+        }
+    }
+
+    private inner class ArchiveWork(
+        val storage: OperationStorage, val source: BrowserLocation, val destination: BrowserLocation,
+        val target: OperationNode
+    ) {
+        private val engine = FileOperations()
+        private val policy = TransferConflictPolicy()
+        private var bytes = 0L
+        private var lastUpdate = 0L
+        var completed = 0
+        var processed = 0
+        var skipped = 0
+        var merged = 0
+        var timestampsSkipped = 0
+        private var item = ""
+
+        fun addBytes(count: Int) {
+            bytes += count
+            val now = System.nanoTime()
+            if (now - lastUpdate > 100_000_000L) {
+                lastUpdate = now
+                progress.value = FileProgress(item, processed, bytes)
+            }
+        }
+
+        suspend fun transfer(node: OperationNode, protected: Set<Any>) {
+            item = node.name
+            progress.value = FileProgress(item, processed, bytes)
+            timestampsSkipped += engine.copy(node, target, move = false, onCompleted = { completed++ },
+                onConflict = { details ->
+                    policy.resolve(details) { awaitConflict(details, source, destination) }
+                        .also { if (it == ConflictChoice.SKIP) skipped++ }
+                },
+                directoryIdentity = storage::transferIdentity,
+                onMergedEntry = { merged++ },
+                canReplaceTarget = { storage.transferIdentity(it) !in protected },
+                onBytes = ::addBytes)
+            processed++
+            progress.value = FileProgress(item, processed, bytes)
+        }
+    }
+
+    private fun runArchive(
+        scope: CoroutineScope, storage: OperationStorage, title: String, source: BrowserLocation,
+        destination: BrowserLocation, refresh: () -> Unit, run: suspend ArchiveWork.() -> Unit
+    ) {
+        if (!mutation.tryLock()) {
+            notifyFailure(title, "Дождитесь завершения другой файловой операции.")
+            return
+        }
+        notice = null
+        progress.value = FileProgress()
+        dialog = FileOperationDialog.Running(title, 1)
+        running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var work: ArchiveWork? = null
+            var errorMessage: String? = null
+            try {
+                withContext(Dispatchers.IO) {
+                    val operation = ArchiveWork(storage, source, destination, storage.directory(destination))
+                    work = operation
+                    operation.run()
+                }
+            } catch (error: CancellationException) {
+                errorMessage = if (error.suppressed.isEmpty()) "Операция отменена."
+                    else "Операция отменена. Не удалось убрать незавершённую копию."
+            } catch (error: Exception) {
+                errorMessage = describe(error)
+            } finally {
+                mutation.unlock()
+                dialog = null
+                refresh()
+                val skipped = work?.skipped ?: 0
+                val lines = buildList {
+                    add("Успешно: ${work?.completed ?: 0}")
+                    if (skipped > 0) add("Пропущено: $skipped")
+                    work?.merged?.takeIf { it > 0 }?.let { add("При объединении обработано объектов: $it") }
+                    work?.timestampsSkipped?.takeIf { it > 0 }?.let { add("Не удалось сохранить дату изменения: $it") }
+                    errorMessage?.let(::add)
+                }
+                notice = FileOperationNotice(title, lines, errorMessage != null || skipped > 0 || (work?.timestampsSkipped ?: 0) > 0)
+            }
+        }
+    }
+
     private fun describe(error: Exception): String = when (error) {
         is FileAlreadyExistsException -> "Объект с таким именем уже существует."
+        is java.util.zip.ZipException -> "Ошибка структуры ZIP или повторяющиеся имена записей."
         is AccessDeniedException -> "Нет доступа к объекту."
         is VolumeUnavailableException -> "Накопитель недоступен."
         is SecurityException -> error.message ?: "Нет разрешения на операцию."

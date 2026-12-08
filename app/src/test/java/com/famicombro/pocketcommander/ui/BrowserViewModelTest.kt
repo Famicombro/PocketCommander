@@ -2,6 +2,7 @@ package com.famicombro.pocketcommander.ui
 
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.filesystem.SharedVolume
+import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.model.FileItem
 import com.famicombro.pocketcommander.model.LocalResource
 import java.io.File
@@ -18,6 +19,47 @@ class BrowserViewModelTest {
     private val second = PanelId.SECOND
     private val volume = SharedVolume(File("primary"), "Shared", false, true)
     private fun item(id: String) = FileItem(LocalResource(id, id, true, null, null, null))
+
+    @Test
+    fun archivePathsNavigateWithinTheActivePanelAndReturnToTheOriginalDirectory() = runBlocking {
+        val directory = BrowserLocation.Private(listOf("Downloads"))
+        val archiveItem = FileItem(LocalResource("archive", "test.zip", false, null, null, null))
+        val root = BrowserLocation.Archive(OperationSource(directory, archiveItem))
+        val nested = root.copy(segments = listOf("Games"))
+        val browser = BrowserViewModel(
+            readDirectory = { location ->
+                Result.success(when (location) {
+                    directory -> listOf(archiveItem)
+                    root -> listOf(item("Games"))
+                    nested -> listOf(item("Saves"))
+                    else -> emptyList()
+                })
+            },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.LEGACY_UNAVAILABLE },
+            hasSafAccess = { true },
+            testScope = this
+        )
+        browser.navigate(first, directory)
+        browser.navigate(second, BrowserLocation.Private())
+        yield()
+        val opposite = browser.state.value.second
+        browser.setCursor(first, PanelEntry.File(archiveItem).id)
+        browser.navigate(first, root)
+        yield()
+        assertNull(browser.operationDestination(first))
+        browser.openDirectory(first, browser.state.value.first.files.single())
+        yield()
+        assertEquals(nested, browser.state.value.first.location)
+        assertEquals(root, nested.parent())
+        assertEquals(directory, root.parent())
+        browser.goBack(first)
+        browser.goBack(first)
+        yield()
+        assertEquals(directory, browser.state.value.first.location)
+        assertEquals(PanelEntry.File(archiveItem).id, browser.state.value.first.cursorId)
+        assertEquals(opposite, browser.state.value.second)
+    }
 
     @Test
     fun hiddenPanelLoadsOnActivationAndAnAvailableListIsReused() = runBlocking {

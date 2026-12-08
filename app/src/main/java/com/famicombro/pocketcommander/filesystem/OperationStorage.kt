@@ -22,6 +22,9 @@ import com.famicombro.pocketcommander.ui.BrowserLocation
 import com.famicombro.pocketcommander.ui.SafFolder
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import java.io.IOException
 import java.nio.channels.Channels
 import java.nio.file.Files
@@ -36,6 +39,7 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.FileTime
 import java.util.UUID
+import java.util.zip.ZipException
 
 internal data class OperationSource(val parent: BrowserLocation, val item: FileItem)
 
@@ -50,6 +54,62 @@ internal fun validateOperationName(name: String) {
 internal class OperationStorage(private val context: Context) {
     private val shared = SharedStorageAccess(context)
     private val resolver = context.contentResolver
+    private val archiveIndexes = linkedMapOf<OperationSource, ArchiveEntry>()
+
+    suspend fun listArchive(location: BrowserLocation.Archive): Result<List<FileItem>> = withContext(Dispatchers.IO) {
+        try {
+            source(location.source)
+            val cached = synchronized(archiveIndexes) { archiveIndexes[location.source] }
+            val index = cached ?: withArchive(location.source) { root, _ ->
+                synchronized(archiveIndexes) {
+                    if (archiveIndexes.size >= 2) archiveIndexes.remove(archiveIndexes.keys.first())
+                    archiveIndexes[location.source] = root
+                }
+                root
+            }
+            Result.success(index.at(location.segments).children.values.map { it.item() })
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    suspend fun <T> withArchive(
+        archive: OperationSource, onBytes: (Int) -> Unit = {},
+        use: suspend (ArchiveEntry, (ArchiveEntry, String) -> OperationNode) -> T
+    ): T {
+        val source = source(archive)
+        val staged = Files.createTempFile(context.cacheDir.toPath(), "archive-", ".zip")
+        try {
+            source.openRead().use { input ->
+                Files.newOutputStream(staged).buffered().use { output -> copyArchiveBytes(input, output, onBytes = onBytes) }
+            }
+            return ZipArchive.read(staged.toFile(), use)
+        } catch (error: ZipException) {
+            throw IOException("ZIP повреждён или использует неподдерживаемый вариант сжатия.", error)
+        } finally {
+            Files.deleteIfExists(staged)
+        }
+    }
+
+    suspend fun <T> withNewZip(
+        name: String, sources: List<OperationNode>, onBytes: (Int) -> Unit,
+        use: suspend (OperationNode) -> T
+    ): T {
+        validateOperationName(name)
+        checkedZipPath(name)
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "new-zip-").toRealPath()
+        val file = root.resolve(name)
+        try {
+            ZipArchive.write(Files.newOutputStream(file), sources, onBytes)
+            ZipArchive.verify(file.toFile())
+            return use(LocalOperationNode(root, file))
+        } finally {
+            Files.deleteIfExists(file)
+            Files.deleteIfExists(root)
+        }
+    }
 
     fun createFolder(location: BrowserLocation, name: String): NameChange =
         directory(location).create(name, directory = true).asNameChange()
@@ -177,6 +237,7 @@ internal class OperationStorage(private val context: Context) {
     fun directory(location: BrowserLocation): OperationNode {
         return when (location) {
             BrowserLocation.Volumes -> throw IOException("Выберите каталог назначения")
+            is BrowserLocation.Archive -> throw IOException("Архив открыт только для чтения")
             is BrowserLocation.Private -> localDirectory(context.filesDir.toPath(), location.segments) {}
             is BrowserLocation.Shared -> localDirectory(
                 location.volume.root.toPath(), location.segments,

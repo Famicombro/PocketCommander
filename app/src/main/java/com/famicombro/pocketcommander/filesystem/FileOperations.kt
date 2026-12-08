@@ -98,11 +98,12 @@ internal class FileOperations {
         onConflict: (suspend (TransferConflict) -> ConflictChoice)? = null,
         directoryIdentity: (OperationNode) -> Any = { it.identity },
         onMergedEntry: () -> Unit = {},
+        canReplaceTarget: (OperationNode) -> Boolean = { true },
         onBytes: (Int) -> Unit = {}
     ) = withContext(Dispatchers.IO) {
         if (move && sameParent) throw IOException("Объект уже находится в каталоге назначения")
         val snapshot = capture(source, 0, emptySet())
-        val transfer = Transfer(move, onConflict, directoryIdentity, onMergedEntry, onBytes)
+        val transfer = Transfer(move, onConflict, directoryIdentity, onMergedEntry, canReplaceTarget, onBytes)
         copyEntry(snapshot, destination, transfer, onCompleted, sameParent, targetName)
     }
 
@@ -111,6 +112,7 @@ internal class FileOperations {
         val onConflict: (suspend (TransferConflict) -> ConflictChoice)?,
         val directoryIdentity: (OperationNode) -> Any,
         val onMergedEntry: () -> Unit,
+        val canReplaceTarget: (OperationNode) -> Boolean,
         val onBytes: (Int) -> Unit
     )
 
@@ -174,7 +176,8 @@ internal class FileOperations {
                 }
                 val details = conflictItem(existing)
                 val local = existing as? LocalOperationNode
-                val canReplace = !isDirectory && destination is LocalOperationNode && local?.canReplaceWith(source) == true
+                val canReplace = !isDirectory && destination is LocalOperationNode && local?.canReplaceWith(source) == true &&
+                    transfer.canReplaceTarget(existing)
                 val stamp = if (canReplace) local?.replacementStamp() else null
                 when (onConflict(TransferConflict(
                     conflictItem(source, snapshot), details, canReplace, canMerge = merge != null,
