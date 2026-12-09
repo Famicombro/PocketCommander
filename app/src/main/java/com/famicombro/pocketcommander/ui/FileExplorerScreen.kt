@@ -160,9 +160,12 @@ private fun FileExplorerContent(
     val choosingFolder = onChooseDestination != null
     val access = remember(context) { SharedStorageAccess(context) }
     val operationStorage = remember(context) { OperationStorage(context) }
+    val favoriteAccess = remember(context) { FavoriteAccess(context) }
+    val homeCatalog = remember(context) { HomeCatalog(context, favoriteAccess) }
     val operations = browser.operations
     val operationScope = rememberCoroutineScope()
     val state by browser.state.collectAsState()
+    val startupDestination by browser.startupDestination.collectAsState()
     var pickerPanel by rememberSaveable { mutableStateOf<String?>(null) }
     var requestedLegacyPermission by rememberSaveable { mutableStateOf(false) }
     var sourceError by remember { mutableStateOf<Int?>(null) }
@@ -182,6 +185,7 @@ private fun FileExplorerContent(
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED)
             ) {
                 browser.navigate(panel, BrowserLocation.Saf(uri.toString(), DocumentsContract.getTreeDocumentId(uri)))
+                if (!choosingFolder && !practice) operationScope.launch { favoriteAccess.persistTreeRead(uri.toString()) }
             } else {
                 sourceError = R.string.browser_saf_error
             }
@@ -276,10 +280,10 @@ private fun FileExplorerContent(
 
     LaunchedEffect(browser, practice) { if (!practice) browser.checkSources() }
 
-    fun requestAccess(panel: PanelId = state.active) {
+    fun requestAccess(panel: PanelId = state.active, openRoot: Boolean = true) {
         if (practice) return
         sourceError = null
-        browser.expectSharedAccess(panel)
+        if (openRoot) browser.expectSharedAccess(panel)
         try {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && !requestedLegacyPermission) {
                 permission.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
@@ -311,7 +315,6 @@ private fun FileExplorerContent(
     var contextPanel by remember { mutableStateOf(PanelId.FIRST) }
     var contextDirectory by remember { mutableStateOf<BrowserLocation?>(null) }
     val favorites = remember(context) { FavoriteFolders.get(context) }
-    val favoriteAccess = remember(context) { FavoriteAccess(context) }
     val favoriteEntries by favorites.entries.collectAsState()
     var favoriteAvailability by remember { mutableStateOf<Map<FavoriteTarget, Boolean>>(emptyMap()) }
     var favoritePanel by rememberSaveable { mutableStateOf<PanelId?>(null) }
@@ -322,8 +325,10 @@ private fun FileExplorerContent(
     var sdPresent by remember { mutableStateOf(false) }
     var usbDetected by remember { mutableStateOf<List<FavoriteUsb>>(emptyList()) }
     var mountRevision by remember { mutableIntStateOf(0) }
-    DisposableEffect(favoritePanel != null, practice) {
-        val receiver = if (favoritePanel != null && !practice) object : BroadcastReceiver() {
+    val showingHome = state.first.location == BrowserLocation.Home || state.second.location == BrowserLocation.Home
+    val observeMounts = (favoritePanel != null || showingHome) && !practice
+    DisposableEffect(observeMounts) {
+        val receiver = if (observeMounts) object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 mountRevision++
                 browser.checkSources()
@@ -341,6 +346,13 @@ private fun FileExplorerContent(
         }
         onDispose { if (receiver != null) context.unregisterReceiver(receiver) }
     }
+    var homeEntries by remember { mutableStateOf<List<HomeEntry>>(emptyList()) }
+    LaunchedEffect(showingHome, state.volumes, state.volumeStatus, favoriteEntries, mountRevision) {
+        if (showingHome && !practice) homeEntries = homeCatalog.entries(state.volumes, favoriteEntries)
+    }
+    fun searchScopes() = searchScopeOptions(
+        homeEntries, browser.state.value.volumes, resources.getString(R.string.browser_search_all_drives)
+    )
     LaunchedEffect(favoritePanel, state.volumes, state.volumeStatus, state.access, mountRevision) {
         if (favoritePanel != null && !practice) {
             val (sd, usb) = favoriteAccess.removableVolumes()
@@ -381,7 +393,7 @@ private fun FileExplorerContent(
     fun finishPermissionPrompt(grant: Boolean) {
         input.stopRepeating()
         permissionPrompt = false
-        if (grant && access.status() == SharedAccessStatus.PERMISSION_REQUIRED) requestAccess()
+        if (grant && access.status() == SharedAccessStatus.PERMISSION_REQUIRED) requestAccess(openRoot = false)
     }
 
     fun changeMenu(page: MenuPage?, item: Int) {
@@ -419,6 +431,12 @@ private fun FileExplorerContent(
         if (choosingFolder && item == ToolbarItem.SEARCH) return
         input.cancelSelectionTimer()
         when (item) {
+            ToolbarItem.HOME -> {
+                show(null)
+                focusToolbar(null)
+                browser.navigate(browser.state.value.active, BrowserLocation.Home)
+                restoreBrowserFocus = true
+            }
             ToolbarItem.FAVORITES -> {
                 input.stopRepeating()
                 browser.endSelectionHold()
@@ -428,6 +446,8 @@ private fun FileExplorerContent(
             }
             ToolbarItem.SEARCH -> {
                 show(null)
+                input.stopRepeating()
+                if (browser.state.value.panel(browser.state.value.active).location == BrowserLocation.Home) focusToolbar(null)
                 if (!browser.openSearch()) operations.notifyFailure(
                     resources.getString(R.string.browser_search), resources.getString(R.string.browser_search_choose_folder)
                 )
@@ -479,6 +499,7 @@ private fun FileExplorerContent(
         if (menu != null || contextMenu != null) return
         val snapshot = browser.state.value
         val active = snapshot.active
+        if (snapshot.panel(touchedPanel ?: active).location == BrowserLocation.Home) return
         val activePanel = snapshot.panel(active)
         val id = if (activePanel.selectedIds.isNotEmpty()) active else touchedPanel ?: active
         val touched = snapshot.panel(id)
@@ -547,6 +568,28 @@ private fun FileExplorerContent(
     }
 
     fun openEntry(id: PanelId, entry: PanelEntry?) {
+        if (entry is PanelEntry.HomeFolder) {
+            val shortcut = entry.entry
+            if (shortcut.primary && access.status() == SharedAccessStatus.PERMISSION_REQUIRED) {
+                requestAccess(id)
+                return
+            }
+            operationScope.launch {
+                val location = if (shortcut.favorite != null) {
+                    val volumes = if (shortcut.favorite is FavoriteTarget.Shared) favoriteAccess.mountedVolumes() else emptyList()
+                    favoriteAccess.resolve(shortcut.favorite, volumes)
+                } else shortcut.location?.let { favoriteAccess.resolveLocation(it) }
+                if (browser.state.value.active != id || browser.state.value.panel(id).location != BrowserLocation.Home) return@launch
+                if (location == null) operations.notifyFailure(
+                    resources.getString(R.string.home_title), resources.getString(R.string.favorite_unavailable)
+                ) else {
+                    focusToolbar(null)
+                    browser.openFavorite(id, location)
+                    restoreBrowserFocus = true
+                }
+            }
+            return
+        }
         if (choosingFolder) {
             browser.openEntry(id, entry)
             return
@@ -888,6 +931,7 @@ private fun FileExplorerContent(
                 }
             }
             MenuPage.OTHER -> buildList {
+                if (!choosingFolder) add(MenuChoice(R.string.home_startup) { show(MenuPage.STARTUP, nested = true) })
                 add(MenuChoice(R.string.browser_saf_advanced) {
                     val panel = settingsPanel ?: active
                     show(null)
@@ -916,6 +960,15 @@ private fun FileExplorerContent(
                     show(null)
                     requestAccess(panel)
                 })
+            }
+            MenuPage.STARTUP -> listOf(
+                StartupDestination.HOME to R.string.home_title,
+                StartupDestination.LAST_DIRECTORIES to R.string.home_last_directories
+            ).map { (destination, title) ->
+                MenuChoice(title, selected = startupDestination == destination) {
+                    browser.setStartupDestination(destination)
+                    closeOrBack()
+                }
             }
             MenuPage.RESET -> listOf(
                 MenuChoice(android.R.string.cancel) { closeOrBack() },
@@ -1014,6 +1067,26 @@ private fun FileExplorerContent(
             return@handler true
         }
         when (val search = browser.search.session) {
+            is SearchSession.Scope -> {
+                val searchScopes = searchScopes()
+                val index = searchScopes.indexOfFirst { it.id == search.focusedId }.coerceAtLeast(0)
+                when (action) {
+                    InputAction.MOVE_UP, InputAction.PAGE_UP, InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> {
+                        val direction = if (action == InputAction.MOVE_UP || action == InputAction.PAGE_UP) -1 else 1
+                        search.focusedId = nextCursorIndex(index, direction, searchScopes.size)
+                            ?.let { searchScopes[it].id }
+                    }
+                    InputAction.OPEN -> searchScopes.getOrNull(index)?.let {
+                        if (it.roots.isNotEmpty()) {
+                            input.stopRepeating()
+                            browser.search.chooseScope(search, it.roots)
+                        }
+                    }
+                    InputAction.BACK -> closeSearch()
+                    else -> Unit
+                }
+                return@handler true
+            }
             is SearchSession.Draft -> {
                 when (action) {
                     InputAction.OPEN -> if (search.confirmFocused) browser.submitSearch(search) else closeSearch()
@@ -1081,7 +1154,7 @@ private fun FileExplorerContent(
             when (command) {
                 BrowserCommand.UP, BrowserCommand.DOWN, BrowserCommand.PAGE_UP, BrowserCommand.PAGE_DOWN,
                 BrowserCommand.OPEN, BrowserCommand.SELECT -> {
-                    val entries = rows.read(id, snapshot)
+                    val entries = rows.read(id, snapshot, homeEntries)
                     val current = entries.firstOrNull { it.id == panel.cursorId } ?: entries.firstOrNull()
                     val step = visibleRows[id]?.takeIf { it.first == panel.request }?.second?.coerceAtLeast(1) ?: 1
                     when (command) {
@@ -1089,7 +1162,7 @@ private fun FileExplorerContent(
                         BrowserCommand.SELECT -> if (choosingFolder) chooseCurrentDestination() else browser.beginSelectionHold(id, current)
                         BrowserCommand.UP -> {
                             val index = entries.indexOfFirst { it.id == panel.cursorId }
-                            if (entersToolbar(index, input.isSelectionPressed())) focusToolbar(ToolbarItem.FAVORITES)
+                            if (entersToolbar(index, input.isSelectionPressed())) focusToolbar(ToolbarItem.HOME)
                             else browser.moveCursor(entries, -1)
                         }
                         BrowserCommand.DOWN -> browser.moveCursor(entries, 1)
@@ -1146,7 +1219,7 @@ private fun FileExplorerContent(
     }
 
     BackHandler(enabled = favoritePanel != null || choosingFolder || practice || promptVisible || operations.dialog != null || zipDestination != null || searchSession != null || contextMenu != null || menu != null || toolbarFocus != null ||
-        state.panel(state.active).history.isNotEmpty()) {
+        state.panel(state.active).history.isNotEmpty() || state.panel(state.active).location.isHomeRoot()) {
         input.observeSystemBack()
         when {
             favoriteEdit != null -> favoriteEdit = null
@@ -1189,18 +1262,31 @@ private fun FileExplorerContent(
     }
     Box(modifier.fillMaxSize()) {
         val operationDialog = operations.dialog
-        val underlying = if (favoriteEdit == null && contextMenu == null && !promptVisible && operationDialog == null && searchSession == null && zipDestination == null)
-            Modifier else Modifier.clearAndSetSemantics { }
-        if (searchSession is SearchSession.Results) {
-            key(searchSession) {
+        val searchResults = searchSession as? SearchSession.Results
+        val paneResults = searchResults?.takeIf { it.fromHome }
+        val showSearchResults: @Composable (SearchSession.Results) -> Unit = { results ->
+            key(results) {
                 FileSearchResults(
-                    searchSession,
+                    results,
                     blocked = contextMenu != null || operationDialog != null || promptVisible || zipDestination != null,
-                    onOpen = { openResult(searchSession, it) },
-                    onContext = { openSearchContext(searchSession, it) },
+                    onOpen = { openResult(results, it) },
+                    onContext = { openSearchContext(results, it) },
                     onClose = ::closeSearch
                 )
             }
+        }
+        val underlying = if (favoriteEdit == null && contextMenu == null && !promptVisible && operationDialog == null &&
+            (searchSession == null || paneResults != null) && zipDestination == null)
+            Modifier else Modifier.clearAndSetSemantics { }
+        if (searchSession is SearchSession.Scope) {
+            SearchScopeMenu(searchSession, searchScopes(), onCancel = ::closeSearch) {
+                input.stopRepeating()
+                searchScopes().firstOrNull { current -> current.id == it.id }?.let { current ->
+                    browser.search.chooseScope(searchSession, current.roots)
+                }
+            }
+        } else if (searchResults != null && paneResults == null) {
+            showSearchResults(searchResults)
         } else Column(underlying.fillMaxSize().padding(horizontal = 4.dp)) {
             if (choosingFolder) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1243,7 +1329,7 @@ private fun FileExplorerContent(
                     val visible = menuList.layoutInfo.visibleItemsInfo
                     if (cursor !in visible.map { it.index }) menuList.scrollToItem(cursor)
                 }
-                if (page in listOf(MenuPage.DISPLAY, MenuPage.PANELS, MenuPage.SORT, MenuPage.OTHER)) {
+                if (page in listOf(MenuPage.DISPLAY, MenuPage.PANELS, MenuPage.SORT, MenuPage.OTHER, MenuPage.STARTUP)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = ::closeOrBack) { Text(stringResource(R.string.browser_menu_back)) }
                         Text(stringResource(page.title), style = MaterialTheme.typography.titleLarge)
@@ -1292,13 +1378,15 @@ private fun FileExplorerContent(
                     val dual = showTwoPanels(state.mode, maxWidth.value, maxHeight.value)
                     LaunchedEffect(dual, state.volumeStatus) { if (dual) browser.showBoth() }
                     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (id in if (dual) PanelId.entries else listOf(state.active)) {
+                        for (id in if (dual) PanelId.entries else listOf(paneResults?.panel ?: state.active)) {
                             key(id) {
-                                FilePanel(
+                                if (paneResults?.panel == id) {
+                                    Box(Modifier.weight(1f)) { showSearchResults(paneResults) }
+                                } else FilePanel(
                                     id = id,
                                     state = state.panel(id),
                                     active = state.active == id,
-                                    entries = rows.read(id, state),
+                                    entries = rows.read(id, state, homeEntries),
                                     volumes = state.volumes,
                                     volumeStatus = state.volumeStatus,
                                     legacyUnavailable = state.access == SharedAccessStatus.LEGACY_UNAVAILABLE,
@@ -1482,13 +1570,14 @@ private class FavoriteNameDraft(val target: FavoriteTarget, name: String) {
 }
 
 private val zipFileActions = listOf(ContextCommand.ZIP_OPEN, ContextCommand.ZIP_HERE, ContextCommand.ZIP_FOLDER, ContextCommand.ZIP_OTHER)
-private val folderToolbarItems = listOf(ToolbarItem.FAVORITES, ToolbarItem.DISPLAY, ToolbarItem.SETTINGS, ToolbarItem.FIRST, ToolbarItem.SECOND)
+private val folderToolbarItems = listOf(ToolbarItem.HOME, ToolbarItem.FAVORITES, ToolbarItem.DISPLAY, ToolbarItem.SETTINGS, ToolbarItem.FIRST, ToolbarItem.SECOND)
 
 private enum class MenuPage(val title: Int) {
     MAIN(R.string.input_app_menu),
     DISPLAY(R.string.browser_display),
     SETTINGS(R.string.browser_settings),
     OTHER(R.string.browser_other),
+    STARTUP(R.string.home_startup),
     RESET(R.string.input_reset),
     PANELS(R.string.browser_display_panels),
     SORT(R.string.browser_display_sort)

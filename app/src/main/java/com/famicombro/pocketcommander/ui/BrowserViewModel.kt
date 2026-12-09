@@ -33,7 +33,8 @@ internal class BrowserViewModel(
     private val hasSafAccess: (BrowserLocation.Saf) -> Boolean,
     private val testScope: CoroutineScope? = null,
     private val sortPreferences: PanelSortPreferences? = null,
-    private val readSearchDirectory: suspend (BrowserLocation) -> Result<List<FileItem>> = readDirectory
+    private val readSearchDirectory: suspend (BrowserLocation) -> Result<List<FileItem>> = readDirectory,
+    private val startup: BrowserStartup? = null
 ) : ViewModel() {
     private val scope get() = testScope ?: viewModelScope
     private val mutableState = MutableStateFlow(BrowserState(
@@ -41,6 +42,13 @@ internal class BrowserViewModel(
         second = PanelState(sort = sortPreferences?.read(PanelId.SECOND) ?: PanelSort())
     ))
     val state = mutableState.asStateFlow()
+    private val mutableStartupDestination = MutableStateFlow(startup?.destination ?: StartupDestination.HOME)
+    val startupDestination = mutableStartupDestination.asStateFlow()
+
+    fun setStartupDestination(value: StartupDestination) {
+        startup?.destination = value
+        mutableStartupDestination.value = value
+    }
     private val reads = mutableMapOf<PanelId, Job>()
     private var discovery: Job? = null
     private var discoveryRequest = 0L
@@ -208,7 +216,7 @@ internal class BrowserViewModel(
         }
         if (access != SharedAccessStatus.ALLOWED) {
             if (openGrantedRoot) pendingAccess = null
-            initialize(state.value.active)
+            initializeAfterDiscovery()
             return
         }
 
@@ -220,7 +228,7 @@ internal class BrowserViewModel(
             } catch (_: Exception) {
                 if (request == discoveryRequest) {
                     mutableState.value = state.value.copy(volumeStatus = ReadStatus.ERROR)
-                    initialize(state.value.active)
+                    initializeAfterDiscovery()
                 }
                 return@launch
             }
@@ -246,7 +254,7 @@ internal class BrowserViewModel(
             if (requested != null) {
                 navigate(requested, defaultLocation())
             }
-            initialize(state.value.active)
+            initializeAfterDiscovery()
         }
     }
 
@@ -299,7 +307,12 @@ internal class BrowserViewModel(
 
     fun goBack(id: PanelId) {
         if (id == state.value.active) endSelectionHold()
-        val panel = state.value.panel(id).goBack() ?: return
+        val current = state.value.panel(id)
+        if (current.location.isHomeRoot()) {
+            navigate(id, BrowserLocation.Home)
+            return
+        }
+        val panel = current.goBack() ?: return
         update(id, panel)
         load(id)
     }
@@ -336,6 +349,7 @@ internal class BrowserViewModel(
         when (entry) {
             PanelEntry.Parent -> goToParent(id)
             is PanelEntry.Volume -> openVolume(id, entry.volume)
+            is PanelEntry.HomeFolder -> Unit
             is PanelEntry.File -> openDirectory(id, entry.item)
             null -> Unit
         }
@@ -345,7 +359,7 @@ internal class BrowserViewModel(
         if (id != state.value.active || selectionHold != null) return
         val panel = state.value.panel(id)
         val location = panel.location ?: return
-        if (panel.status != ReadStatus.READY || location == BrowserLocation.Volumes) return
+        if (panel.status != ReadStatus.READY || location == BrowserLocation.Volumes || location == BrowserLocation.Home) return
         val file = (entry as? PanelEntry.File)?.item
         if (file != null && panel.files.none { it.resource.id == file.resource.id }) return
         val select = file == null || file.resource.id !in panel.selectedIds
@@ -368,7 +382,7 @@ internal class BrowserViewModel(
 
     fun selectAll(id: PanelId) {
         val panel = state.value.panel(id)
-        if (panel.status == ReadStatus.READY && panel.location != BrowserLocation.Volumes) {
+        if (panel.status == ReadStatus.READY && panel.location != BrowserLocation.Volumes && panel.location != BrowserLocation.Home) {
             update(id, panel.copy(selectedIds = panel.files.mapTo(mutableSetOf()) { it.resource.id }))
         }
     }
@@ -403,7 +417,20 @@ internal class BrowserViewModel(
     private fun initialize(id: PanelId) {
         if (state.value.panel(id).location != null) return
         if (state.value.access == null || state.value.volumeStatus == ReadStatus.LOADING) return
-        navigate(id, defaultLocation())
+        if (startup == null) {
+            navigate(id, defaultLocation())
+            return
+        }
+        val saved = startup.lastDirectory(id).takeIf { startupDestination.value == StartupDestination.LAST_DIRECTORIES }
+            ?.location(state.value.volumes)
+        val target = saved.takeUnless { it is BrowserLocation.Saf && !hasSafAccess(it) } ?: BrowserLocation.Home
+        val panel = state.value.panel(id)
+        update(id, panel.copy(visit = BrowserVisit(target)))
+        load(id, fallbackHome = true)
+    }
+
+    private fun initializeAfterDiscovery() {
+        if (startup == null) initialize(state.value.active) else PanelId.entries.forEach(::initialize)
     }
 
     private fun defaultLocation(): BrowserLocation =
@@ -411,8 +438,8 @@ internal class BrowserViewModel(
             ?: BrowserLocation.Volumes
 
     fun operationDestination(id: PanelId): BrowserLocation? =
-        (state.value.panel(id).location ?: defaultLocation()).takeUnless {
-            it == BrowserLocation.Volumes || it is BrowserLocation.Archive
+        (state.value.panel(id).location ?: defaultLocation().takeIf { startup == null }).takeUnless {
+            it == BrowserLocation.Home || it == BrowserLocation.Volumes || it is BrowserLocation.Archive
         }
 
     fun extractZip(
@@ -456,11 +483,12 @@ internal class BrowserViewModel(
     private fun load(
         id: PanelId, preserveOperationPosition: Boolean = false, matchNames: Boolean = false,
         reader: suspend (BrowserLocation) -> Result<List<FileItem>> = readDirectory,
-        startAtFavoriteCursor: Boolean = false
+        startAtFavoriteCursor: Boolean = false,
+        fallbackHome: Boolean = false
     ) {
         val panel = state.value.panel(id)
         val location = panel.location ?: return
-        if (location == BrowserLocation.Volumes) {
+        if (location == BrowserLocation.Volumes || location == BrowserLocation.Home) {
             invalidate(id, ReadStatus.READY)
             return
         }
@@ -484,6 +512,10 @@ internal class BrowserViewModel(
             }
             var current = state.value.panel(id)
             if (current.request != request) return@launch
+            if (fallbackHome && status != ReadStatus.READY) {
+                update(id, current.copy(visit = BrowserVisit(BrowserLocation.Home), status = ReadStatus.READY))
+                return@launch
+            }
             val items = result.getOrDefault(emptyList())
             var sort = current.sort
             var ordered = orderFiles(items, sort)
@@ -507,6 +539,7 @@ internal class BrowserViewModel(
                 }
             } else if (startAtFavoriteCursor && status == ReadStatus.READY) loaded.withFirstFavoriteCursor()
             else loaded)
+            if (status == ReadStatus.READY) FavoriteTarget.from(location)?.let { startup?.rememberDirectory(id, it) }
         }
     }
 

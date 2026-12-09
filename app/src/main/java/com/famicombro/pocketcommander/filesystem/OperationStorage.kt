@@ -236,7 +236,7 @@ internal class OperationStorage(private val context: Context) {
 
     fun directory(location: BrowserLocation): OperationNode {
         return when (location) {
-            BrowserLocation.Volumes -> throw IOException("Выберите каталог назначения")
+            BrowserLocation.Home, BrowserLocation.Volumes -> throw IOException("Выберите каталог назначения")
             is BrowserLocation.Archive -> throw IOException("Архив открыт только для чтения")
             is BrowserLocation.Private -> localDirectory(context.filesDir.toPath(), location.segments) {}
             is BrowserLocation.Shared -> localDirectory(

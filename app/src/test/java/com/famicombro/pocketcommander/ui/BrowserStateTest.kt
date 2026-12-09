@@ -32,16 +32,17 @@ class BrowserStateTest {
     }
 
     @Test
-    fun sharedRootReturnsToVolumesAndSafNeverWalksAboveItsTree() {
+    fun sharedAndSafRootsReturnToHomeWithoutWalkingAboveTheirTree() {
         val root = SharedVolume(temporary.newFolder(), "SD", false, false)
-        assertEquals(BrowserLocation.Volumes, BrowserLocation.Shared(root).parent())
+        assertEquals(BrowserLocation.Home, BrowserLocation.Shared(root).parent())
         val tree = BrowserLocation.Saf("content://example/tree/encoded", "opaque/root")
         val item = FileItem(DocumentResource("content://example/document/id", "Games", true, null, null, null, "opaque:child/1"))
         val folder = tree.child(item) as BrowserLocation.Saf
         assertEquals("opaque:child/1", folder.documentId)
         assertEquals(tree.treeUri, folder.treeUri)
         assertEquals(tree, folder.parent())
-        assertNull(tree.parent())
+        assertEquals(BrowserLocation.Home, tree.parent())
+        assertNull(BrowserLocation.Home.parent())
         assertNull(folder.child(item))
     }
 

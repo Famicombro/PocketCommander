@@ -68,19 +68,7 @@ internal class FavoriteAccess(private val context: Context) {
         withContext(Dispatchers.IO) {
             val target = requireNotNull(FavoriteTarget.from(location))
             val directory = readableDirectory(location)
-            if (location is BrowserLocation.Saf) {
-                try {
-                    context.contentResolver.takePersistableUriPermission(
-                        location.treeUri.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                } catch (_: SecurityException) {
-                    // Some providers only grant access for the current session.
-                } catch (_: UnsupportedOperationException) {
-                    // The bookmark remains usable while the temporary grant is valid.
-                } catch (_: IllegalArgumentException) {
-                    // This provider does not support a persistable grant for the tree.
-                }
-            }
+            if (location is BrowserLocation.Saf) persistTreeRead(location.treeUri)
             val name = when (location) {
                 is BrowserLocation.Private -> location.segments.lastOrNull() ?: privateLabel
                 is BrowserLocation.Shared -> location.segments.lastOrNull() ?: location.volume.label
@@ -88,6 +76,16 @@ internal class FavoriteAccess(private val context: Context) {
             }
             store.add(FavoriteFolder(name, target))
         }
+
+    suspend fun persistTreeRead(tree: String) = withContext(Dispatchers.IO) {
+        try {
+            context.contentResolver.takePersistableUriPermission(tree.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: SecurityException) {
+            // Some providers only grant access for the current session.
+        } catch (_: UnsupportedOperationException) {
+        } catch (_: IllegalArgumentException) {
+        }
+    }
 
     suspend fun mountedVolumes(): List<SharedVolume> = try {
         shared.volumes()
@@ -185,7 +183,7 @@ internal class FavoriteFolders(initial: String, private val persist: (String) ->
     }
 }
 
-private object FavoriteCodec {
+internal object FavoriteCodec {
     fun encode(entries: List<FavoriteFolder>): String = entries.joinToString("\n") { entry ->
         val fields = when (val target = entry.target) {
             is FavoriteTarget.Private -> listOf("private", entry.name) + target.segments

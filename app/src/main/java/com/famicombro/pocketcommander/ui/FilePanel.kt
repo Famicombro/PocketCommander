@@ -1,5 +1,9 @@
 package com.famicombro.pocketcommander.ui
 
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.ui.res.painterResource
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -201,6 +205,32 @@ internal fun FilePanel(
                             else volume.label
                             BrowserRow(label, true, cursor = cursor) { onOpen(entry) }
                         }
+                        is PanelEntry.HomeFolder -> {
+                            Column {
+                                if (entry.groupStart) {
+                                    if (entry != entries.firstOrNull()) HorizontalDivider(
+                                        modifier = Modifier.padding(top = 8.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant
+                                    )
+                                    Text(stringResource(entry.entry.group.title),
+                                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        style = MaterialTheme.typography.labelMedium)
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .background(if (cursor) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                                        .clickable { onOpen(entry) }.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(painterResource(entry.entry.icon), contentDescription = null,
+                                        modifier = Modifier.padding(end = 10.dp))
+                                    Column {
+                                        Text(entry.entry.name, style = MaterialTheme.typography.bodyMedium)
+                                        entry.entry.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                    }
+                                }
+                            }
+                        }
                         is PanelEntry.File -> {
                             val file = entry.item
                             val size = remember(file.size) { file.size?.let(::formatFileSize) }
@@ -217,7 +247,7 @@ internal fun FilePanel(
                 }
                 if (isVolumes && volumes.isEmpty()) {
                     item { BrowserRow(stringResource(R.string.no_shared_volumes)) }
-                } else if (!isVolumes && state.files.isEmpty()) {
+                } else if (!isVolumes && (if (location == BrowserLocation.Home) entries.isEmpty() else state.files.isEmpty())) {
                     item { BrowserRow(stringResource(R.string.browser_empty)) }
                 }
             }
@@ -228,6 +258,7 @@ internal fun FilePanel(
 @Composable
 internal fun locationLabel(location: BrowserLocation?): String = when (location) {
     null -> ""
+    BrowserLocation.Home -> stringResource(R.string.home_title)
     BrowserLocation.Volumes -> stringResource(R.string.shared_storage)
     is BrowserLocation.Private ->
         (listOf(stringResource(R.string.browser_private)) + location.segments).joinToString(" / ")

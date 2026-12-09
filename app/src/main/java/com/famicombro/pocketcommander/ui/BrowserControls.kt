@@ -18,12 +18,22 @@ internal sealed interface PanelEntry {
     data class Volume(val volume: SharedVolume) : PanelEntry {
         override val id = "volume:${volume.root.path}"
     }
+
+    data class HomeFolder(val entry: HomeEntry, val groupStart: Boolean) : PanelEntry {
+        override val id = "home:${entry.id}"
+    }
 }
 
-internal fun PanelState.entries(volumes: List<SharedVolume>, volumeStatus: ReadStatus): List<PanelEntry> =
+internal fun PanelState.entries(
+    volumes: List<SharedVolume>, volumeStatus: ReadStatus, home: List<HomeEntry> = emptyList()
+): List<PanelEntry> =
     buildList {
         if (location?.parent() != null) add(PanelEntry.Parent)
-        if (location == BrowserLocation.Volumes) {
+        if (location == BrowserLocation.Home) {
+            home.forEachIndexed { index, entry ->
+                add(PanelEntry.HomeFolder(entry, index == 0 || home[index - 1].group != entry.group))
+            }
+        } else if (location == BrowserLocation.Volumes) {
             if (volumeStatus == ReadStatus.READY) volumes.forEach { add(PanelEntry.Volume(it)) }
         } else if (status == ReadStatus.READY) {
             files.forEach { add(PanelEntry.File(it)) }
@@ -73,7 +83,7 @@ internal fun selectionThrough(
 }
 
 internal enum class ToolbarItem {
-    FAVORITES, SEARCH, DISPLAY, SETTINGS, FIRST, SECOND;
+    HOME, FAVORITES, SEARCH, DISPLAY, SETTINGS, FIRST, SECOND;
 
     fun move(delta: Int): ToolbarItem = entries[(ordinal + delta).coerceIn(0, entries.lastIndex)]
 }
@@ -89,20 +99,22 @@ internal class PanelEntriesCache {
         val files: List<FileItem>,
         val volumes: List<SharedVolume>,
         val volumeStatus: ReadStatus,
+        val home: List<HomeEntry>,
         val rows: List<PanelEntry>
     )
 
     private val entries = mutableMapOf<PanelId, Snapshot>()
 
-    fun read(id: PanelId, state: BrowserState): List<PanelEntry> {
+    fun read(id: PanelId, state: BrowserState, home: List<HomeEntry> = emptyList()): List<PanelEntry> {
         val panel = state.panel(id)
+        val homeRows = if (panel.location == BrowserLocation.Home) home else emptyList()
         val old = entries[id]
         if (old != null && old.location == panel.location && old.status == panel.status &&
-            old.files === panel.files && old.volumes === state.volumes && old.volumeStatus == state.volumeStatus
+            old.files === panel.files && old.volumes === state.volumes && old.volumeStatus == state.volumeStatus && old.home === homeRows
         ) return old.rows
 
-        val rows = panel.entries(state.volumes, state.volumeStatus)
-        entries[id] = Snapshot(panel.location, panel.status, panel.files, state.volumes, state.volumeStatus, rows)
+        val rows = panel.entries(state.volumes, state.volumeStatus, homeRows)
+        entries[id] = Snapshot(panel.location, panel.status, panel.files, state.volumes, state.volumeStatus, homeRows, rows)
         return rows
     }
 }

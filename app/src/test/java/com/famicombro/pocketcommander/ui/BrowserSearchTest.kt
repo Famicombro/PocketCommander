@@ -2,11 +2,14 @@ package com.famicombro.pocketcommander.ui
 
 import androidx.compose.ui.text.input.TextFieldValue
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
+import com.famicombro.pocketcommander.filesystem.SharedVolume
 import com.famicombro.pocketcommander.filesystem.resolveWithinRoot
 import com.famicombro.pocketcommander.model.DocumentResource
 import com.famicombro.pocketcommander.model.FileItem
 import com.famicombro.pocketcommander.model.LocalResource
 import java.nio.file.Files
+import java.io.File
+import java.io.FileNotFoundException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
@@ -23,6 +26,70 @@ class BrowserSearchTest {
     @get:Rule val temporary = TemporaryFolder()
     private val root = BrowserLocation.Private()
     private val nested = root.copy(segments = listOf("Games"))
+
+    @Test
+    fun homeScopeUsesMountedRootsAndKeepsResultsInTheOriginalPanel() = runBlocking {
+        val device = SharedVolume(File("device"), "Device", false, true)
+        val usb = SharedVolume(File("usb"), "USB", false, false)
+        val card = SharedVolume(File("sd"), "SD", false, false)
+        val backup = SharedVolume(File("backup"), "USB backup", false, false)
+        val deviceRoot = BrowserLocation.Shared(device)
+        val usbRoot = BrowserLocation.Shared(usb)
+        val cardRoot = BrowserLocation.Shared(card)
+        val backupRoot = BrowserLocation.Shared(backup)
+        val entries = listOf("primary" to deviceRoot, "sd" to cardRoot, "usb" to usbRoot).map { (id, location) ->
+            HomeEntry(id, HomeGroup.DRIVES, id, 0, location)
+        }
+        val options = searchScopeOptions(entries, listOf(device, usb, usb, backup), "All")
+        assertTrue(options.single { it.id == "sd" }.roots.isEmpty())
+        assertEquals(listOf(deviceRoot, usbRoot, backupRoot), options.last().roots)
+
+        val match = local("game.zip")
+        val distinctMatch = FileItem(LocalResource("backup/game.zip", "game.zip", false, null, null, null))
+        val browser = BrowserViewModel(
+            readDirectory = { Result.success(emptyList()) },
+            readSearchDirectory = { location ->
+                when (location) {
+                    deviceRoot -> Result.success(listOf(match, match))
+                    usbRoot -> Result.failure(FileNotFoundException())
+                    backupRoot -> Result.success(listOf(match, distinctMatch))
+                    else -> error("Unexpected search root: $location")
+                }
+            },
+            discoverVolumes = { listOf(device, usb, backup) },
+            checkAccess = { SharedAccessStatus.ALLOWED },
+            hasSafAccess = { false },
+            testScope = this
+        )
+        browser.navigate(PanelId.FIRST, root)
+        browser.navigate(PanelId.SECOND, BrowserLocation.Home)
+        browser.activate(PanelId.SECOND)
+        yield()
+        val original = browser.state.value
+        assertTrue(browser.openSearch())
+        val cancelled = browser.search.session as SearchSession.Scope
+        browser.search.close()
+        browser.search.chooseScope(cancelled, options.last().roots)
+        assertNull(browser.search.session)
+        assertEquals(original, browser.state.value)
+
+        assertTrue(browser.openSearch())
+        val scope = browser.search.session as SearchSession.Scope
+        browser.search.chooseScope(scope, options.first { it.id == "sd" }.roots)
+        assertSame(scope, browser.search.session)
+        browser.search.chooseScope(scope, options.last().roots)
+        val draft = browser.search.session as SearchSession.Draft
+        draft.value = TextFieldValue("game")
+        browser.submitSearch(draft)
+        val results = browser.search.session as SearchSession.Results
+        withTimeout(3_000) { while (results.searching) yield() }
+        assertEquals(PanelId.SECOND, results.panel)
+        assertTrue(results.fromHome)
+        assertEquals(listOf(SearchMatch(match, deviceRoot), SearchMatch(distinctMatch, backupRoot)), results.matches)
+        assertEquals(3, results.visited)
+        assertEquals(1, results.unreadable)
+        assertEquals(original, browser.state.value)
+    }
 
     @Test
     fun localSearchMatchesNamesAndExtensionsAndReportsUnreadableFolders() = runBlocking {

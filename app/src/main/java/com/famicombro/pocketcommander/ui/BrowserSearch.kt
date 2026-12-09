@@ -39,14 +39,20 @@ internal data class SearchBatch(
 internal fun searchFiles(
     root: BrowserLocation, query: String, recursive: Boolean,
     readDirectory: suspend (BrowserLocation) -> Result<List<FileItem>>
+) = searchFiles(listOf(root), query, recursive, readDirectory)
+
+internal fun searchFiles(
+    roots: List<BrowserLocation>, query: String, recursive: Boolean,
+    readDirectory: suspend (BrowserLocation) -> Result<List<FileItem>>
 ) = flow {
-    val pending = ArrayDeque<BrowserLocation>().apply { add(root) }
+    val pending = ArrayDeque(roots.asReversed())
     val visitedLocations = hashSetOf<Any>()
+    val seenMatches = hashSetOf<String>()
     val matches = mutableListOf<SearchMatch>()
     var visited = 0
     var unreadable = 0
     val term = query.trim()
-    require(root != BrowserLocation.Volumes && term.isNotEmpty())
+    require(roots.isNotEmpty() && roots.none { it == BrowserLocation.Home || it == BrowserLocation.Volumes } && term.isNotEmpty())
     val extension = term.takeIf { it.startsWith("*.") && it.length > 2 }?.drop(1)
 
     suspend fun publish() {
@@ -74,7 +80,7 @@ internal fun searchFiles(
             currentCoroutineContext().ensureActive()
             val matchesQuery = if (extension == null) item.name.contains(term, ignoreCase = true)
                 else !item.isDirectory && item.name.endsWith(extension, ignoreCase = true)
-            if (matchesQuery) {
+            if (matchesQuery && seenMatches.add(item.resource.id)) {
                 matches.add(SearchMatch(item, directory))
                 if (matches.size == 64) publish()
             }
@@ -86,14 +92,24 @@ internal fun searchFiles(
 }
 
 internal sealed interface SearchSession {
-    class Draft(val panel: PanelId, val root: BrowserLocation) : SearchSession {
+    class Scope(val panel: PanelId) : SearchSession {
+        var focusedId by mutableStateOf<String?>(null)
+    }
+
+    class Draft(val panel: PanelId, val roots: List<BrowserLocation>, val fromHome: Boolean = false) : SearchSession {
         var value by mutableStateOf(TextFieldValue())
         var recursive by mutableStateOf(false)
         var invalid by mutableStateOf(false)
         var confirmFocused by mutableStateOf(true)
     }
 
-    class Results(val panel: PanelId, val root: BrowserLocation, val query: String, val recursive: Boolean) : SearchSession {
+    class Results(
+        val panel: PanelId, val roots: List<BrowserLocation>, val query: String,
+        val recursive: Boolean, val fromHome: Boolean = false
+    ) : SearchSession {
+        constructor(panel: PanelId, root: BrowserLocation, query: String, recursive: Boolean) :
+            this(panel, listOf(root), query, recursive)
+
         val matches = mutableStateListOf<SearchMatch>()
         var visited by mutableIntStateOf(0)
         var unreadable by mutableIntStateOf(0)
@@ -181,7 +197,16 @@ internal class BrowserSearch(private val readDirectory: suspend (BrowserLocation
     private var job: Job? = null
 
     fun open(panel: PanelId, root: BrowserLocation) {
-        if (session == null && root != BrowserLocation.Volumes) session = SearchSession.Draft(panel, root)
+        if (session != null) return
+        when (root) {
+            BrowserLocation.Home -> session = SearchSession.Scope(panel)
+            BrowserLocation.Volumes -> Unit
+            else -> session = SearchSession.Draft(panel, listOf(root))
+        }
+    }
+
+    fun chooseScope(selection: SearchSession.Scope, roots: List<BrowserLocation.Shared>) {
+        if (session === selection && roots.isNotEmpty()) session = SearchSession.Draft(selection.panel, roots, fromHome = true)
     }
 
     fun submit(draft: SearchSession.Draft, scope: CoroutineScope) {
@@ -191,7 +216,7 @@ internal class BrowserSearch(private val readDirectory: suspend (BrowserLocation
             draft.invalid = true
             return
         }
-        val results = SearchSession.Results(draft.panel, draft.root, term, draft.recursive)
+        val results = SearchSession.Results(draft.panel, draft.roots, term, draft.recursive, draft.fromHome)
         session = results
         scan(results, scope, refresh = false)
     }
@@ -212,12 +237,10 @@ internal class BrowserSearch(private val readDirectory: suspend (BrowserLocation
         job?.cancel()
         results.searching = true
         job = scope.launch {
-            val seen = hashSetOf<String>()
             val refreshed = mutableListOf<SearchMatch>()
-            searchFiles(results.root, results.query, results.recursive, readDirectory).flowOn(Dispatchers.Default).collect { batch ->
+            searchFiles(results.roots, results.query, results.recursive, readDirectory).flowOn(Dispatchers.Default).collect { batch ->
                 if (session !== results) return@collect
-                val additions = batch.matches.filter { seen.add(it.id) }
-                if (refresh) refreshed.addAll(additions) else results.matches.addAll(additions)
+                if (refresh) refreshed.addAll(batch.matches) else results.matches.addAll(batch.matches)
                 results.visited = batch.visited
                 results.unreadable = batch.unreadable
             }

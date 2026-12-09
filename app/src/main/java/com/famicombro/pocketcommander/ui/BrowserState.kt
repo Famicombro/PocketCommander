@@ -22,6 +22,7 @@ internal fun showTwoPanels(mode: DisplayMode, widthDp: Float, heightDp: Float): 
 internal data class SafFolder(val id: String, val name: String)
 
 internal sealed interface BrowserLocation {
+    data object Home : BrowserLocation
     data object Volumes : BrowserLocation
     data class Private(val segments: List<String> = emptyList()) : BrowserLocation
     data class Archive(val source: OperationSource, val segments: List<String> = emptyList()) : BrowserLocation
@@ -35,17 +36,17 @@ internal sealed interface BrowserLocation {
     }
 
     fun parent(): BrowserLocation? = when (this) {
-        Volumes -> null
+        Home, Volumes -> null
         is Private -> if (segments.isEmpty()) null else copy(segments = segments.dropLast(1))
         is Archive -> if (segments.isEmpty()) source.parent else copy(segments = segments.dropLast(1))
-        is Shared -> if (segments.isEmpty()) Volumes else copy(segments = segments.dropLast(1))
-        is Saf -> if (folders.isEmpty()) null else copy(folders = folders.dropLast(1))
+        is Shared -> if (segments.isEmpty()) Home else copy(segments = segments.dropLast(1))
+        is Saf -> if (folders.isEmpty()) Home else copy(folders = folders.dropLast(1))
     }
 
     fun child(item: FileItem): BrowserLocation? {
         if (!item.isDirectory) return null
         return when (this) {
-            Volumes -> null
+            Home, Volumes -> null
             is Private -> copy(segments = segments + item.name)
             is Archive -> copy(segments = segments + item.name)
             is Shared -> copy(segments = segments + item.name)
@@ -58,6 +59,9 @@ internal sealed interface BrowserLocation {
         }
     }
 }
+
+internal fun BrowserLocation?.isHomeRoot(): Boolean =
+    this is BrowserLocation.Shared && segments.isEmpty() || this is BrowserLocation.Saf && folders.isEmpty()
 
 internal data class ListPosition(val firstVisibleId: String, val offset: Int)
 

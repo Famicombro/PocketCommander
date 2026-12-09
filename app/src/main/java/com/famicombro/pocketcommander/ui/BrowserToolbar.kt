@@ -37,6 +37,7 @@ import androidx.compose.ui.res.stringResource
 private data class ToolbarAction(val item: ToolbarItem, val label: Int, val icon: Int)
 
 private val toolbarActions = listOf(
+    ToolbarAction(ToolbarItem.HOME, R.string.home_title, R.drawable.ic_home),
     ToolbarAction(ToolbarItem.FAVORITES, R.string.favorite_menu, R.drawable.ic_favorite_star),
     ToolbarAction(ToolbarItem.SEARCH, R.string.browser_search, R.drawable.ic_toolbar_search),
     ToolbarAction(ToolbarItem.DISPLAY, R.string.browser_display, R.drawable.ic_toolbar_display),
@@ -96,13 +97,17 @@ internal fun BrowserToolbar(
         }
 
         Column {
-            if (width >= targetWidth * 4 + 96.dp) {
+            if (width >= targetWidth * toolbarActions.size + 96.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     actions(toolbarActions, Modifier.weight(1f))
                     panels()
                 }
             } else {
-                val columns = if (width >= targetWidth * 4) 4 else 2
+                val columns = when {
+                    width >= targetWidth * toolbarActions.size -> toolbarActions.size
+                    width >= targetWidth * 3 -> 3
+                    else -> 2
+                }
                 toolbarActions.chunked(columns).forEach { actions(it, Modifier.fillMaxWidth()) }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { panels() }
             }

@@ -24,6 +24,7 @@ import com.famicombro.pocketcommander.input.InputMode
 import com.famicombro.pocketcommander.ui.InputDiagnosticsScreen
 import com.famicombro.pocketcommander.ui.InputSettingsScreen
 import com.famicombro.pocketcommander.ui.BrowserLocation
+import com.famicombro.pocketcommander.ui.BrowserStartupPreferences
 import com.famicombro.pocketcommander.ui.BrowserViewModel
 import com.famicombro.pocketcommander.ui.FileManagerScreen
 import com.famicombro.pocketcommander.ui.PanelSortPreferences
@@ -47,7 +48,7 @@ class MainActivity : ComponentActivity() {
                         is BrowserLocation.Shared ->
                             files.listSharedDirectory(access, location.volume, location.segments, followLinks)
                         is BrowserLocation.Saf -> files.listSafDirectory(location.treeUri.toUri(), location.documentId)
-                        BrowserLocation.Volumes -> error("The volume list is not a directory")
+                        BrowserLocation.Home, BrowserLocation.Volumes -> error("A virtual location is not a directory")
                     }
                 return BrowserViewModel(
                     readDirectory = { read(it, followLinks = true) },
@@ -55,7 +56,8 @@ class MainActivity : ComponentActivity() {
                     discoverVolumes = access::volumes,
                     checkAccess = access::status,
                     hasSafAccess = { files.hasSafAccess(it.treeUri.toUri()) },
-                    sortPreferences = PanelSortPreferences(context)
+                    sortPreferences = PanelSortPreferences(context),
+                    startup = BrowserStartupPreferences(context)
                 ) as T
             }
         })[BrowserViewModel::class.java]
