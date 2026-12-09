@@ -59,6 +59,7 @@ internal enum class ContextCommand(val label: Int) {
     RENAME(R.string.context_rename),
     PROPERTIES(R.string.context_properties),
     SELECT_ALL(R.string.context_select_all),
+    SELECT_EXTENSION(R.string.hotkey_select_extension),
     CLEAR_SELECTION(R.string.context_clear_selection),
     OPEN_WITH(R.string.context_open_with),
     ADD_FAVORITE(R.string.favorite_add_context),
@@ -85,6 +86,7 @@ internal enum class ContextCommand(val label: Int) {
         RENAME -> R.drawable.ic_context_rename
         PROPERTIES -> R.drawable.ic_context_info
         SELECT_ALL -> R.drawable.ic_context_select_all
+        SELECT_EXTENSION -> R.drawable.ic_context_select_extension
         CLEAR_SELECTION -> R.drawable.ic_context_clear_selection
         OPEN_WITH -> R.drawable.ic_context_open_with
         DELETE -> R.drawable.ic_context_delete
@@ -133,7 +135,8 @@ internal data class ContextMenuState(
     val insideArchive: Boolean = false,
     val archiveActions: List<ContextCommand> = emptyList(),
     val archiveSubmenu: Boolean = false,
-    val canAddFavorite: Boolean = false
+    val canAddFavorite: Boolean = false,
+    val canSelectExtension: Boolean = false
 ) {
     val commands: List<ContextCommand> get() = if (archiveSubmenu) archiveActions else ContextCommand.entries.filter {
         if (insideArchive && it !in listOf(ContextCommand.ARCHIVER, ContextCommand.PROPERTIES,
@@ -143,6 +146,7 @@ internal data class ContextMenuState(
             ContextCommand.PASTE, ContextCommand.CREATE_FOLDER, ContextCommand.QUICK_FOLDERS -> !searchResults
             ContextCommand.GO_TO_FOLDER -> searchResults
             ContextCommand.ADD_FAVORITE -> !searchResults && canAddFavorite
+            ContextCommand.SELECT_EXTENSION -> canSelectExtension
             ContextCommand.ARCHIVER -> archiveActions.isNotEmpty()
             else -> it.ordinal < ContextCommand.ZIP_CREATE.ordinal
         }
@@ -154,6 +158,7 @@ internal data class ContextMenuState(
         }
         return when (command) {
             ContextCommand.SELECT_ALL -> canSelectAll
+            ContextCommand.SELECT_EXTENSION -> canSelectExtension
             ContextCommand.CLEAR_SELECTION -> subject is ContextSubject.Selection
             ContextCommand.CREATE_FOLDER -> !searchResults && (practice || canCreate)
             ContextCommand.PASTE, ContextCommand.QUICK_FOLDERS -> !searchResults && (practice || command.implemented)

@@ -24,6 +24,7 @@ internal class AndroidInputAdapter(
     private val manager = context.getSystemService(InputManager::class.java)
     private val store = InputBindingStore(context)
     var browserHandler: ((InputAction) -> Boolean)? = null
+    var browserHotkeyHandler: ((HotkeyAction) -> Boolean)? = null
     var onSelectionEnded: (() -> Unit)? = null
     var onSelectionHeld: (() -> Unit)?
         get() = router.onSelectionHeld
@@ -58,6 +59,7 @@ internal class AndroidInputAdapter(
     }
     init {
         router.settingsNavigation = true
+        router.onHotkey = { browserHotkeyHandler?.invoke(it) == true }
         router.onPhysicalReleased = { press ->
             if (candidate == press) {
                 candidateReleased = true
@@ -220,6 +222,11 @@ internal class AndroidInputAdapter(
 
     fun resetLayout(profile: ControllerProfile) = save(layout.reset(profile))
 
+    fun assignHotkey(profile: ControllerProfile, hotkey: Hotkey, action: HotkeyAction?) =
+        save(layout.assignHotkey(profile, hotkey, action))
+
+    fun resetHotkeys(profile: ControllerProfile) = save(layout.resetHotkeys(profile))
+
     fun closeDiagnostics() = show(diagnosticsReturn)
 
     fun traceEvent(details: () -> String) {
@@ -305,7 +312,8 @@ internal class AndroidInputAdapter(
             InputResult(false, null)
         }
         val hardwareKey = BackKeyPair.HardwareKey(event.deviceId, event.scanCode, event.eventTime)
-        if (result.consumed && result.action == InputAction.BACK && down && event.repeatCount == 0 &&
+        if (result.consumed && (result.action == InputAction.BACK || result.action == null && event.keyCode == KeyEvent.KEYCODE_BUTTON_B) &&
+            down && event.repeatCount == 0 &&
             mode != InputMode.LEARNING
         ) {
             backPair.remember(hardwareKey)

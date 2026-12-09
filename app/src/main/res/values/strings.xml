@@ -1,4 +1,12 @@
 <resources>
+    <string name="hotkey_settings">Горячие клавиши</string>
+    <string name="hotkey_toggle_panels">Одна / две панели</string>
+    <string name="hotkey_quick_copy">Быстрое копирование</string>
+    <string name="hotkey_quick_move">Быстрое перемещение</string>
+    <string name="hotkey_select_extension">Выделить по расширению</string>
+    <string name="hotkey_reset">Восстановить стандартные горячие клавиши</string>
+    <string name="hotkey_offline_profile">Сохранённый профиль</string>
+    <string name="hotkey_trigger_tap">Обычное назначение %1$s выполняется при отпускании без комбинации.</string>
     <string name="home_title">Главная страница</string>
     <string name="home_drives">Накопители</string>
     <string name="home_system">Системные папки</string>

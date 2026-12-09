@@ -18,16 +18,20 @@ import com.famicombro.pocketcommander.input.InputAction
 import com.famicombro.pocketcommander.input.InputBinding
 import com.famicombro.pocketcommander.input.InputLayout
 import com.famicombro.pocketcommander.input.InputMode
+import com.famicombro.pocketcommander.input.Hotkey
+import com.famicombro.pocketcommander.input.HotkeyAction
+import com.famicombro.pocketcommander.input.HotkeyModifier
 import com.famicombro.pocketcommander.input.defaultBindings
 import com.famicombro.pocketcommander.input.keyboardBindings
 
-private enum class SettingsPage { HOME, LAYOUT, PROFILES, EDIT, RESTORE_ONE, RESET }
+private enum class SettingsPage { HOME, LAYOUT, PROFILES, EDIT, RESTORE_ONE, RESET, HOTKEYS, HOTKEY_EDIT, HOTKEY_RESET }
 
 @Composable
 internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier = Modifier) {
     var page by remember { mutableStateOf(SettingsPage.HOME) }
     var selected by remember { mutableStateOf<ControllerProfile?>(null) }
     var edit by remember { mutableStateOf<InputAction?>(null) }
+    var hotkeyEdit by remember { mutableStateOf<Hotkey?>(null) }
     var draft by remember { mutableStateOf<BindingDraft?>(null) }
     val devices = input.devices
     val controller = devices.firstOrNull { it.profile == selected }
@@ -99,6 +103,10 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                 draft = BindingDraft(controller.profile, controller.keyboard, input.layout)
             })
             add(ControlOption("Раскладка кнопок") { page = SettingsPage.LAYOUT })
+            add(ControlOption(stringResource(R.string.hotkey_settings)) {
+                selected = profile
+                page = SettingsPage.HOTKEYS
+            })
             add(ControlOption("Проверка управления") { input.startPractice(null) })
             add(ControlOption("Профили контроллеров") { page = SettingsPage.PROFILES })
             if (profile != null) add(ControlOption(stringResource(R.string.input_reset)) { page = SettingsPage.RESET })
@@ -113,7 +121,7 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                     page = SettingsPage.HOME
                 })
             }
-            val offline = input.layout.snapshots().keys.filter { saved -> devices.none { it.profile == saved } }
+            val offline = input.layout.profileIds().filter { saved -> devices.none { it.profile == saved } }
             offline.forEachIndexed { index, saved ->
                 add(ControlOption("Сохранённый профиль ${index + 1}", "Устройство отключено") {
                     selected = saved
@@ -169,6 +177,48 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
             })
             add(ControlOption(stringResource(android.R.string.cancel)) { page = SettingsPage.HOME })
         }
+        SettingsPage.HOTKEYS -> buildList {
+            add(ControlOption(controller?.name ?: if (profile == null) stringResource(R.string.input_no_device)
+                else stringResource(R.string.hotkey_offline_profile)))
+            for (modifier in HotkeyModifier.entries) {
+                add(ControlOption(modifier.name))
+                if (profile != null && input.layout.overrides(profile).values.any { it?.modifier() == modifier }) {
+                    add(ControlOption(stringResource(R.string.hotkey_trigger_tap, modifier.name)))
+                }
+                for (hotkey in Hotkey.all.filter { it.modifier == modifier }) {
+                    val action = input.layout.hotkeyAction(profile, hotkey)
+                    val label = stringResource(action?.label ?: R.string.input_unassigned)
+                    add(ControlOption(hotkey.label, label, if (profile == null || keyboard) null else ({
+                        hotkeyEdit = hotkey
+                        page = SettingsPage.HOTKEY_EDIT
+                    })))
+                }
+            }
+            if (profile != null && !keyboard) {
+                add(ControlOption(stringResource(R.string.hotkey_reset)) { page = SettingsPage.HOTKEY_RESET })
+            }
+        }
+        SettingsPage.HOTKEY_EDIT -> buildList {
+            val hotkey = hotkeyEdit
+            if (profile != null && hotkey != null) {
+                for (action in HotkeyAction.entries + listOf(null)) {
+                    val label = stringResource(action?.label ?: R.string.input_unassigned)
+                    val assigned = input.layout.hotkeyAction(profile, hotkey) == action
+                    add(ControlOption(if (assigned) "✓ $label" else label) {
+                        input.assignHotkey(profile, hotkey, action)
+                        page = SettingsPage.HOTKEYS
+                    })
+                }
+            }
+            add(ControlOption(stringResource(android.R.string.cancel)) { page = SettingsPage.HOTKEYS })
+        }
+        SettingsPage.HOTKEY_RESET -> buildList {
+            if (profile != null) add(ControlOption(stringResource(R.string.input_confirm_reset)) {
+                input.resetHotkeys(profile)
+                page = SettingsPage.HOTKEYS
+            })
+            add(ControlOption(stringResource(android.R.string.cancel)) { page = SettingsPage.HOTKEYS })
+        }
     }
 
     val title = when (page) {
@@ -178,12 +228,16 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
         SettingsPage.RESET -> stringResource(R.string.input_reset)
         SettingsPage.RESTORE_ONE -> "Стандартное назначение"
         SettingsPage.EDIT -> if (selectedAction != null) stringResource(selectedAction.label) else "Назначение"
+        SettingsPage.HOTKEYS -> stringResource(R.string.hotkey_settings)
+        SettingsPage.HOTKEY_EDIT -> hotkeyEdit?.label ?: stringResource(R.string.hotkey_settings)
+        SettingsPage.HOTKEY_RESET -> stringResource(R.string.hotkey_reset)
     }
     ControlList(input, title, options, onBack = {
         when (page) {
             SettingsPage.HOME -> input.show(InputMode.BROWSER)
             SettingsPage.EDIT -> page = SettingsPage.LAYOUT
             SettingsPage.RESTORE_ONE -> page = SettingsPage.EDIT
+            SettingsPage.HOTKEY_EDIT, SettingsPage.HOTKEY_RESET -> page = SettingsPage.HOTKEYS
             else -> page = SettingsPage.HOME
         }
     }, modifier = modifier)

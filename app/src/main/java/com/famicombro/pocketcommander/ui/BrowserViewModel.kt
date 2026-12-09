@@ -323,6 +323,17 @@ internal class BrowserViewModel(
         load(id)
     }
 
+    fun selectByExtension(id: PanelId, itemId: String): Boolean {
+        val panel = state.value.panel(id)
+        if (!panel.canSelectByExtension(itemId)) return false
+        val extension = panel.files.first { it.resource.id == itemId }.fileExtension()
+        val ids = panel.files.filter { it.fileExtension()?.equals(extension, ignoreCase = true) == true }
+            .mapTo(mutableSetOf()) { it.resource.id }
+        endSelectionHold()
+        update(id, panel.copy(selectedIds = ids))
+        return true
+    }
+
     fun moveCursor(rows: List<PanelEntry>, delta: Int) {
         val id = state.value.active
         val panel = state.value.panel(id)

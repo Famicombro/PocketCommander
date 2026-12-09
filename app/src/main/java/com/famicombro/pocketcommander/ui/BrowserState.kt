@@ -10,6 +10,16 @@ internal enum class PanelId(val number: Int) { FIRST(1), SECOND(2) }
 
 internal enum class DisplayMode { AUTO, SINGLE, DUAL }
 
+internal fun PanelState.canSelectByExtension(itemId: String?): Boolean =
+    status == ReadStatus.READY &&
+        (location is BrowserLocation.Shared || location is BrowserLocation.Saf || location is BrowserLocation.Private) &&
+        files.firstOrNull { it.resource.id == itemId }?.fileExtension() != null
+
+internal fun FileItem.fileExtension(): String? {
+    val dot = name.lastIndexOf('.')
+    return if (!isDirectory && dot > 0 && dot < name.lastIndex) name.substring(dot + 1) else null
+}
+
 internal fun showTwoPanels(mode: DisplayMode, widthDp: Float, heightDp: Float): Boolean {
     val hasRoom = widthDp >= 648f && heightDp > 0f
     return hasRoom && when (mode) {

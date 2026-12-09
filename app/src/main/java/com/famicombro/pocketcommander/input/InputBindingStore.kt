@@ -22,18 +22,22 @@ internal class InputBindingStore(context: Context) {
     companion object {
         fun encode(layout: InputLayout): String {
             val profiles = JSONArray()
-            layout.snapshots().forEach { (profile, overrides) ->
+            layout.profileIds().forEach { profile ->
                 val actions = JSONObject()
-                overrides.forEach { (action, binding) ->
+                layout.overrides(profile).forEach { (action, binding) ->
                     val value = binding?.let {
                         JSONObject().put("source", it.source).put("key", it.key).put("scan", it.scan)
                             .put("axis", it.axis).put("direction", it.direction)
                     }
                     actions.put(action.name, value ?: JSONObject.NULL)
                 }
+                val hotkeys = JSONObject()
+                encodeHotkeys(layout.hotkeyOverrides(profile)).forEach { (key, action) ->
+                    hotkeys.put(key, action ?: JSONObject.NULL)
+                }
                 profiles.put(
                     JSONObject().put("descriptor", profile.descriptor).put("vendor", profile.vendor)
-                        .put("product", profile.product).put("actions", actions)
+                        .put("product", profile.product).put("actions", actions).put("hotkeys", hotkeys)
                 )
             }
             return JSONObject().put("version", 1).put("profiles", profiles).toString()
@@ -45,6 +49,7 @@ internal class InputBindingStore(context: Context) {
                 val root = JSONObject(json)
                 require(root.getInt("version") == 1)
                 val entries = root.getJSONArray("profiles")
+                val hotkeys = mutableMapOf<ControllerProfile, Map<Hotkey, HotkeyAction?>>()
                 val profiles = buildMap {
                     for (i in 0 until entries.length()) {
                         val data = entries.getJSONObject(i)
@@ -65,9 +70,15 @@ internal class InputBindingStore(context: Context) {
                         })
                         require(profile !in this)
                         put(profile, decoded)
+                        val chords = data.optJSONObject("hotkeys")
+                        if (chords != null) {
+                            hotkeys[profile] = decodeHotkeys(chords.keys().asSequence().associateWith { key ->
+                                if (chords.isNull(key)) null else chords.optString(key)
+                            })
+                        }
                     }
                 }
-                InputLayout(profiles)
+                InputLayout(profiles, hotkeys)
             } catch (_: JSONException) {
                 InputLayout()
             } catch (_: IllegalArgumentException) {
@@ -90,8 +101,8 @@ internal class InputBindingStore(context: Context) {
 }
 
 internal val supportedAxes = setOf(
+    android.view.MotionEvent.AXIS_LTRIGGER, android.view.MotionEvent.AXIS_RTRIGGER,
     android.view.MotionEvent.AXIS_HAT_X, android.view.MotionEvent.AXIS_HAT_Y,
     android.view.MotionEvent.AXIS_X, android.view.MotionEvent.AXIS_Y,
-    android.view.MotionEvent.AXIS_Z, android.view.MotionEvent.AXIS_RZ,
-    android.view.MotionEvent.AXIS_LTRIGGER, android.view.MotionEvent.AXIS_RTRIGGER
+    android.view.MotionEvent.AXIS_Z, android.view.MotionEvent.AXIS_RZ
 )

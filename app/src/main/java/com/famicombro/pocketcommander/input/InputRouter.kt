@@ -19,7 +19,10 @@ internal class InputRouter(
         val consumed: Boolean,
         var nextRepeat: Long?,
         val executed: Boolean = false,
-        var dualRepresentation: Boolean = false
+        var dualRepresentation: Boolean = false,
+        val modifier: HotkeyModifier? = null,
+        var modifierTapContext: Long? = null,
+        val route: String = "held"
     )
 
     private data class Released(val press: InputPress, val consumed: Boolean, val time: Long)
@@ -31,6 +34,7 @@ internal class InputRouter(
     var onPhysicalReleased: ((InputPress) -> Unit)? = null
     var onActionReleased: ((InputAction) -> Unit)? = null
     var onSelectionHeld: (() -> Unit)? = null
+    var onHotkey: ((HotkeyAction) -> Boolean)? = null
     var selectionAt: Long? = null
         private set
     var mode: InputMode = InputMode.BROWSER
@@ -54,13 +58,18 @@ internal class InputRouter(
                 if (!active.dualRepresentation) released.add(Released(press, active.consumed, time))
                 notifyRelease(active)
                 onPhysicalReleased?.invoke(active.press)
+                val tap = active.action
+                if (active.modifier != null && active.modifierTapContext == repeatContext &&
+                    tap != null && mode != InputMode.DIAGNOSTICS && hotkeysEnabled() &&
+                    perform(tap) && held.none { it.executed && it.action == tap }
+                ) onActionReleased?.invoke(tap)
             }
-            return InputResult(active.consumed || isolated, active.action, reason = if (down) "held" else "released")
+            return InputResult(active.consumed || isolated, active.action, reason = "released: ${active.route}")
         }
         if (active != null) {
             if (active.press.binding.crossesAxis(press.binding)) active.dualRepresentation = true
             active.bindings.add(press.binding)
-            return InputResult(active.consumed || isolated, active.action, reason = if (down) "held" else "released")
+            return InputResult(active.consumed || isolated, active.action, reason = active.route)
         }
         if (repeat > 0) return InputResult(isolated, action, reason = "platform repeat without ownership")
         val alias = released.lastOrNull {
@@ -69,10 +78,41 @@ internal class InputRouter(
         }
         if (alias != null) {
             released.remove(alias)
-            held.add(Held(press, mutableSetOf(press.binding), action, alias.consumed, null, dualRepresentation = true))
+            val modifier = press.binding.modifier().takeIf { !press.keyboard && hotkeysEnabled() }
+            held.add(Held(press, mutableSetOf(press.binding), action, alias.consumed, null,
+                dualRepresentation = true, modifier = modifier))
             return InputResult(alias.consumed || isolated, action, reason = "equivalent release duplicate")
         }
         cancelSelectionTimer()
+        if (!press.keyboard && hotkeysEnabled()) {
+            val modifier = press.binding.modifier()
+            if (modifier != null) {
+                val alreadyHeld = held.filter { it.press.device == press.device && it.modifier != null }
+                alreadyHeld.forEach { it.modifierTapContext = null }
+                stopRepeating()
+                val route = "modifier $modifier" + (action?.let { " · tap: $it" } ?: "")
+                held.add(Held(press, mutableSetOf(press.binding), action, true, null,
+                    modifier = modifier, modifierTapContext = repeatContext.takeIf { alreadyHeld.isEmpty() },
+                    route = route))
+                return InputResult(true, action, reason = route)
+            }
+            val button = press.binding.hotkeyButton()
+            val modifiers = held.filter { it.press.device == press.device && it.modifier != null }
+            if (button != null && modifiers.isNotEmpty()) {
+                modifiers.forEach { it.modifierTapContext = null }
+                val hotkey = modifiers.singleOrNull()?.modifier?.let { Hotkey(it, button) }
+                val shortcut = hotkey?.let { layout.hotkeyAction(press.profile, it) }
+                val detail = when {
+                    hotkey == null -> "L2 + R2: blocked"
+                    shortcut == null -> "${hotkey.label}: unassigned"
+                    mode == InputMode.DIAGNOSTICS -> "${hotkey.label}: $shortcut (diagnostics)"
+                    mode == InputMode.BROWSER && onHotkey?.invoke(shortcut) == true -> "${hotkey.label}: $shortcut (executed)"
+                    else -> "${hotkey.label}: $shortcut (blocked)"
+                }
+                held.add(Held(press, mutableSetOf(press.binding), null, true, null, route = detail))
+                return InputResult(true, null, reason = detail)
+            }
+        }
 
         val canExecute = when (mode) {
             InputMode.BROWSER, InputMode.PRACTICE -> true
@@ -97,6 +137,8 @@ internal class InputRouter(
         val candidate = if (mode == InputMode.LEARNING && press.profile != null) press else null
         return InputResult(consumed, action, candidate, when { executed -> "executed"; isolated -> "isolated"; action == null -> "unmapped"; else -> "delegated" })
     }
+
+    private fun hotkeysEnabled(): Boolean = mode != InputMode.LEARNING
 
     fun repeat(time: Long) {
         if (mode != InputMode.BROWSER && mode != InputMode.PRACTICE && mode != InputMode.SETTINGS && mode != InputMode.REVIEW && mode != InputMode.DIAGNOSTICS) return

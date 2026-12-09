@@ -24,12 +24,16 @@ internal data class InputBinding(
 
     fun equivalent(other: InputBinding): Boolean = this == other ||
         (dpad != null && dpad == other.dpad) ||
-        (trigger() != null && trigger() == other.trigger())
+        (modifier() != null && modifier() == other.modifier())
 
-    private fun trigger(): Int? = when {
-        axis == MotionEvent.AXIS_LTRIGGER && direction > 0 || axis == -1 && key == KeyEvent.KEYCODE_BUTTON_L2 -> 2
-        axis == MotionEvent.AXIS_RTRIGGER && direction > 0 || axis == -1 && key == KeyEvent.KEYCODE_BUTTON_R2 -> 3
+    fun modifier(): HotkeyModifier? = when {
+        axis == MotionEvent.AXIS_LTRIGGER && direction > 0 || axis == -1 && key == KeyEvent.KEYCODE_BUTTON_L2 -> HotkeyModifier.L2
+        axis == MotionEvent.AXIS_RTRIGGER && direction > 0 || axis == -1 && key == KeyEvent.KEYCODE_BUTTON_R2 -> HotkeyModifier.R2
         else -> null
+    }
+
+    fun hotkeyButton(): HotkeyButton? = HotkeyButton.entries.firstOrNull {
+        it.key == (dpad ?: key.takeIf { axis == -1 })
     }
 
     fun matchesDefault(other: InputBinding): Boolean =
@@ -85,7 +89,10 @@ internal val keyboardBindings = mapOf(
     InputAction.OPEN_APP_MENU to KeyEvent.KEYCODE_F10
 ).mapValues { InputBinding(0, key = it.value) }
 
-internal class InputLayout(private val profiles: Map<ControllerProfile, Map<InputAction, InputBinding?>> = emptyMap()) {
+internal class InputLayout(
+    private val profiles: Map<ControllerProfile, Map<InputAction, InputBinding?>> = emptyMap(),
+    private val hotkeys: Map<ControllerProfile, Map<Hotkey, HotkeyAction?>> = emptyMap()
+) {
     fun overrides(profile: ControllerProfile): Map<InputAction, InputBinding?> = profiles[profile].orEmpty()
 
     fun action(profile: ControllerProfile?, binding: InputBinding, keyboard: Boolean = false): InputAction? {
@@ -99,11 +106,11 @@ internal class InputLayout(private val profiles: Map<ControllerProfile, Map<Inpu
         val changes = overrides(profile).toMutableMap()
         if (conflict != null && conflict != action) changes[conflict] = null
         changes[action] = binding
-        return InputLayout(profiles + (profile to changes))
+        return InputLayout(profiles + (profile to changes), hotkeys)
     }
 
     fun remove(profile: ControllerProfile, action: InputAction): InputLayout =
-        InputLayout(profiles + (profile to (overrides(profile) + (action to null))))
+        InputLayout(profiles + (profile to (overrides(profile) + (action to null))), hotkeys)
 
     fun restoreConflict(profile: ControllerProfile, action: InputAction, keyboard: Boolean): InputAction? {
         val standard = (if (keyboard) keyboardBindings else defaultBindings)[action] ?: return null
@@ -115,13 +122,27 @@ internal class InputLayout(private val profiles: Map<ControllerProfile, Map<Inpu
     fun restore(profile: ControllerProfile, action: InputAction, keyboard: Boolean): InputLayout {
         val changes = (overrides(profile) - action).toMutableMap()
         restoreConflict(profile, action, keyboard)?.let { changes[it] = null }
-        return InputLayout(profiles + (profile to changes))
+        return InputLayout(profiles + (profile to changes), hotkeys)
     }
 
     fun replaceProfile(profile: ControllerProfile, source: InputLayout): InputLayout =
-        InputLayout(profiles + (profile to source.overrides(profile)))
+        InputLayout(profiles + (profile to source.overrides(profile)), hotkeys)
 
-    fun reset(profile: ControllerProfile): InputLayout = InputLayout(profiles - profile)
+    fun reset(profile: ControllerProfile): InputLayout = InputLayout(profiles - profile, hotkeys)
 
     fun snapshots(): Map<ControllerProfile, Map<InputAction, InputBinding?>> = profiles
+
+    fun profileIds(): Set<ControllerProfile> = profiles.keys + hotkeys.keys
+
+    fun hotkeyOverrides(profile: ControllerProfile): Map<Hotkey, HotkeyAction?> = hotkeys[profile].orEmpty()
+
+    fun hotkeyAction(profile: ControllerProfile?, hotkey: Hotkey): HotkeyAction? {
+        val changes = hotkeys[profile].orEmpty()
+        return if (hotkey in changes) changes[hotkey] else hotkey.standard
+    }
+
+    fun assignHotkey(profile: ControllerProfile, hotkey: Hotkey, action: HotkeyAction?): InputLayout =
+        InputLayout(profiles, hotkeys + (profile to (hotkeyOverrides(profile) + (hotkey to action))))
+
+    fun resetHotkeys(profile: ControllerProfile): InputLayout = InputLayout(profiles, hotkeys - profile)
 }
