@@ -73,7 +73,7 @@ internal fun selectionThrough(
 }
 
 internal enum class ToolbarItem {
-    SOURCES, SEARCH, DISPLAY, SETTINGS, FIRST, SECOND;
+    FAVORITES, SEARCH, DISPLAY, SETTINGS, FIRST, SECOND;
 
     fun move(delta: Int): ToolbarItem = entries[(ordinal + delta).coerceIn(0, entries.lastIndex)]
 }

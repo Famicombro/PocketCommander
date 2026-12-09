@@ -61,6 +61,7 @@ internal enum class ContextCommand(val label: Int) {
     SELECT_ALL(R.string.context_select_all),
     CLEAR_SELECTION(R.string.context_clear_selection),
     OPEN_WITH(R.string.context_open_with),
+    ADD_FAVORITE(R.string.favorite_add_context),
     DELETE(R.string.context_delete),
     GO_TO_FOLDER(R.string.context_go_to_folder),
     ARCHIVER(R.string.context_archiver),
@@ -87,6 +88,7 @@ internal enum class ContextCommand(val label: Int) {
         CLEAR_SELECTION -> R.drawable.ic_context_clear_selection
         OPEN_WITH -> R.drawable.ic_context_open_with
         DELETE -> R.drawable.ic_context_delete
+        ADD_FAVORITE -> R.drawable.ic_favorite_star
         GO_TO_FOLDER -> R.drawable.ic_context_go_to_folder
         ARCHIVER -> R.drawable.ic_zip_archive
         ZIP_CREATE -> R.drawable.ic_context_zip_file
@@ -130,7 +132,8 @@ internal data class ContextMenuState(
     val canGoToFolder: Boolean = false,
     val insideArchive: Boolean = false,
     val archiveActions: List<ContextCommand> = emptyList(),
-    val archiveSubmenu: Boolean = false
+    val archiveSubmenu: Boolean = false,
+    val canAddFavorite: Boolean = false
 ) {
     val commands: List<ContextCommand> get() = if (archiveSubmenu) archiveActions else ContextCommand.entries.filter {
         if (insideArchive && it !in listOf(ContextCommand.ARCHIVER, ContextCommand.PROPERTIES,
@@ -139,6 +142,7 @@ internal data class ContextMenuState(
             ContextCommand.CLEAR_SELECTION -> subject is ContextSubject.Selection
             ContextCommand.PASTE, ContextCommand.CREATE_FOLDER, ContextCommand.QUICK_FOLDERS -> !searchResults
             ContextCommand.GO_TO_FOLDER -> searchResults
+            ContextCommand.ADD_FAVORITE -> !searchResults && canAddFavorite
             ContextCommand.ARCHIVER -> archiveActions.isNotEmpty()
             else -> it.ordinal < ContextCommand.ZIP_CREATE.ordinal
         }
@@ -154,6 +158,7 @@ internal data class ContextMenuState(
             ContextCommand.CREATE_FOLDER -> !searchResults && (practice || canCreate)
             ContextCommand.PASTE, ContextCommand.QUICK_FOLDERS -> !searchResults && (practice || command.implemented)
             ContextCommand.GO_TO_FOLDER -> searchResults && canGoToFolder
+            ContextCommand.ADD_FAVORITE -> canAddFavorite && !searchResults && !insideArchive
             ContextCommand.RENAME -> practice || canRename
             ContextCommand.OPEN_WITH -> practice || canOpenWith
             ContextCommand.ARCHIVER -> archiveActions.isNotEmpty() && !archiveSubmenu

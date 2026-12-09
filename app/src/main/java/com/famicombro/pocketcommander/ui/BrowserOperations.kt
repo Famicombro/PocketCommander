@@ -244,6 +244,10 @@ internal class BrowserOperations {
         notice = FileOperationNotice(title, listOf(line), hasIssues = true)
     }
 
+    fun notifySuccess(title: String, line: String) {
+        notice = FileOperationNotice(title, listOf(line), hasIssues = false)
+    }
+
     fun dismissNotice(shown: FileOperationNotice) {
         if (notice === shown) notice = null
     }

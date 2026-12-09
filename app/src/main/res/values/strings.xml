@@ -1,4 +1,22 @@
 <resources>
+    <string name="favorite_folders">Избранные папки</string>
+    <string name="favorite_menu">Избранное</string>
+    <string name="favorite_device">Память устройства</string>
+    <string name="favorite_sd">SD-карта</string>
+    <string name="browser_other">Другое</string>
+    <string name="browser_saf_advanced">SAF (расширенный доступ)</string>
+    <string name="favorite_remove_selected">Удалить выбранное</string>
+    <string name="favorite_add_context">Добавить в избранное</string>
+    <string name="favorite_open">Открыть папку</string>
+    <string name="favorite_rename">Переименовать запись</string>
+    <string name="favorite_remove">Удалить из избранного</string>
+    <string name="favorite_move_up">Переместить вверх</string>
+    <string name="favorite_move_down">Переместить вниз</string>
+    <string name="favorite_name">Название</string>
+    <string name="favorite_name_required">Введите название записи.</string>
+    <string name="favorite_added">Папка добавлена в избранное.</string>
+    <string name="favorite_duplicate">Эта папка уже в избранном.</string>
+    <string name="favorite_unavailable">Папка недоступна</string>
     <string name="app_name">Pocket Commander</string>
     <string name="shared_storage">Общие накопители</string>
     <string name="primary_shared_storage">Внутренний общий накопитель</string>
@@ -13,7 +31,6 @@
     <string name="no_shared_volumes">Нет подключённых общих накопителей.</string>
     <string name="shared_volume_unavailable">Накопитель недоступен. Проверьте подключение и обновите список.</string>
     <string name="read_only_volume">%1$s (только чтение)</string>
-    <string name="choose_storage_folder">Выбрать каталог</string>
     <string name="browser_panel_number">Панель %1$d</string>
     <string name="browser_display">Вид</string>
     <string name="browser_display_panels">Панели</string>
@@ -59,7 +76,6 @@
     <string name="browser_mode_auto">Автоматически</string>
     <string name="browser_mode_single">Одна панель</string>
     <string name="browser_mode_dual">Две панели, если помещаются</string>
-    <string name="browser_sources">Источники</string>
     <string name="browser_private">Каталог приложения</string>
     <string name="browser_history_back">Назад по истории</string>
     <string name="browser_refresh">Обновить</string>

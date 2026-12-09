@@ -306,8 +306,8 @@ class BrowserFileOperationTest {
         compose.onNodeWithText("Закрыть").assertDoesNotExist()
         press(KeyEvent.KEYCODE_BUTTON_R1)
         assertEquals(PanelId.SECOND, browser.state.value.active)
-        compose.onNodeWithContentDescription(compose.activity.getString(R.string.browser_sources)).performClick()
-        compose.onNodeWithText(compose.activity.getString(R.string.choose_storage_folder)).assertExists()
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.favorite_menu)).performClick()
+        compose.onNodeWithText(compose.activity.getString(R.string.favorite_device)).assertExists()
         compose.waitUntil(4_000) { browser.operations.notice == null }
     }
 

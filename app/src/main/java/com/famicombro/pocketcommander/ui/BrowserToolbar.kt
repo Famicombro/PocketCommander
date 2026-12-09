@@ -21,6 +21,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -35,7 +37,7 @@ import androidx.compose.ui.res.stringResource
 private data class ToolbarAction(val item: ToolbarItem, val label: Int, val icon: Int)
 
 private val toolbarActions = listOf(
-    ToolbarAction(ToolbarItem.SOURCES, R.string.browser_sources, R.drawable.ic_toolbar_sources),
+    ToolbarAction(ToolbarItem.FAVORITES, R.string.favorite_menu, R.drawable.ic_favorite_star),
     ToolbarAction(ToolbarItem.SEARCH, R.string.browser_search, R.drawable.ic_toolbar_search),
     ToolbarAction(ToolbarItem.DISPLAY, R.string.browser_display, R.drawable.ic_toolbar_display),
     ToolbarAction(ToolbarItem.SETTINGS, R.string.browser_settings, R.drawable.ic_toolbar_settings)
@@ -48,6 +50,7 @@ internal fun BrowserToolbar(
     panelsEnabled: Boolean,
     showLabels: Boolean,
     folderPicker: Boolean = false,
+    favoriteFocus: FocusRequester? = null,
     onAction: (ToolbarItem) -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -56,8 +59,12 @@ internal fun BrowserToolbar(
         val actions: @Composable (List<ToolbarAction>, Modifier) -> Unit = { group, modifier ->
             Row(modifier, verticalAlignment = Alignment.CenterVertically) {
                 group.forEach { action ->
-                    ToolbarIcon(action, Modifier.weight(1f), focused == action.item, showLabels,
-                        enabled = !folderPicker || (action.item != ToolbarItem.SEARCH && action.item != ToolbarItem.SETTINGS)
+                    val modifier = Modifier.weight(1f)
+                    val button = if (action.item == ToolbarItem.FAVORITES && favoriteFocus != null) {
+                        modifier.focusRequester(favoriteFocus)
+                    } else modifier
+                    ToolbarIcon(action, button, focused == action.item, showLabels,
+                        enabled = !folderPicker || action.item != ToolbarItem.SEARCH
                     ) { onAction(action.item) }
                 }
             }

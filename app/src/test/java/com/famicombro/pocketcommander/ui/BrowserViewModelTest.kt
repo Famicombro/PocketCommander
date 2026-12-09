@@ -21,6 +21,61 @@ class BrowserViewModelTest {
     private fun item(id: String) = FileItem(LocalResource(id, id, true, null, null, null))
 
     @Test
+    fun favoriteOpensInRequestedPanelWithFirstSortedItemAndLeavesOtherPanelIntact() = runBlocking {
+        val folder = BrowserLocation.Private(listOf("favorite"))
+        val other = BrowserLocation.Private(listOf("other"))
+        var favoriteReads = 0
+        val browser = BrowserViewModel(
+            readDirectory = { location ->
+                if (location == folder) {
+                    favoriteReads++
+                    Result.success(listOf(item("z"), item("a")))
+                } else Result.success(listOf(item("stay")))
+            },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this
+        )
+        browser.navigate(first, other)
+        yield()
+        browser.setCursor(first, "file:stay")
+        val untouched = browser.state.value.first
+        browser.openFavorite(second, folder)
+        yield()
+        assertEquals(second, browser.state.value.active)
+        assertEquals("file:a", browser.state.value.second.cursorId)
+        assertEquals(untouched, browser.state.value.first)
+
+        browser.setCursor(second, "file:z")
+        browser.rememberPosition(second, folder, browser.state.value.second.request, ListPosition("file:z", 10))
+        browser.openFavorite(second, folder)
+        assertEquals("file:a", browser.state.value.second.cursorId)
+        assertNull(browser.state.value.second.visit?.position)
+        assertEquals(1, favoriteReads)
+        assertEquals(untouched, browser.state.value.first)
+    }
+
+    @Test
+    fun favoriteUsesParentForEmptySubfolderAndNoCursorForEmptyRoot() = runBlocking {
+        val browser = BrowserViewModel(
+            readDirectory = { Result.success(emptyList()) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this
+        )
+        browser.openFavorite(first, BrowserLocation.Private(listOf("empty")))
+        yield()
+        assertEquals(ReadStatus.READY, browser.state.value.first.status)
+        assertEquals(PanelEntry.Parent.id, browser.state.value.first.cursorId)
+        browser.openFavorite(first, BrowserLocation.Private())
+        yield()
+        assertEquals(ReadStatus.READY, browser.state.value.first.status)
+        assertNull(browser.state.value.first.cursorId)
+    }
+
+    @Test
     fun archivePathsNavigateWithinTheActivePanelAndReturnToTheOriginalDirectory() = runBlocking {
         val directory = BrowserLocation.Private(listOf("Downloads"))
         val archiveItem = FileItem(LocalResource("archive", "test.zip", false, null, null, null))

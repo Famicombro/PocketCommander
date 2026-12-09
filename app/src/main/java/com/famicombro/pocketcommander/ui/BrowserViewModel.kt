@@ -65,7 +65,7 @@ internal class BrowserViewModel(
         if (zipDestination === request) request.browsing = true
     }
 
-    fun createZipFolderBrowser(pickerScope: CoroutineScope): BrowserViewModel {
+    fun createFolderBrowser(pickerScope: CoroutineScope): BrowserViewModel {
         val snapshot = state.value
         return BrowserViewModel(
             readDirectory = { location -> readSearchDirectory(location).map { files -> files.filter { it.isDirectory } } },
@@ -81,13 +81,13 @@ internal class BrowserViewModel(
         }
     }
 
-    fun initializeZipFolderBrowser(picker: BrowserViewModel, request: ZipDestinationRequest) {
+    fun initializeFolderBrowser(picker: BrowserViewModel, fallback: BrowserLocation? = null) {
         val original = state.value
         PanelId.entries.forEach { id ->
             val current = original.panel(id).location
             val target = when (current) {
                 is BrowserLocation.Archive -> current.source.parent
-                null -> if (id == original.active) request.archive.parent else BrowserLocation.Volumes
+                null -> if (id == original.active) fallback ?: BrowserLocation.Volumes else BrowserLocation.Volumes
                 else -> current
             }
             picker.navigate(id, target)
@@ -264,6 +264,25 @@ internal class BrowserViewModel(
 
     fun navigate(id: PanelId, target: BrowserLocation) = navigate(id, target, readDirectory)
 
+    fun openFavorite(id: PanelId, target: BrowserLocation) {
+        endSelectionHold()
+        val snapshot = state.value
+        val panel = snapshot.panel(id)
+        val sameDirectory = panel.location == target
+        val next = if (sameDirectory) panel else panel.navigate(target)
+        val fromStart = next.copy(cursorId = null, visit = next.visit?.copy(position = null, cursorId = null))
+        val ready = sameDirectory && panel.status == ReadStatus.READY
+        mutableState.value = snapshot.copy(active = id).withPanel(id, if (ready) {
+            fromStart.withFirstFavoriteCursor()
+        } else fromStart)
+        if (!ready) load(id, startAtFavoriteCursor = true)
+    }
+
+    private fun PanelState.withFirstFavoriteCursor(): PanelState = copy(
+        cursorId = files.firstOrNull()?.let { PanelEntry.File(it).id }
+            ?: PanelEntry.Parent.id.takeIf { location?.parent() != null }
+    )
+
     private fun navigate(
         id: PanelId, target: BrowserLocation, reader: suspend (BrowserLocation) -> Result<List<FileItem>>
     ) {
@@ -436,7 +455,8 @@ internal class BrowserViewModel(
 
     private fun load(
         id: PanelId, preserveOperationPosition: Boolean = false, matchNames: Boolean = false,
-        reader: suspend (BrowserLocation) -> Result<List<FileItem>> = readDirectory
+        reader: suspend (BrowserLocation) -> Result<List<FileItem>> = readDirectory,
+        startAtFavoriteCursor: Boolean = false
     ) {
         val panel = state.value.panel(id)
         val location = panel.location ?: return
@@ -485,7 +505,8 @@ internal class BrowserViewModel(
                         restored.copy(cursorId = current.cursorId)
                     } else restored
                 }
-            } else loaded)
+            } else if (startAtFavoriteCursor && status == ReadStatus.READY) loaded.withFirstFavoriteCursor()
+            else loaded)
         }
     }
 
