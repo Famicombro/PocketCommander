@@ -19,6 +19,42 @@ import org.junit.Test
 
 class BrowserControlsTest {
     @Test
+    fun cursorKeepsItsVisibleHighlightUntilTheTargetIsLaidOut() {
+        assertEquals("old", cursorHighlight("next", "old", requestedFits = false, previousVisible = true))
+        assertEquals("next", cursorHighlight("next", "old", requestedFits = true, previousVisible = true))
+        assertEquals("next", cursorHighlight("next", "old", requestedFits = false, previousVisible = false))
+        assertNull(cursorHighlight(null, "old", requestedFits = false, previousVisible = true))
+    }
+
+    @Test
+    fun cursorScrollFitsBothEdgesAndHandlesLargeRows() {
+        assertEquals(-8, cursorScrollAdjustment(-8, 48, 0, 240))
+        assertEquals(20, cursorScrollAdjustment(212, 48, 0, 240))
+        assertEquals(0, cursorScrollAdjustment(192, 48, 0, 240))
+        assertEquals(0, cursorScrollAdjustment(-8, 300, 0, 240))
+        assertEquals(20, cursorScrollAdjustment(20, 300, 0, 240))
+        assertEquals(0, cursorArrivalOffset(above = true, viewportSize = 240, estimatedRowSize = 48))
+        assertEquals(-192, cursorArrivalOffset(above = false, viewportSize = 240, estimatedRowSize = 48))
+        assertEquals(0, cursorArrivalOffset(above = false, viewportSize = 240, estimatedRowSize = 300))
+    }
+
+    @Test
+    fun rapidMovementTransfersHighlightToTheLatestTargetInLargeLists() {
+        for (size in listOf(10_000, 50_000)) {
+            for (direction in listOf(-1, 1)) {
+                var previous = if (direction > 0) 4 else size - 5
+                repeat(100) {
+                    val intermediate = requireNotNull(nextCursorIndex(previous, direction, size))
+                    val latest = requireNotNull(nextCursorIndex(intermediate, direction, size))
+                    assertEquals("$previous", cursorHighlight("$intermediate", "$previous", false, true))
+                    assertEquals("$previous", cursorHighlight("$latest", "$previous", false, true))
+                    assertEquals("$latest", cursorHighlight("$latest", "$previous", true, false))
+                    previous = latest
+                }
+            }
+        }
+    }
+    @Test
     fun largeListsReuseIndexedRowsWhenCursorOrSelectionChanges() {
         val cache = PanelEntriesCache()
         val id = PanelId.FIRST

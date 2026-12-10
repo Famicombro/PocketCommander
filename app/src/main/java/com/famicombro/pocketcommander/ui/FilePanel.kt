@@ -146,7 +146,38 @@ internal fun FilePanel(
             var touchAnchor by remember { mutableStateOf<String?>(null) }
             val index = entries.cursorIndex(state.cursorId)
             val renderedCursor = if (index >= 0) index else restoredIndex.coerceAtLeast(0)
-            val highlightedId = rememberUpdatedState(entries.getOrNull(renderedCursor)?.id.takeIf { active })
+            val requestedHighlight by rememberUpdatedState(entries.getOrNull(renderedCursor)?.id.takeIf { active })
+            val followCursor by rememberUpdatedState(active && !inputBlocked && index >= 0)
+            var lastVisibleCursor by remember { mutableStateOf<String?>(null) }
+            val highlightedId = remember(listState) {
+                derivedStateOf {
+                    val target = requestedHighlight
+                    val previous = lastVisibleCursor
+                    if (!followCursor || target == null || target == previous || previous == null) {
+                        target
+                    } else {
+                        val layout = listState.layoutInfo
+                        val row = layout.visibleItemsInfo.firstOrNull { it.key == target }
+                        cursorHighlight(
+                            target, previous,
+                            requestedFits = row != null && cursorScrollAdjustment(
+                                row.offset, row.size, layout.viewportStartOffset, layout.viewportEndOffset
+                            ) == 0,
+                            previousVisible = layout.visibleItemsInfo.any { it.key == previous }
+                        )
+                    }
+                }
+            }
+            LaunchedEffect(listState) {
+                snapshotFlow {
+                    val target = requestedHighlight ?: return@snapshotFlow null
+                    val layout = listState.layoutInfo
+                    val row = layout.visibleItemsInfo.firstOrNull { it.key == target } ?: return@snapshotFlow null
+                    target.takeIf {
+                        cursorScrollAdjustment(row.offset, row.size, layout.viewportStartOffset, layout.viewportEndOffset) == 0
+                    }
+                }.collect { if (it != null) lastVisibleCursor = it }
+            }
             val selectedIds = rememberUpdatedState(state.selectedIds)
             val marqueeAllowed = rememberUpdatedState(marqueeEnabled)
             LaunchedEffect(listState, entries) {
@@ -176,30 +207,23 @@ internal fun FilePanel(
                 if (index < 0) {
                     entries.getOrNull(renderedCursor)?.let { keepCursorVisible(state.cursorId, it.id, state.request) }
                 } else {
-                    val layout = snapshotFlow { listState.layoutInfo }
+                    val target = entries[index].id
+                    var viewport = snapshotFlow { listState.layoutInfo }
                         .first { it.visibleItemsInfo.isNotEmpty() }
-                    var viewport = layout
-                    var row = viewport.visibleItemsInfo.firstOrNull { it.index == index }
+                    var row = viewport.visibleItemsInfo.firstOrNull { it.key == target }
                     if (row == null) {
-                        val page = viewport.visibleItemsInfo.count {
-                            it.offset >= viewport.viewportStartOffset &&
-                                it.offset + it.size <= viewport.viewportEndOffset
-                        }
-                        val start = if (index < listState.firstVisibleItemIndex) index
-                        else (index - (page - 1).coerceAtLeast(0)).coerceAtLeast(0)
-                        listState.scrollToItem(start)
+                        // Anchor at the target itself so the first layout after the move contains it.
+                        val above = index < listState.firstVisibleItemIndex
+                        val offset = cursorArrivalOffset(above, viewport.viewportEndOffset - viewport.viewportStartOffset,
+                            viewport.visibleItemsInfo.last().size)
+                        listState.scrollToItem(index, offset)
                         viewport = listState.layoutInfo
-                        row = viewport.visibleItemsInfo.firstOrNull { it.index == index }
+                        row = viewport.visibleItemsInfo.firstOrNull { it.key == target }
                     }
-                    if (row == null) {
-                        listState.scrollToItem(index)
-                    } else {
-                        val adjustment = when {
-                            row.offset < viewport.viewportStartOffset -> row.offset - viewport.viewportStartOffset
-                            row.offset + row.size > viewport.viewportEndOffset ->
-                                row.offset + row.size - viewport.viewportEndOffset
-                            else -> 0
-                        }
+                    if (row != null) {
+                        val adjustment = cursorScrollAdjustment(
+                            row.offset, row.size, viewport.viewportStartOffset, viewport.viewportEndOffset
+                        )
                         if (adjustment != 0) listState.scrollBy(adjustment.toFloat())
                     }
                 }

@@ -113,6 +113,22 @@ internal fun cursorAfterTouchScroll(
     currentCursor == cursorAtStart && !cursorVisible
 }
 
+internal fun cursorHighlight(
+    requested: String?, previous: String?, requestedFits: Boolean, previousVisible: Boolean
+): String? = if (requested != null && !requestedFits && previousVisible) previous else requested
+
+internal fun cursorScrollAdjustment(rowTop: Int, rowSize: Int, viewportTop: Int, viewportBottom: Int): Int {
+    val rowBottom = rowTop + rowSize
+    return when {
+        rowTop < viewportTop && rowBottom > viewportBottom -> 0
+        rowTop < viewportTop -> rowTop - viewportTop
+        rowBottom > viewportBottom -> minOf(rowBottom - viewportBottom, rowTop - viewportTop)
+        else -> 0
+    }
+}
+
+internal fun cursorArrivalOffset(above: Boolean, viewportSize: Int, estimatedRowSize: Int): Int =
+    if (above) 0 else -(viewportSize - estimatedRowSize).coerceAtLeast(0)
 
 internal class PanelEntriesCache {
     private data class Snapshot(
