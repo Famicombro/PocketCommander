@@ -915,6 +915,9 @@ private fun FileExplorerContent(
                 MenuChoice(R.string.browser_show_hidden, selected = snapshot.showHiddenFiles, toggle = true) {
                     input.cancelSelectionTimer()
                     browser.setShowHiddenFiles(!browser.state.value.showHiddenFiles)
+                },
+                MenuChoice(R.string.browser_show_dates, selected = snapshot.showDates, toggle = true) {
+                    browser.setShowDates(!browser.state.value.showDates)
                 }
             )
             MenuPage.PANELS -> listOf(
@@ -1458,6 +1461,7 @@ private fun FileExplorerContent(
                                     inputBlocked = contextMenu != null || promptVisible || operationDialog != null || searchSession != null || zipDestination != null,
                                     marqueeEnabled = toolbarFocus == null && contextMenu == null && !promptVisible && operationDialog == null && searchSession == null && zipDestination == null,
                                     selectionEnabled = !choosingFolder,
+                                    showDates = state.showDates,
                                     onActivate = {
                                         if (contextMenu == null && browser.search.session == null && browser.zipDestination == null) {
                                             input.cancelSelectionTimer()
@@ -1641,6 +1645,7 @@ private fun browserMenuIcon(title: Int): Int = when (title) {
     R.string.browser_sort_descending -> R.drawable.ic_favorite_down
     R.string.browser_sort_extension -> R.drawable.ic_context_select_extension
     R.string.browser_show_hidden -> R.drawable.ic_toolbar_search
+    R.string.browser_show_dates -> R.drawable.ic_settings_date
     R.string.browser_sort_size, R.string.browser_private -> R.drawable.ic_toolbar_sources
     R.string.browser_sort_modified, R.string.home_last_directories -> R.drawable.ic_context_info
     R.string.browser_sort_folders_first, R.string.browser_saf_advanced, R.string.zip_extract_choose_current ->

@@ -21,6 +21,49 @@ class BrowserViewModelTest {
     private fun item(id: String) = FileItem(LocalResource(id, id, true, null, null, null))
 
     @Test
+    fun datePreferenceSurvivesRecreationWithoutChangingEitherPanelsSelectionOrPosition() = runBlocking {
+        val startup = object : BrowserStartup {
+            override var destination = StartupDestination.HOME
+            override var showDates = false
+            override fun lastDirectory(panel: PanelId): FavoriteTarget? = null
+            override fun rememberDirectory(panel: PanelId, target: FavoriteTarget) = Unit
+        }
+        fun browser() = BrowserViewModel(
+            readDirectory = { Result.success(listOf(item("a"), item("b"))) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this,
+            startup = startup
+        )
+        val model = browser()
+        assertFalse(model.state.value.showDates)
+        val local = BrowserLocation.Private()
+        val saf = BrowserLocation.Saf("content://example/tree/test", "test")
+        model.navigate(first, local)
+        model.navigate(second, saf)
+        yield()
+        model.toggleSelection(first, PanelEntry.File(item("a")))
+        model.toggleSelection(second, PanelEntry.File(item("b")))
+        model.setCursor(first, "file:a")
+        model.setCursor(second, "file:b")
+        model.rememberPosition(first, local, model.state.value.first.request, ListPosition("file:a", 5))
+        model.rememberPosition(second, saf, model.state.value.second.request, ListPosition("file:b", 9))
+        val before = model.state.value
+        assertEquals(SelectionSummary(0, 1, 0, 0), summarizeSelection(before.first.files, before.first.selectedIds))
+        assertEquals(setOf("a"), before.first.selectedIds)
+        assertEquals(setOf("b"), before.second.selectedIds)
+        model.setShowDates(true)
+        assertEquals(before.copy(showDates = true), model.state.value)
+        assertTrue(browser().state.value.showDates)
+        model.clearSelection(first)
+        assertTrue(model.state.value.first.selectedIds.isEmpty())
+        assertEquals(before.second, model.state.value.second)
+        model.setShowDates(false)
+        assertFalse(browser().state.value.showDates)
+    }
+
+    @Test
     fun historyRestoresBothAnchorsAndLeavesOtherPanelIntact() = runBlocking {
         val source = BrowserLocation.Private(listOf("source"))
         val zip = BrowserLocation.Archive(OperationSource(source, item("archive")))

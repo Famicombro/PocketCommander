@@ -251,7 +251,8 @@ internal data class BrowserState(
     val access: SharedAccessStatus? = null,
     val volumes: List<SharedVolume> = emptyList(),
     val volumeStatus: ReadStatus = ReadStatus.LOADING,
-    val showHiddenFiles: Boolean = false
+    val showHiddenFiles: Boolean = false,
+    val showDates: Boolean = false
 ) {
     fun panel(id: PanelId): PanelState = if (id == PanelId.FIRST) first else second
 

@@ -40,7 +40,8 @@ internal class BrowserViewModel(
     private val mutableState = MutableStateFlow(BrowserState(
         first = PanelState(sort = sortPreferences?.read(PanelId.FIRST) ?: PanelSort()),
         second = PanelState(sort = sortPreferences?.read(PanelId.SECOND) ?: PanelSort()),
-        showHiddenFiles = startup?.showHiddenFiles ?: false
+        showHiddenFiles = startup?.showHiddenFiles ?: false,
+        showDates = startup?.showDates ?: false
     ))
     val state = mutableState.asStateFlow()
     private val mutableStartupDestination = MutableStateFlow(startup?.destination ?: StartupDestination.HOME)
@@ -58,6 +59,13 @@ internal class BrowserViewModel(
         startup?.showHiddenFiles = value
         mutableState.value = current.copy(showHiddenFiles = value,
             first = current.first.withHiddenVisibility(value), second = current.second.withHiddenVisibility(value))
+    }
+
+    fun setShowDates(value: Boolean) {
+        val current = state.value
+        if (current.showDates == value) return
+        startup?.showDates = value
+        mutableState.value = current.copy(showDates = value)
     }
     private val reads = mutableMapOf<PanelId, Job>()
     private var discovery: Job? = null

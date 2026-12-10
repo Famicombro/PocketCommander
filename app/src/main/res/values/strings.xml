@@ -60,6 +60,23 @@
     <string name="browser_display_sort">Сортировка</string>
     <string name="browser_toolbar_labels">Подписи иконок</string>
     <string name="browser_show_hidden">Показывать скрытые файлы</string>
+    <string name="browser_show_dates">Показывать дату</string>
+    <string name="browser_selection_pending">Выбрано…</string>
+    <string name="browser_selection_unknown_size">Размер неизвестен</string>
+    <string name="browser_selection_partial_size">Известный размер: %1$s</string>
+    <string name="browser_selection_details">Выбрано: %1$s, %2$s · %3$s</string>
+    <plurals name="browser_selected_files">
+        <item quantity="one">%d файл</item>
+        <item quantity="few">%d файла</item>
+        <item quantity="many">%d файлов</item>
+        <item quantity="other">%d файлов</item>
+    </plurals>
+    <plurals name="browser_selected_folders">
+        <item quantity="one">%d папка</item>
+        <item quantity="few">%d папки</item>
+        <item quantity="many">%d папок</item>
+        <item quantity="other">%d папки</item>
+    </plurals>
     <string name="browser_search">Поиск</string>
     <string name="browser_search_query">Имя или расширение</string>
     <string name="browser_search_submit">Найти</string>

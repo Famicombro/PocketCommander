@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -30,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -41,6 +43,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -49,6 +52,9 @@ import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.SharedVolume
 import com.famicombro.pocketcommander.filesystem.formatFileSize
+import com.famicombro.pocketcommander.model.FileItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 
@@ -63,6 +69,7 @@ internal fun FilePanel(
     inputBlocked: Boolean,
     marqueeEnabled: Boolean,
     selectionEnabled: Boolean = true,
+    showDates: Boolean,
     entries: List<PanelEntry>,
     volumes: List<SharedVolume>,
     volumeStatus: ReadStatus,
@@ -89,6 +96,9 @@ internal fun FilePanel(
             Text("№${id.number}  ", color = panelColor(id))
             Text(locationLabel(location), style = MaterialTheme.typography.titleSmall, maxLines = 2,
                 overflow = TextOverflow.Ellipsis)
+        }
+        if (active && selectionEnabled && status == ReadStatus.READY && state.selectedIds.isNotEmpty()) {
+            PanelSelectionDetails(state.files, state.selectedIds)
         }
 
         when (status) {
@@ -233,9 +243,11 @@ internal fun FilePanel(
                         }
                         is PanelEntry.File -> {
                             val file = entry.item
-                            val size = remember(file.size) { file.size?.let(::formatFileSize) }
+                            val details = remember(file.size, file.lastModified, showDates) {
+                                fileRowDetails(file.size, file.lastModified, showDates)
+                            }
                             BrowserRow(
-                                file.name, file.isDirectory, size, cursor,
+                                file.name, file.isDirectory, details, cursor,
                                 selected = file.resource.id in state.selectedIds,
                                 marquee = cursor && marqueeEnabled,
                                 showIcon = true,
@@ -253,6 +265,31 @@ internal fun FilePanel(
             }
         }
     }
+}
+
+@Composable
+private fun PanelSelectionDetails(items: List<FileItem>, selectedIds: Set<String>) {
+    // Reset on a new selection so a completed calculation cannot label a newer selection.
+    val result = remember(items, selectedIds) { mutableStateOf<SelectionSummary?>(null) }
+    LaunchedEffect(result) {
+        result.value = withContext(Dispatchers.Default) { summarizeSelection(items, selectedIds) }
+    }
+    val summary = result.value
+    val label = if (summary == null) {
+        stringResource(R.string.browser_selection_pending)
+    } else {
+        val files = pluralStringResource(R.plurals.browser_selected_files, summary.files, summary.files)
+        val folders = pluralStringResource(R.plurals.browser_selected_folders, summary.folders, summary.folders)
+        val bytes = summary.knownBytes
+        val size = when {
+            bytes == null || (summary.unknownFiles > 0 && summary.files == summary.unknownFiles) ->
+                stringResource(R.string.browser_selection_unknown_size)
+            summary.unknownFiles > 0 -> stringResource(R.string.browser_selection_partial_size, formatFileSize(bytes))
+            else -> formatFileSize(bytes)
+        }
+        stringResource(R.string.browser_selection_details, files, folders, size)
+    }
+    Text(label, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -326,7 +363,8 @@ private fun BrowserRow(
                 overflow = TextOverflow.Ellipsis
             )
             if (details != null) {
-                Text(details, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.bodySmall)
+                Text(details, Modifier.widthIn(max = 160.dp).padding(start = 4.dp),
+                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

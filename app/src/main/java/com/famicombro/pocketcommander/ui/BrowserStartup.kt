@@ -10,6 +10,9 @@ internal interface BrowserStartup {
     var showHiddenFiles: Boolean
         get() = false
         set(_) {}
+    var showDates: Boolean
+        get() = false
+        set(_) {}
     fun lastDirectory(panel: PanelId): FavoriteTarget?
     fun rememberDirectory(panel: PanelId, target: FavoriteTarget)
 }
@@ -25,6 +28,10 @@ internal class BrowserStartupPreferences(context: Context) : BrowserStartup {
     override var showHiddenFiles: Boolean
         get() = preferences.getBoolean("show_hidden_files", false)
         set(value) { preferences.edit { putBoolean("show_hidden_files", value) } }
+
+    override var showDates: Boolean
+        get() = preferences.getBoolean("show_dates", false)
+        set(value) { preferences.edit { putBoolean("show_dates", value) } }
 
     override fun lastDirectory(panel: PanelId): FavoriteTarget? =
         FavoriteCodec.decode(preferences.getString("panel_${panel.number}", "").orEmpty()).singleOrNull()?.target
