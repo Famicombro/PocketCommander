@@ -58,6 +58,7 @@
     <string name="browser_display_panels">Панели</string>
     <string name="browser_display_sort">Сортировка</string>
     <string name="browser_toolbar_labels">Подписи иконок</string>
+    <string name="browser_show_hidden">Показывать скрытые файлы</string>
     <string name="browser_search">Поиск</string>
     <string name="browser_search_query">Имя или расширение</string>
     <string name="browser_search_submit">Найти</string>
@@ -131,6 +132,8 @@
     <string name="input_unassigned">Без назначения</string>
     <string name="input_no_device">Нет профиля подключённого устройства</string>
     <string name="input_reset">Восстановить стандартную раскладку</string>
+    <string name="input_reset_profile">Сбросить выбранный профиль</string>
+    <string name="input_reset_all">Сбросить все профили</string>
     <string name="input_diagnostics">Диагностика</string>
     <string name="input_clear">Очистить</string>
     <string name="input_copy">Копировать</string>

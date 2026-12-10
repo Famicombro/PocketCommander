@@ -92,7 +92,8 @@ internal data class PanelState(
     val cursorId: String? = null,
     val selectedIds: Set<String> = emptySet(),
     val sort: PanelSort = PanelSort(),
-    private val lastVisits: Map<BrowserLocation, BrowserVisit> = emptyMap()
+    private val lastVisits: Map<BrowserLocation, BrowserVisit> = emptyMap(),
+    val unfilteredFiles: List<FileItem> = files
 ) {
     val location: BrowserLocation? get() = visit?.location
 
@@ -119,15 +120,26 @@ internal data class PanelState(
         return if (updated.size > 64) updated - updated.keys.first() else updated
     }
 
-    fun complete(expectedRequest: Long, items: List<FileItem>, readStatus: ReadStatus): PanelState {
+    fun complete(expectedRequest: Long, items: List<FileItem>, readStatus: ReadStatus, showHidden: Boolean = true): PanelState {
         if (request != expectedRequest) return this
+        val visible = items.visibleFiles(showHidden)
         val existing = if (selectedIds.isEmpty()) emptySet() else
-            items.asSequence().map { it.resource.id }.filter { it in selectedIds }.toSet()
+            visible.asSequence().map { it.resource.id }.filter { it in selectedIds }.toSet()
         return copy(
-            files = items,
+            files = visible,
+            unfilteredFiles = items,
             status = readStatus,
-            selectedIds = if (readStatus == ReadStatus.READY) existing else selectedIds
+            selectedIds = if (readStatus == ReadStatus.READY) existing else emptySet()
         )
+    }
+
+    fun withHiddenVisibility(showHidden: Boolean): PanelState {
+        val visible = unfilteredFiles.visibleFiles(showHidden)
+        if (visible === files) return this
+        val retained = if (showHidden || selectedIds.isEmpty()) selectedIds else
+            visible.asSequence().map { it.resource.id }.filter(selectedIds::contains).toSet()
+        val changed = copy(files = visible, selectedIds = retained)
+        return if (showHidden || visible.size == files.size) changed else changed.restoreOperationPosition(this)
     }
 
     fun restoreOperationPosition(previous: PanelState): PanelState {
@@ -184,10 +196,14 @@ internal data class BrowserState(
     val mode: DisplayMode = DisplayMode.AUTO,
     val access: SharedAccessStatus? = null,
     val volumes: List<SharedVolume> = emptyList(),
-    val volumeStatus: ReadStatus = ReadStatus.LOADING
+    val volumeStatus: ReadStatus = ReadStatus.LOADING,
+    val showHiddenFiles: Boolean = false
 ) {
     fun panel(id: PanelId): PanelState = if (id == PanelId.FIRST) first else second
 
     fun withPanel(id: PanelId, panel: PanelState): BrowserState =
         if (id == PanelId.FIRST) copy(first = panel) else copy(second = panel)
 }
+
+internal fun List<FileItem>.visibleFiles(showHidden: Boolean): List<FileItem> =
+    if (showHidden || none { it.name.startsWith('.') }) this else filterNot { it.name.startsWith('.') }

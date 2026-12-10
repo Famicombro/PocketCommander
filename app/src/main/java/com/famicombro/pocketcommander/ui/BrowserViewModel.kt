@@ -39,7 +39,8 @@ internal class BrowserViewModel(
     private val scope get() = testScope ?: viewModelScope
     private val mutableState = MutableStateFlow(BrowserState(
         first = PanelState(sort = sortPreferences?.read(PanelId.FIRST) ?: PanelSort()),
-        second = PanelState(sort = sortPreferences?.read(PanelId.SECOND) ?: PanelSort())
+        second = PanelState(sort = sortPreferences?.read(PanelId.SECOND) ?: PanelSort()),
+        showHiddenFiles = startup?.showHiddenFiles ?: false
     ))
     val state = mutableState.asStateFlow()
     private val mutableStartupDestination = MutableStateFlow(startup?.destination ?: StartupDestination.HOME)
@@ -48,6 +49,15 @@ internal class BrowserViewModel(
     fun setStartupDestination(value: StartupDestination) {
         startup?.destination = value
         mutableStartupDestination.value = value
+    }
+
+    fun setShowHiddenFiles(value: Boolean) {
+        val current = state.value
+        if (current.showHiddenFiles == value) return
+        endSelectionHold()
+        startup?.showHiddenFiles = value
+        mutableState.value = current.copy(showHiddenFiles = value,
+            first = current.first.withHiddenVisibility(value), second = current.second.withHiddenVisibility(value))
     }
     private val reads = mutableMapOf<PanelId, Job>()
     private var discovery: Job? = null
@@ -132,7 +142,8 @@ internal class BrowserViewModel(
         val id = results.panel
         val panel = state.value.panel(id)
         if (panel.location != match.parent) navigate(id, match.parent, readSearchDirectory)
-        else if (panel.files.none { it.resource.id == match.item.resource.id }) load(id, reader = readSearchDirectory)
+        else if (panel.unfilteredFiles.none { it.resource.id == match.item.resource.id }) load(id, reader = readSearchDirectory)
+        if (!state.value.showHiddenFiles && match.item.name.startsWith('.')) return
         setCursor(id, PanelEntry.File(match.item).id)
         val current = state.value.panel(id)
         update(id, current.copy(selectedIds = current.selectedIds + match.id))
@@ -178,12 +189,12 @@ internal class BrowserViewModel(
         if (panel.sort == sort) return
         sortPreferences?.write(id, sort)
         update(id, panel.copy(sort = sort))
-        if (panel.files.size < 2) return
+        if (panel.unfilteredFiles.size < 2) return
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val ordered = orderFiles(panel.files, sort)
+            val ordered = orderFiles(panel.unfilteredFiles, sort)
             val current = state.value.panel(id)
-            if (current.sort == sort && current.request == panel.request && current.files === panel.files) {
-                update(id, current.copy(files = ordered))
+            if (current.sort == sort && current.request == panel.request && current.unfilteredFiles === panel.unfilteredFiles) {
+                update(id, current.copy(files = ordered.visibleFiles(state.value.showHiddenFiles), unfilteredFiles = ordered))
             }
         }
     }
@@ -215,8 +226,9 @@ internal class BrowserViewModel(
                 is BrowserLocation.Shared -> if (access != SharedAccessStatus.ALLOWED) {
                     invalidate(id, ReadStatus.NO_ACCESS)
                 }
-                is BrowserLocation.Saf -> if (!hasSafAccess(location)) {
-                    invalidate(id, ReadStatus.NO_ACCESS)
+                is BrowserLocation.Saf -> when {
+                    !hasSafAccess(location) -> invalidate(id, ReadStatus.NO_ACCESS)
+                    state.value.panel(id).status == ReadStatus.NO_ACCESS -> load(id)
                 }
                 else -> Unit
             }
@@ -496,7 +508,8 @@ internal class BrowserViewModel(
         if (id == state.value.active) endSelectionHold()
         reads.remove(id)?.cancel()
         val panel = state.value.panel(id)
-        update(id, panel.copy(request = panel.request + 1, status = status, files = emptyList()))
+        update(id, panel.copy(request = panel.request + 1, status = status, files = emptyList(),
+            unfilteredFiles = emptyList(), selectedIds = if (status == ReadStatus.LOADING) panel.selectedIds else emptySet()))
     }
 
     private fun load(
@@ -549,10 +562,10 @@ internal class BrowserViewModel(
                 remapChildren(panel, items)
             } else panel
             val loaded = (if (matchNames) current.copy(selectedIds = previous.selectedIds) else current)
-                .complete(request, ordered, status)
+                .complete(request, ordered, status, state.value.showHiddenFiles)
             update(id, if (preserveOperationPosition && status == ReadStatus.READY) {
                 loaded.restoreOperationPosition(previous).let { restored ->
-                    if (current.cursorId != panel.cursorId && items.any { "file:${it.resource.id}" == current.cursorId }) {
+                    if (current.cursorId != panel.cursorId && loaded.files.any { "file:${it.resource.id}" == current.cursorId }) {
                         restored.copy(cursorId = current.cursorId)
                     } else restored
                 }

@@ -16,15 +16,15 @@ internal fun InputDiagnosticsScreen(input: AndroidInputAdapter, modifier: Modifi
     val trace = input.trace.snapshot()
     val reportTitle = stringResource(R.string.input_diagnostics)
     val options = buildList {
-        add(ControlOption(if (input.trace.enabled) "Выключить трассировку" else "Включить трассировку") {
+        add(ControlOption("Трассировка ввода", icon = R.drawable.ic_toolbar_search, checked = input.trace.enabled) {
             input.trace.enabled = !input.trace.enabled
         })
-        add(ControlOption(stringResource(R.string.input_clear)) {
+        add(ControlOption(stringResource(R.string.input_clear), icon = R.drawable.ic_context_clear_selection) {
             input.clearDiagnostics()
             input.trace.clear()
         })
         if (log.isNotEmpty() || trace.isNotEmpty()) {
-            add(ControlOption(stringResource(R.string.input_copy)) {
+            add(ControlOption(stringResource(R.string.input_copy), icon = R.drawable.ic_context_copy) {
                 val report = log.joinToString("\n\n") { event ->
                     "${event.details}\nAction mapping: ${event.actions.joinToString { it.name }.ifEmpty { "—" }}"
                 }

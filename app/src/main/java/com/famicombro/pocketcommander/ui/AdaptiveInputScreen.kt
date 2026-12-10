@@ -1,6 +1,5 @@
 package com.famicombro.pocketcommander.ui
 
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,7 +15,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -46,6 +44,16 @@ internal fun chooseInputMode(width: Float, height: Float, aspectRatio: Float = w
 internal fun shouldPromoteInput(base: InputMode, height: Float, imeHeight: Float): Boolean =
     base != InputMode.FULLSCREEN && imeHeight > 0 && height - imeHeight < 220f
 
+internal data class InputWindow(val width: Float, val height: Float, val aspectRatio: Float)
+
+internal fun measureInputWindow(
+    width: Float, height: Float, horizontalInsets: Float, verticalInsets: Float
+): InputWindow = InputWindow(
+    (width - horizontalInsets).coerceAtLeast(0f),
+    (height - verticalInsets).coerceAtLeast(0f),
+    if (height > 0f) width / height else 0f
+)
+
 @Composable
 fun rememberInputMode(mode: InputMode = InputMode.AUTO): InputMode =
     rememberInputMode(mode, dialogImeHeight = 0f)
@@ -54,7 +62,7 @@ fun rememberInputMode(mode: InputMode = InputMode.AUTO): InputMode =
 private fun rememberInputMode(mode: InputMode, dialogImeHeight: Float): InputMode {
     var promoted by rememberSaveable { mutableStateOf(false) }
     if (mode != InputMode.AUTO) return mode
-    val configuration = LocalConfiguration.current
+    val windowSize = LocalWindowInfo.current.containerSize
     val density = LocalDensity.current
     val safe = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     val direction = LocalLayoutDirection.current
@@ -64,27 +72,15 @@ private fun rememberInputMode(mode: InputMode, dialogImeHeight: Float): InputMod
         (safe.getLeft(this, direction) + safe.getRight(this, direction)).toDp().value
     }
     val verticalInsets = with(density) { (safe.getTop(this) + bottom).toDp().value }
-    val configuredWidth = configuration.screenWidthDp.toFloat()
-    val configuredHeight = configuration.screenHeightDp.toFloat()
-    // With this app's target SDK, Android 15+ includes bars and cutouts in Configuration.
-    val width: Float
-    val height: Float
-    val aspectRatio: Float
-    if (Build.VERSION.SDK_INT >= 35) {
-        width = configuredWidth - horizontalInsets
-        height = configuredHeight - verticalInsets
-        aspectRatio = configuredWidth / configuredHeight
-    } else {
-        width = configuredWidth
-        height = configuredHeight
-        aspectRatio = (width + horizontalInsets) / (height + verticalInsets)
+    val window = with(density) {
+        measureInputWindow(windowSize.width.toDp().value, windowSize.height.toDp().value, horizontalInsets, verticalInsets)
     }
-    val base = chooseInputMode(width, height, aspectRatio)
+    val base = chooseInputMode(window.width, window.height, window.aspectRatio)
     val imeHeight = maxOf(dialogImeHeight, with(density) {
         (ime.getBottom(this) - bottom).coerceAtLeast(0).toDp().value
     })
-    LaunchedEffect(base, height, imeHeight) {
-        if (shouldPromoteInput(base, height, imeHeight)) promoted = true
+    LaunchedEffect(base, window.height, imeHeight) {
+        if (shouldPromoteInput(base, window.height, imeHeight)) promoted = true
     }
     return if (promoted) InputMode.FULLSCREEN else base
 }

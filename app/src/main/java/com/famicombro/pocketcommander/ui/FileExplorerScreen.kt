@@ -40,7 +40,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,7 +66,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
@@ -902,6 +900,10 @@ private fun FileExplorerContent(
                 MenuChoice(R.string.browser_toolbar_labels, selected = showIconLabels, toggle = true) {
                     showIconLabels = !showIconLabels
                     launchPreferences.edit { putBoolean("toolbar_labels", showIconLabels) }
+                },
+                MenuChoice(R.string.browser_show_hidden, selected = snapshot.showHiddenFiles, toggle = true) {
+                    input.cancelSelectionTimer()
+                    browser.setShowHiddenFiles(!browser.state.value.showHiddenFiles)
                 }
             )
             MenuPage.PANELS -> listOf(
@@ -945,7 +947,6 @@ private fun FileExplorerContent(
                 add(MenuChoice(R.string.browser_display) { show(MenuPage.DISPLAY, nested = true) })
                 if (!practice) {
                     add(MenuChoice(R.string.browser_other) { show(MenuPage.OTHER, nested = true) })
-                    if (!choosingFolder) add(MenuChoice(R.string.input_reset) { show(MenuPage.RESET, nested = true) })
                 }
             }
             MenuPage.OTHER -> buildList {
@@ -993,11 +994,6 @@ private fun FileExplorerContent(
                     closeOrBack()
                 }
             }
-            MenuPage.RESET -> listOf(
-                MenuChoice(android.R.string.cancel) { closeOrBack() },
-                MenuChoice(R.string.input_confirm_reset) { input.resetAllLayouts(); closeOrBack() }
-            )
-
         }
     }
 
@@ -1406,41 +1402,20 @@ private fun FileExplorerContent(
                 } else {
                     Text(stringResource(page.title), style = MaterialTheme.typography.titleLarge)
                 }
-                if (page == MenuPage.RESET) Text(stringResource(R.string.input_reset_all_confirm))
                 LazyColumn(state = menuList, modifier = Modifier.weight(1f, fill = false)) {
                     itemsIndexed(options) { index, item ->
-                        val background = if (index == cursor) MaterialTheme.colorScheme.secondaryContainer
-                        else MaterialTheme.colorScheme.surface
-                        val row = Modifier.fillMaxWidth().background(background)
-                        val choose = { cursor = index; item.choose() }
-                        if (item.toggle) {
-                            Row(
-                                row.toggleable(item.selected, role = Role.Checkbox) { choose() }.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(checked = item.selected, onCheckedChange = null)
-                                Column(Modifier.padding(start = 12.dp)) {
-                                    Text(stringResource(item.title))
-                                    item.detail?.let { Text(stringResource(it), style = MaterialTheme.typography.bodySmall) }
-                                }
-                            }
-                        } else if (item.icon != null) {
-                            val favorite = item.title == R.string.favorite_menu
-                            if (favorite && restoreFavoriteFocus) LaunchedEffect(Unit) {
-                                favoriteFocus.requestFocus()
-                                restoreFavoriteFocus = false
-                            }
-                            val itemRow = if (favorite) row.focusRequester(favoriteFocus) else row
-                            Row(itemRow.clickable(onClick = choose).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(painterResource(item.icon), contentDescription = null, modifier = Modifier.padding(end = 12.dp))
-                                Text(stringResource(item.title))
-                            }
-                        } else {
-                            Text(
-                                text = (if (item.selected) "✓ " else "") + stringResource(item.title),
-                                modifier = row.clickable(onClick = choose).padding(12.dp)
-                            )
+                        val favorite = item.title == R.string.favorite_menu
+                        if (favorite && restoreFavoriteFocus) LaunchedEffect(Unit) {
+                            favoriteFocus.requestFocus()
+                            restoreFavoriteFocus = false
                         }
+                        SettingsMenuRow(
+                            stringResource(item.title), item.icon, focused = index == cursor,
+                            modifier = if (favorite) Modifier.focusRequester(favoriteFocus) else Modifier,
+                            detail = item.detail?.let { stringResource(it) },
+                            checked = item.selected.takeIf { item.toggle }, selected = item.selected,
+                            onChoose = { cursor = index; item.choose() }
+                        )
                     }
                 }
             } else {
@@ -1639,8 +1614,29 @@ private fun FileExplorerContent(
 
 private data class MenuChoice(
     val title: Int, val selected: Boolean = false, val toggle: Boolean = false,
-    val icon: Int? = null, val detail: Int? = null, val choose: () -> Unit
+    val icon: Int = browserMenuIcon(title), val detail: Int? = null, val choose: () -> Unit
 )
+
+private fun browserMenuIcon(title: Int): Int = when (title) {
+    R.string.browser_settings, R.string.browser_other -> R.drawable.ic_toolbar_settings
+    R.string.input_settings, R.string.browser_mode_auto -> R.drawable.ic_context_open_with
+    R.string.browser_display, R.string.browser_display_panels, R.string.browser_mode_dual -> R.drawable.ic_toolbar_display
+    R.string.browser_mode_single, R.string.browser_toolbar_labels, R.string.browser_sort_name -> R.drawable.ic_home_document
+    R.string.browser_display_sort, R.string.browser_sort_ascending -> R.drawable.ic_favorite_up
+    R.string.browser_sort_descending -> R.drawable.ic_favorite_down
+    R.string.browser_sort_extension -> R.drawable.ic_context_select_extension
+    R.string.browser_show_hidden -> R.drawable.ic_toolbar_search
+    R.string.browser_sort_size, R.string.browser_private -> R.drawable.ic_toolbar_sources
+    R.string.browser_sort_modified, R.string.home_last_directories -> R.drawable.ic_context_info
+    R.string.browser_sort_folders_first, R.string.browser_saf_advanced, R.string.zip_extract_choose_current ->
+        R.drawable.ic_context_open_folder
+    R.string.home_startup, R.string.home_title -> R.drawable.ic_home
+    R.string.zip_verify_extracted -> R.drawable.ic_zip_archive
+    R.string.allow_shared_storage -> R.drawable.ic_context_select_all
+    R.string.browser_exit, android.R.string.cancel -> R.drawable.ic_context_go_to_folder
+    R.string.browser_refresh -> R.drawable.ic_zip_unarchive
+    else -> R.drawable.ic_context_info
+}
 
 private const val VERIFY_EXTRACTED_FILES = "verify_extracted_files"
 
@@ -1659,7 +1655,6 @@ private enum class MenuPage(val title: Int) {
     SETTINGS(R.string.browser_settings),
     OTHER(R.string.browser_other),
     STARTUP(R.string.home_startup),
-    RESET(R.string.input_reset),
     PANELS(R.string.browser_display_panels),
     SORT(R.string.browser_display_sort)
 }

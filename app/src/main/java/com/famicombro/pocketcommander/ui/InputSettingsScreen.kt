@@ -24,7 +24,7 @@ import com.famicombro.pocketcommander.input.HotkeyModifier
 import com.famicombro.pocketcommander.input.defaultBindings
 import com.famicombro.pocketcommander.input.keyboardBindings
 
-private enum class SettingsPage { HOME, LAYOUT, PROFILES, EDIT, RESTORE_ONE, RESET, HOTKEYS, HOTKEY_EDIT, HOTKEY_RESET }
+private enum class SettingsPage { HOME, LAYOUT, PROFILES, EDIT, RESTORE_ONE, RESET, RESET_ALL, HOTKEYS, HOTKEY_EDIT, HOTKEY_RESET }
 
 @Composable
 internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier = Modifier) {
@@ -78,10 +78,10 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                 if (candidate != null && input.candidateReleased) {
                     add(ControlOption(stringResource(
                         if (conflict == null) R.string.input_confirm else R.string.input_replace
-                    )) { input.confirm() })
+                    ), icon = R.drawable.ic_context_select_all) { input.confirm() })
                 }
-                add(ControlOption("Повторить") { input.learn(learning, profile) })
-                add(ControlOption(stringResource(android.R.string.cancel)) { input.show(InputMode.SETTINGS) })
+                add(ControlOption("Повторить", icon = R.drawable.ic_context_rename) { input.learn(learning, profile) })
+                add(ControlOption(stringResource(android.R.string.cancel), icon = R.drawable.ic_context_go_to_folder) { input.show(InputMode.SETTINGS) })
             },
             onBack = { input.show(InputMode.SETTINGS) },
             modifier = modifier,
@@ -98,32 +98,35 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                 if (profile != null && input.layout.overrides(profile).isNotEmpty()) "Пользовательская раскладка"
                 else if (keyboard) "Стандартная клавиатура" else "Стандартный геймпад Android"
             ))
-            if (controller != null) add(ControlOption("Быстрая настройка") {
+            if (controller != null) add(ControlOption("Быстрая настройка", icon = R.drawable.ic_toolbar_settings) {
                 selected = controller.profile
                 draft = BindingDraft(controller.profile, controller.keyboard, input.layout)
             })
-            add(ControlOption("Раскладка кнопок") { page = SettingsPage.LAYOUT })
-            add(ControlOption(stringResource(R.string.hotkey_settings)) {
+            add(ControlOption("Раскладка кнопок", icon = R.drawable.ic_toolbar_display) { page = SettingsPage.LAYOUT })
+            add(ControlOption(stringResource(R.string.hotkey_settings), icon = R.drawable.ic_context_select_all) {
                 selected = profile
                 page = SettingsPage.HOTKEYS
             })
-            add(ControlOption("Проверка управления") { input.startPractice(null) })
-            add(ControlOption("Профили контроллеров") { page = SettingsPage.PROFILES })
-            if (profile != null) add(ControlOption(stringResource(R.string.input_reset)) { page = SettingsPage.RESET })
-            add(ControlOption(stringResource(R.string.input_diagnostics)) { input.show(InputMode.DIAGNOSTICS) })
+            add(ControlOption("Проверка управления", icon = R.drawable.ic_context_open_with) { input.startPractice(null) })
+            add(ControlOption("Профили контроллеров", icon = R.drawable.ic_context_open_folder) { page = SettingsPage.PROFILES })
+            add(ControlOption(stringResource(R.string.input_reset), icon = R.drawable.ic_context_clear_selection) {
+                page = SettingsPage.RESET
+            })
+            add(ControlOption(stringResource(R.string.input_diagnostics), icon = R.drawable.ic_toolbar_search) { input.show(InputMode.DIAGNOSTICS) })
         }
         SettingsPage.PROFILES -> buildList {
             add(ControlOption(stringResource(R.string.input_choose_device)))
-            add(ControlOption("Выбирать устройство автоматически") { selected = null; page = SettingsPage.HOME })
+            add(ControlOption("Выбирать устройство автоматически", icon = R.drawable.ic_toolbar_settings) { selected = null; page = SettingsPage.HOME })
             devices.forEach { device ->
-                add(ControlOption(device.name, if (device.profile == profile) "Активный профиль" else null) {
+                add(ControlOption(device.name, if (device.profile == profile) "Активный профиль" else null,
+                    icon = R.drawable.ic_context_open_with) {
                     selected = device.profile
                     page = SettingsPage.HOME
                 })
             }
             val offline = input.layout.profileIds().filter { saved -> devices.none { it.profile == saved } }
             offline.forEachIndexed { index, saved ->
-                add(ControlOption("Сохранённый профиль ${index + 1}", "Устройство отключено") {
+                add(ControlOption("Сохранённый профиль ${index + 1}", "Устройство отключено", icon = R.drawable.ic_home_document) {
                     selected = saved
                     page = SettingsPage.HOME
                 })
@@ -140,7 +143,7 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                 for (action in actions) {
                     val label = stringResource(action.label)
                     val value = bindingName(input.layout, profile, keyboard, action)
-                    add(if (profile == null) ControlOption(label, value) else ControlOption(label, value) {
+                    add(if (profile == null) ControlOption(label, value, action.settingsIcon()) else ControlOption(label, value, action.settingsIcon()) {
                         edit = action; page = SettingsPage.EDIT
                     })
                 }
@@ -148,15 +151,15 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
         }
         SettingsPage.EDIT -> buildList {
             if (profile != null && selectedAction != null) {
-                if (controller != null) add(ControlOption("Переназначить") {
+                if (controller != null) add(ControlOption("Переназначить", icon = R.drawable.ic_context_rename) {
                     input.learn(selectedAction, profile)
                 })
-                add(ControlOption(stringResource(R.string.input_remove)) {
+                add(ControlOption(stringResource(R.string.input_remove), icon = R.drawable.ic_context_clear_selection) {
                     input.remove(profile, selectedAction); page = SettingsPage.LAYOUT
                 })
-                if (controller != null) add(ControlOption("Вернуть стандартное назначение") { page = SettingsPage.RESTORE_ONE })
+                if (controller != null) add(ControlOption("Вернуть стандартное назначение", icon = R.drawable.ic_toolbar_settings) { page = SettingsPage.RESTORE_ONE })
             }
-            add(ControlOption(stringResource(android.R.string.cancel)) { page = SettingsPage.LAYOUT })
+            add(ControlOption(stringResource(android.R.string.cancel), icon = R.drawable.ic_context_go_to_folder) { page = SettingsPage.LAYOUT })
         }
         SettingsPage.RESTORE_ONE -> buildList {
             if (profile != null && selectedAction != null) {
@@ -164,18 +167,28 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                 if (conflict != null) add(ControlOption(stringResource(
                     R.string.input_conflict, stringResource(conflict.label)
                 )))
-                add(ControlOption(if (conflict == null) "Восстановить" else "Заменить назначение") {
+                add(ControlOption(if (conflict == null) "Восстановить" else "Заменить назначение", icon = R.drawable.ic_toolbar_settings) {
                     input.restore(profile, selectedAction, keyboard); page = SettingsPage.LAYOUT
                 })
             }
-            add(ControlOption(stringResource(android.R.string.cancel)) { page = SettingsPage.EDIT })
+            add(ControlOption(stringResource(android.R.string.cancel), icon = R.drawable.ic_context_go_to_folder) { page = SettingsPage.EDIT })
         }
         SettingsPage.RESET -> buildList {
-            add(ControlOption("Сброс применяется только к выбранному профилю."))
-            if (profile != null) add(ControlOption(stringResource(R.string.input_confirm_reset)) {
+            if (profile != null) add(ControlOption(stringResource(R.string.input_reset_profile), icon = R.drawable.ic_toolbar_settings) {
                 input.resetLayout(profile); page = SettingsPage.HOME
             })
-            add(ControlOption(stringResource(android.R.string.cancel)) { page = SettingsPage.HOME })
+            add(ControlOption(stringResource(R.string.input_reset_all), icon = R.drawable.ic_context_clear_selection) {
+                page = SettingsPage.RESET_ALL
+            })
+            add(ControlOption(stringResource(android.R.string.cancel), icon = R.drawable.ic_context_go_to_folder) { page = SettingsPage.HOME })
+        }
+        SettingsPage.RESET_ALL -> buildList {
+            add(ControlOption(stringResource(R.string.input_reset_all_confirm)))
+            add(ControlOption(stringResource(android.R.string.cancel), icon = R.drawable.ic_context_go_to_folder) { page = SettingsPage.RESET })
+            add(ControlOption(stringResource(R.string.input_confirm_reset), icon = R.drawable.ic_context_clear_selection) {
+                input.resetAllLayouts()
+                page = SettingsPage.HOME
+            })
         }
         SettingsPage.HOTKEYS -> buildList {
             add(ControlOption(controller?.name ?: if (profile == null) stringResource(R.string.input_no_device)
@@ -192,14 +205,14 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                 for (hotkey in Hotkey.all.filter { it.modifier == modifier }) {
                     val action = input.layout.hotkeyAction(profile, hotkey)
                     val label = stringResource(action?.label ?: R.string.input_unassigned)
-                    add(ControlOption(hotkey.label, label, if (profile == null || keyboard) null else ({
+                    add(ControlOption(hotkey.label, label, R.drawable.ic_context_select_all, choose = if (profile == null || keyboard) null else ({
                         hotkeyEdit = hotkey
                         page = SettingsPage.HOTKEY_EDIT
                     })))
                 }
             }
             if (profile != null && !keyboard) {
-                add(ControlOption(stringResource(R.string.hotkey_reset)) { page = SettingsPage.HOTKEY_RESET })
+                add(ControlOption(stringResource(R.string.hotkey_reset), icon = R.drawable.ic_context_clear_selection) { page = SettingsPage.HOTKEY_RESET })
             }
         }
         SettingsPage.HOTKEY_EDIT -> buildList {
@@ -208,20 +221,20 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                 for (action in HotkeyAction.entries + listOf(null)) {
                     val label = stringResource(action?.label ?: R.string.input_unassigned)
                     val assigned = input.layout.hotkeyAction(profile, hotkey) == action
-                    add(ControlOption(if (assigned) "✓ $label" else label) {
+                    add(ControlOption(if (assigned) "✓ $label" else label, icon = action.hotkeySettingsIcon()) {
                         input.assignHotkey(profile, hotkey, action)
                         page = SettingsPage.HOTKEYS
                     })
                 }
             }
-            add(ControlOption(stringResource(android.R.string.cancel)) { page = SettingsPage.HOTKEYS })
+            add(ControlOption(stringResource(android.R.string.cancel), icon = R.drawable.ic_context_go_to_folder) { page = SettingsPage.HOTKEYS })
         }
         SettingsPage.HOTKEY_RESET -> buildList {
-            if (profile != null) add(ControlOption(stringResource(R.string.input_confirm_reset)) {
+            if (profile != null) add(ControlOption(stringResource(R.string.input_confirm_reset), icon = R.drawable.ic_context_clear_selection) {
                 input.resetHotkeys(profile)
                 page = SettingsPage.HOTKEYS
             })
-            add(ControlOption(stringResource(android.R.string.cancel)) { page = SettingsPage.HOTKEYS })
+            add(ControlOption(stringResource(android.R.string.cancel), icon = R.drawable.ic_context_go_to_folder) { page = SettingsPage.HOTKEYS })
         }
     }
 
@@ -230,6 +243,7 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
         SettingsPage.LAYOUT -> "Раскладка кнопок"
         SettingsPage.PROFILES -> "Профили контроллеров"
         SettingsPage.RESET -> stringResource(R.string.input_reset)
+        SettingsPage.RESET_ALL -> stringResource(R.string.input_reset_all)
         SettingsPage.RESTORE_ONE -> "Стандартное назначение"
         SettingsPage.EDIT -> if (selectedAction != null) stringResource(selectedAction.label) else "Назначение"
         SettingsPage.HOTKEYS -> stringResource(R.string.hotkey_settings)
@@ -241,10 +255,33 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
             SettingsPage.HOME -> input.show(InputMode.BROWSER)
             SettingsPage.EDIT -> page = SettingsPage.LAYOUT
             SettingsPage.RESTORE_ONE -> page = SettingsPage.EDIT
+            SettingsPage.RESET_ALL -> page = SettingsPage.RESET
             SettingsPage.HOTKEY_EDIT, SettingsPage.HOTKEY_RESET -> page = SettingsPage.HOTKEYS
             else -> page = SettingsPage.HOME
         }
     }, modifier = modifier)
+}
+
+private fun InputAction.settingsIcon(): Int = when (this) {
+    InputAction.MOVE_UP, InputAction.PAGE_UP -> R.drawable.ic_favorite_up
+    InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> R.drawable.ic_favorite_down
+    InputAction.OPEN -> R.drawable.ic_context_open_folder
+    InputAction.BACK -> R.drawable.ic_context_go_to_folder
+    InputAction.CONTEXT_MENU, InputAction.OPEN_APP_MENU -> R.drawable.ic_toolbar_settings
+    InputAction.SELECT -> R.drawable.ic_context_select_all
+    InputAction.PANEL_ONE, InputAction.PANEL_TWO -> R.drawable.ic_toolbar_display
+}
+
+private fun HotkeyAction?.hotkeySettingsIcon(): Int = when (this) {
+    HotkeyAction.HOME -> R.drawable.ic_home
+    HotkeyAction.FAVORITES -> R.drawable.ic_favorite_star
+    HotkeyAction.REFRESH -> R.drawable.ic_toolbar_sources
+    HotkeyAction.SEARCH -> R.drawable.ic_toolbar_search
+    HotkeyAction.TOGGLE_PANELS -> R.drawable.ic_toolbar_display
+    HotkeyAction.QUICK_COPY -> R.drawable.ic_context_copy
+    HotkeyAction.QUICK_MOVE -> R.drawable.ic_context_cut
+    HotkeyAction.SELECT_EXTENSION -> R.drawable.ic_context_select_extension
+    null -> R.drawable.ic_context_clear_selection
 }
 
 @Composable

@@ -45,8 +45,8 @@ class FileOperationsTest {
     fun copiesAndMovesNestedDirectoriesAndReadsGroupSize() = runBlocking {
         val root = temporary.root.toPath().toRealPath()
         val source = Files.createDirectory(root.resolve("source"))
-        val nested = Files.createDirectory(source.resolve("child"))
-        Files.write(nested.resolve("sample"), byteArrayOf(1, 2, 3))
+        val nested = Files.createDirectory(source.resolve(".child"))
+        Files.write(nested.resolve(".sample"), byteArrayOf(1, 2, 3))
         Files.write(root.resolve("extra"), byteArrayOf(9))
         Files.createDirectory(root.resolve("copy"))
         Files.createDirectory(root.resolve("move"))
@@ -74,11 +74,11 @@ class FileOperationsTest {
         assertEquals(1L, files)
         assertEquals(3L, bytes)
         assertEquals(3L, size)
-        assertEquals("sample", currentName)
+        assertEquals(".sample", currentName)
         engine.copy(node(root, "source"), node(root, "move"), move = true)
         assertFalse(Files.exists(source))
-        assertArrayEquals(byteArrayOf(1, 2, 3), Files.readAllBytes(root.resolve("copy/source/child/sample")))
-        assertArrayEquals(byteArrayOf(1, 2, 3), Files.readAllBytes(root.resolve("move/source/child/sample")))
+        assertArrayEquals(byteArrayOf(1, 2, 3), Files.readAllBytes(root.resolve("copy/source/.child/.sample")))
+        assertArrayEquals(byteArrayOf(1, 2, 3), Files.readAllBytes(root.resolve("move/source/.child/.sample")))
         engine.delete(node(root, "copy"))
         assertFalse(Files.exists(root.resolve("copy")))
         assertTrue(Files.exists(root.resolve("move")))
@@ -256,6 +256,53 @@ class FileOperationsTest {
         assertTrue(failure.exceptionOrNull() is IOException)
         assertArrayEquals(sample, Files.readAllBytes(original))
         assertFalse(Files.exists(target.resolve("sample")))
+    }
+
+    @Test
+    fun insufficientSpaceDoesNotReadOrDeleteSourceAndCleansPreparedDestination() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val file = Files.writeString(root.resolve("source.txt"), "keep")
+        val out = Files.createDirectory(root.resolve("out"))
+        val source = object : OperationNode by node(root, "source.txt") {
+            override val size: Long get() = Long.MAX_VALUE
+            override fun openRead(): java.io.InputStream = error("Must check free space before reading")
+        }
+        val error = runCatching { FileOperations().copy(source, node(root, "out"), move = true) }.exceptionOrNull()
+        assertEquals("Недостаточно места", error?.message)
+        assertEquals("keep", Files.readString(file))
+        assertEquals(0L, Files.list(out).use { it.count() })
+    }
+
+    @Test
+    fun unplugOrRevocationDuringWritePreservesSourceAndReportsFailedCleanup() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val file = Files.writeString(root.resolve("source.txt"), "keep")
+        for ((move, failure) in listOf(
+            false to VolumeUnavailableException(), true to VolumeUnavailableException(), true to SecurityException("revoked")
+        )) {
+            val out = Files.createTempDirectory(root, "out")
+            var available = true
+            val local = LocalOperationNode(root, out, access = { if (!available) throw failure })
+            val destination = object : OperationNode by local {
+                override fun create(name: String, directory: Boolean): OperationNode {
+                    val child = local.create(name, directory)
+                    return object : OperationNode by child {
+                        override fun openWrite(): OutputStream = object : OutputStream() {
+                            override fun write(value: Int) {
+                                available = false
+                                throw failure
+                            }
+                        }
+                    }
+                }
+            }
+            val error = runCatching { FileOperations().copy(node(root, "source.txt"), destination, move) }.exceptionOrNull()
+            assertTrue(error is IOException)
+            assertTrue(error?.message.orEmpty().contains("незавершённую копию"))
+            assertEquals("keep", Files.readString(file))
+            available = true
+            assertEquals(0L, Files.size(out.resolve("source.txt")))
+        }
     }
 
     @Test

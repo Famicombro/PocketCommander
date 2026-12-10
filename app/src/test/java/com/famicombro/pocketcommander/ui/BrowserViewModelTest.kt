@@ -206,6 +206,102 @@ class BrowserViewModelTest {
     }
 
     @Test
+    fun hiddenVisibilityUpdatesBothPanelsAndDropsInvisibleSelectionWithoutReadingAgain() = runBlocking {
+        val hidden = item(".secret")
+        val visible = item("visible")
+        var reads = 0
+        val startup = object : BrowserStartup {
+            override var destination = StartupDestination.HOME
+            override var showHiddenFiles = false
+            override fun lastDirectory(panel: PanelId): FavoriteTarget? = null
+            override fun rememberDirectory(panel: PanelId, target: FavoriteTarget) = Unit
+        }
+        val local = BrowserLocation.Shared(volume)
+        val saf = BrowserLocation.Saf("content://test/tree/root", "root")
+        val browser = BrowserViewModel(
+            readDirectory = { reads++; Result.success(listOf(hidden, visible)) },
+            discoverVolumes = { listOf(volume) },
+            checkAccess = { SharedAccessStatus.ALLOWED },
+            hasSafAccess = { true },
+            testScope = this,
+            startup = startup
+        )
+        browser.navigate(first, local)
+        browser.navigate(second, saf)
+        yield()
+        assertEquals(listOf(visible), browser.state.value.first.files)
+        assertEquals(listOf(visible), browser.state.value.second.files)
+        browser.setShowHiddenFiles(true)
+        assertTrue(startup.showHiddenFiles)
+        for (panel in listOf(first, second)) {
+            browser.selectAll(panel)
+            browser.setCursor(panel, PanelEntry.File(hidden).id)
+            val current = browser.state.value.panel(panel)
+            browser.rememberPosition(panel, requireNotNull(current.location), current.request,
+                ListPosition(PanelEntry.File(hidden).id, 12))
+        }
+        browser.setShowHiddenFiles(false)
+        assertFalse(startup.showHiddenFiles)
+        for (panel in listOf(first, second)) {
+            val current = browser.state.value.panel(panel)
+            assertEquals(listOf(visible), current.files)
+            assertEquals(setOf(visible.resource.id), current.selectedIds)
+            assertEquals(PanelEntry.File(visible).id, current.cursorId)
+            assertEquals(ListPosition(PanelEntry.File(visible).id, 12), current.visit?.position)
+            browser.toggleSelection(panel, PanelEntry.File(hidden))
+            assertEquals(setOf(visible.resource.id), browser.state.value.panel(panel).selectedIds)
+        }
+        browser.navigate(second, BrowserLocation.Archive(OperationSource(local, item("example.zip"))))
+        yield()
+        assertEquals(listOf(visible), browser.state.value.second.files)
+        browser.setShowHiddenFiles(true)
+        assertTrue(hidden in browser.state.value.second.files)
+        assertEquals(3, reads)
+    }
+
+    @Test
+    fun permissionRecoveryAndRemountRestorePanelsWithoutRestoringStaleSelection() = runBlocking {
+        var mounted = true
+        var grant = true
+        val shared = BrowserLocation.Shared(volume)
+        val saf = BrowserLocation.Saf("content://test/tree/root", "root")
+        val document = item("document")
+        val browser = BrowserViewModel(
+            readDirectory = {
+                if (it == saf && !grant) Result.failure(SecurityException())
+                else Result.success(listOf(document))
+            },
+            discoverVolumes = { if (mounted) listOf(volume) else emptyList() },
+            checkAccess = { SharedAccessStatus.ALLOWED },
+            hasSafAccess = { grant },
+            testScope = this
+        )
+        browser.navigate(first, shared)
+        browser.navigate(second, saf)
+        yield()
+        browser.selectAll(first)
+        browser.selectAll(second)
+        mounted = false
+        grant = false
+        browser.checkSources()
+        yield()
+        assertEquals(ReadStatus.UNAVAILABLE, browser.state.value.first.status)
+        assertEquals(ReadStatus.NO_ACCESS, browser.state.value.second.status)
+        assertTrue(browser.state.value.first.selectedIds.isEmpty())
+        assertTrue(browser.state.value.second.selectedIds.isEmpty())
+        mounted = true
+        grant = true
+        browser.checkSources()
+        kotlinx.coroutines.withTimeout(3_000) {
+            while (browser.state.value.first.status != ReadStatus.READY || browser.state.value.second.status != ReadStatus.READY) yield()
+        }
+        assertEquals(listOf(document), browser.state.value.first.files)
+        assertEquals(listOf(document), browser.state.value.second.files)
+        assertTrue(browser.state.value.first.selectedIds.isEmpty())
+        assertTrue(browser.state.value.second.selectedIds.isEmpty())
+    }
+
+    @Test
     fun operationRefreshUpdatesBothOpenPanelsAndRetainsSurvivingPositionAndSelection() = runBlocking {
         var files = listOf(item("stay"), item("removed"))
         val directory = BrowserLocation.Private()

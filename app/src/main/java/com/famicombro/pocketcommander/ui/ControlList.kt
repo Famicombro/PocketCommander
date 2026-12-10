@@ -1,11 +1,8 @@
 package com.famicombro.pocketcommander.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -25,7 +22,10 @@ import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.input.AndroidInputAdapter
 import com.famicombro.pocketcommander.input.InputAction
 
-internal data class ControlOption(val label: String, val detail: String? = null, val choose: (() -> Unit)? = null)
+internal data class ControlOption(
+    val label: String, val detail: String? = null, val icon: Int? = null, val checked: Boolean? = null,
+    val choose: (() -> Unit)? = null
+)
 
 @Composable
 internal fun ControlList(
@@ -72,17 +72,8 @@ internal fun ControlList(
         if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall)
         LazyColumn(state = list) {
             itemsIndexed(options) { index, item ->
-                val row = Modifier.fillMaxWidth()
-                    .background(if (index == current) MaterialTheme.colorScheme.secondaryContainer
-                    else MaterialTheme.colorScheme.surface)
-                Column(
-                    (item.choose?.let { row.clickable(onClick = it) } ?: row)
-                        .padding(horizontal = 8.dp, vertical = 9.dp)
-                ) {
-                    Text(item.label, style = if (item.choose == null) MaterialTheme.typography.titleSmall
-                    else MaterialTheme.typography.bodyLarge)
-                    item.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                }
+                SettingsMenuRow(item.label, item.icon, focused = index == current, detail = item.detail,
+                    checked = item.checked, onChoose = item.choose)
             }
         }
     }

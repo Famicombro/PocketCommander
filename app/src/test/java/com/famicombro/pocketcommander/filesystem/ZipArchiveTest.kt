@@ -288,6 +288,37 @@ class ZipArchiveTest {
     }
 
     @Test
+    fun truncatedArchiveAndIncorrectDeclaredSizeNeverPublishAFile() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val data = "payload".toByteArray()
+        val archive = root.resolve("archive.zip")
+        ZipOutputStream(Files.newOutputStream(archive)).use { output ->
+            val entry = ZipEntry(".hidden")
+            entry.method = ZipEntry.STORED
+            entry.size = data.size.toLong()
+            entry.crc = CRC32().apply { update(data) }.value
+            output.putNextEntry(entry)
+            output.write(data)
+            output.closeEntry()
+        }
+        val original = Files.readAllBytes(archive)
+        val directory = java.nio.ByteBuffer.wrap(original.copyOf()).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val index = (0..original.size - 46).first { directory.getInt(it) == 0x02014b50 }
+        directory.putInt(index + 24, data.size - 1)
+        val out = Files.createDirectory(root.resolve("out"))
+        for (invalid in listOf(original.copyOf(original.size - 10), directory.array())) {
+            val error = runCatching {
+                ZipArchive.withPrivateSnapshot(root.toFile(), { invalid.inputStream() }) { tree, node ->
+                    engine.copy(node(tree.at(listOf(".hidden")), ".hidden"), local(root, "out"), move = false,
+                        verifyZipDestination = false)
+                }
+            }.exceptionOrNull()
+            assertTrue(error is IOException)
+            assertEquals(0L, Files.list(out).use { it.count() })
+        }
+    }
+
+    @Test
     fun rejectsUnsafePathsBeforeCopyingEvenValidEntries() = runBlocking {
         val root = temporary.root.toPath().toRealPath()
         val out = Files.createDirectory(root.resolve("out"))

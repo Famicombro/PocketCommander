@@ -7,6 +7,25 @@ import org.junit.Test
 
 class AdaptiveInputModeTest {
     @Test
+    fun windowBoundsSubtractSystemInsetsOnceAndPreserveWindowAspectRatio() {
+        val compact = measureInputWindow(560f, 420f, 24f, 48f)
+        assertEquals(536f, compact.width, 0f)
+        assertEquals(372f, compact.height, 0f)
+        assertEquals(InputMode.FULLSCREEN, chooseInputMode(compact.width, compact.height, compact.aspectRatio))
+
+        val split = measureInputWindow(540f, 820f, 0f, 40f)
+        assertEquals(InputMode.DIALOG, chooseInputMode(split.width, split.height, split.aspectRatio))
+        assertTrue(shouldPromoteInput(InputMode.DIALOG, split.height, 580f))
+    }
+
+    @Test
+    fun transientZeroWindowSizeUsesSafeFullscreenWithoutInvalidAspectRatio() {
+        val window = measureInputWindow(0f, 0f, 16f, 40f)
+        assertEquals(InputWindow(0f, 0f, 0f), window)
+        assertEquals(InputMode.FULLSCREEN, chooseInputMode(window.width, window.height, window.aspectRatio))
+    }
+
+    @Test
     fun compactSquareAndFourByThreeWindowsUseFullscreen() {
         assertEquals(InputMode.FULLSCREEN, chooseInputMode(480f, 480f))
         assertEquals(InputMode.FULLSCREEN, chooseInputMode(480f, 360f))
