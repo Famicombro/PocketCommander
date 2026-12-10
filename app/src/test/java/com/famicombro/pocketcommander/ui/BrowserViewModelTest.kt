@@ -302,6 +302,36 @@ class BrowserViewModelTest {
     }
 
     @Test
+    fun successfulCopyDeselectsOnlyCompletedSourcesInTheirOriginalPanel() = runBlocking {
+        val copied = item("copied")
+        val skipped = item("skipped")
+        val location = BrowserLocation.Private()
+        val browser = BrowserViewModel(
+            readDirectory = { Result.success(listOf(copied, skipped)) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this
+        )
+        browser.navigate(first, location)
+        browser.navigate(second, location)
+        yield()
+        browser.selectAll(first)
+        browser.selectAll(second)
+        val cursor = PanelEntry.File(copied).id
+        browser.setCursor(first, cursor)
+        val position = ListPosition(cursor, 17)
+        browser.rememberPosition(first, location, browser.state.value.first.request, position)
+        browser.clearCopiedSelection(first, emptySet())
+        assertEquals(setOf("copied", "skipped"), browser.state.value.first.selectedIds)
+        browser.clearCopiedSelection(first, setOf(OperationSource(location, copied)))
+        assertEquals(setOf("skipped"), browser.state.value.first.selectedIds)
+        assertEquals(setOf("copied", "skipped"), browser.state.value.second.selectedIds)
+        assertEquals(cursor, browser.state.value.first.cursorId)
+        assertEquals(position, browser.state.value.first.visit?.position)
+    }
+
+    @Test
     fun operationRefreshUpdatesBothOpenPanelsAndRetainsSurvivingPositionAndSelection() = runBlocking {
         var files = listOf(item("stay"), item("removed"))
         val directory = BrowserLocation.Private()

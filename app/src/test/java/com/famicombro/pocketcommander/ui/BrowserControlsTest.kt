@@ -18,6 +18,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BrowserControlsTest {
+    @Test
+    fun toolbarFocusIsSeparateFromMenusAndMovementWraps() {
+        assertEquals(BrowserCommand.FOCUS_TOOLBAR, browserCommand(InputAction.FOCUS_TOOLBAR, menuOpen = false))
+        assertEquals(BrowserCommand.NONE, browserCommand(InputAction.FOCUS_TOOLBAR, menuOpen = true))
+        assertEquals(BrowserCommand.MENU, browserCommand(InputAction.OPEN_APP_MENU, menuOpen = false))
+        assertEquals(ToolbarItem.SECOND, ToolbarItem.HOME.move(-1))
+        assertEquals(ToolbarItem.HOME, ToolbarItem.SECOND.move(1))
+        val picker = ToolbarItem.entries.filterNot { it == ToolbarItem.SEARCH }
+        assertEquals(ToolbarItem.DISPLAY, ToolbarItem.FAVORITES.move(1, picker))
+        assertNull(toggleToolbarItem(ToolbarItem.DISPLAY, ToolbarItem.DISPLAY, ToolbarItem.entries))
+        assertEquals(ToolbarItem.DISPLAY, toggleToolbarItem(null, ToolbarItem.DISPLAY, ToolbarItem.entries))
+        assertEquals(ToolbarItem.HOME, toggleToolbarItem(null, ToolbarItem.SEARCH, picker))
+    }
     private val first = PanelId.FIRST
     private val second = PanelId.SECOND
 

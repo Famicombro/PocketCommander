@@ -44,10 +44,21 @@ class BindingDraftTest {
     fun skipPreservesAnExplicitlyDisabledBindingThroughTheFinalStep() {
         val base = InputLayout().remove(profile, InputAction.MOVE_UP)
         var draft = BindingDraft(profile, false, base)
-        repeat(11) { draft = draft.skip() }
+        repeat(setupOrder.size) { draft = draft.skip() }
         assertTrue(draft.finished)
         assertTrue(InputAction.MOVE_UP in draft.preview.overrides(profile))
         assertNull(draft.preview.action(profile, InputBinding(1, key = KeyEvent.KEYCODE_DPAD_UP)))
+    }
+
+    @Test
+    fun wizardSupportsFocusAndKeepsLegacyMenuAsAnIndependentStep() {
+        var draft = BindingDraft(profile, false, InputLayout())
+        repeat(setupOrder.indexOf(InputAction.FOCUS_TOOLBAR)) { draft = draft.skip() }
+        val start = InputBinding(1, key = KeyEvent.KEYCODE_BUTTON_START)
+        assertEquals(InputAction.FOCUS_TOOLBAR, draft.current)
+        draft = draft.accept(InputPress(1, profile, start), released = true)
+        assertEquals(InputAction.OPEN_APP_MENU, draft.current)
+        assertEquals(InputAction.FOCUS_TOOLBAR, draft.preview.action(profile, start))
     }
 
     @Test

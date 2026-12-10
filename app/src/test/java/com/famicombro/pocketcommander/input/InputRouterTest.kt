@@ -78,7 +78,7 @@ class InputRouterTest {
         router.reset(1)
         router.repeat(1200)
         assertFalse(router.hasRepeat())
-        assertEquals(listOf(InputAction.OPEN_APP_MENU, InputAction.PAGE_UP), actions)
+        assertEquals(listOf(InputAction.FOCUS_TOOLBAR, InputAction.PAGE_UP), actions)
         router.handle(left.copy(device = 27), true, 0, 1300)
         assertEquals(InputAction.PAGE_UP, actions.last())
     }

@@ -168,10 +168,21 @@ internal class BrowserViewModel(
 
     fun transfer(
         storage: OperationStorage, items: List<OperationSource>, destination: BrowserLocation?,
-        move: Boolean, useBuffer: Boolean = false
+        move: Boolean, useBuffer: Boolean = false, sourcePanel: PanelId? = null
     ) {
         operations.execute(scope, storage, items, destination, move = move, useBuffer = useBuffer,
+            onCopied = { copied -> sourcePanel?.let { clearCopiedSelection(it, copied) } },
             refresh = ::refreshAfterOperations)
+    }
+
+    fun clearCopiedSelection(id: PanelId, copied: Set<OperationSource>) {
+        if (copied.isEmpty()) return
+        val panel = state.value.panel(id)
+        if (panel.selectedIds.isNotEmpty()) {
+            val copiedIds = copied.asSequence().filter { it.parent == panel.location }.map { it.item.resource.id }.toSet()
+            if (copiedIds.isNotEmpty()) update(id, panel.copy(selectedIds = panel.selectedIds - copiedIds))
+        }
+        (search.session as? SearchSession.Results)?.takeIf { it.panel == id }?.clearCopiedSelection(copied)
     }
 
     fun activate(id: PanelId) {

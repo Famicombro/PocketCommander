@@ -72,7 +72,7 @@ internal val defaultBindings = mapOf(
     InputAction.PANEL_TWO to KeyEvent.KEYCODE_BUTTON_R1,
     InputAction.PAGE_UP to KeyEvent.KEYCODE_DPAD_LEFT,
     InputAction.PAGE_DOWN to KeyEvent.KEYCODE_DPAD_RIGHT,
-    InputAction.OPEN_APP_MENU to KeyEvent.KEYCODE_BUTTON_START
+    InputAction.FOCUS_TOOLBAR to KeyEvent.KEYCODE_BUTTON_START
 ).mapValues { InputBinding(0, key = it.value) }
 
 internal val keyboardBindings = mapOf(
@@ -88,6 +88,15 @@ internal val keyboardBindings = mapOf(
     InputAction.PANEL_TWO to KeyEvent.KEYCODE_F2,
     InputAction.OPEN_APP_MENU to KeyEvent.KEYCODE_F10
 ).mapValues { InputBinding(0, key = it.value) }
+
+internal fun migrateLegacyStart(overrides: Map<InputAction, InputBinding?>): Map<InputAction, InputBinding?> {
+    val oldMenu = InputAction.OPEN_APP_MENU
+    val toolbar = InputAction.FOCUS_TOOLBAR
+    // Missing overrides used the old default. Explicit assignments and disables are user choices.
+    if (toolbar in overrides) return overrides
+    val startIsAssigned = overrides.values.any { it?.axis == -1 && it.key == KeyEvent.KEYCODE_BUTTON_START }
+    return if (startIsAssigned || oldMenu in overrides) overrides + (toolbar to null) else overrides
+}
 
 internal class InputLayout(
     private val profiles: Map<ControllerProfile, Map<InputAction, InputBinding?>> = emptyMap(),

@@ -16,7 +16,7 @@ internal enum class HotkeyAction(val label: Int) {
     HOME(R.string.home_title), FAVORITES(R.string.favorite_menu), REFRESH(R.string.browser_refresh),
     SEARCH(R.string.browser_search), TOGGLE_PANELS(R.string.hotkey_toggle_panels),
     QUICK_COPY(R.string.hotkey_quick_copy), QUICK_MOVE(R.string.hotkey_quick_move),
-    SELECT_EXTENSION(R.string.hotkey_select_extension)
+    SELECT_EXTENSION(R.string.hotkey_select_extension), FOCUS_TOOLBAR(R.string.input_focus_toolbar)
 }
 
 internal data class Hotkey(val modifier: HotkeyModifier, val button: HotkeyButton) {

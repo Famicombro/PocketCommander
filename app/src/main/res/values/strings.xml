@@ -1,4 +1,5 @@
 <resources>
+    <string name="input_focus_toolbar">Фокус верхней панели</string>
     <string name="zip_verify_extracted">Проверять распакованные файлы</string>
     <string name="zip_verify_extracted_description">Дополнительная проверка целостности после распаковки. Отключение ускоряет извлечение файлов, но снижает уровень проверки записанных данных.</string>
     <string name="hotkey_settings">Горячие клавиши</string>

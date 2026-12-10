@@ -17,8 +17,27 @@ class InputBindingTest {
         assertEquals(11, defaultBindings.size)
         assertEquals(InputAction.PAGE_UP, layout.action(first, hatLeft))
         assertEquals(InputAction.PAGE_DOWN, layout.action(first, hatLeft.copy(direction = 1)))
-        assertEquals(InputAction.OPEN_APP_MENU, layout.action(first, InputBinding(4, key = KeyEvent.KEYCODE_BUTTON_START)))
+        assertEquals(InputAction.FOCUS_TOOLBAR, layout.action(first, InputBinding(4, key = KeyEvent.KEYCODE_BUTTON_START)))
         assertNull(layout.action(first, InputBinding(4, key = KeyEvent.KEYCODE_BUTTON_SELECT)))
+    }
+
+    @Test
+    fun legacyMigrationOnlyChangesInheritedStartAndKeepsKeyboardMenu() {
+        val start = InputBinding(4, key = KeyEvent.KEYCODE_BUTTON_START, scan = 315)
+        val otherKey = InputBinding(4, key = KeyEvent.KEYCODE_BUTTON_SELECT)
+        fun migrated(overrides: Map<InputAction, InputBinding?>) = InputLayout(mapOf(first to migrateLegacyStart(overrides)))
+        assertEquals(InputAction.FOCUS_TOOLBAR, migrated(emptyMap()).action(first, start))
+        val custom = migrated(mapOf(InputAction.OPEN_APP_MENU to start))
+        assertEquals(InputAction.OPEN_APP_MENU, custom.action(first, start))
+        assertNull(custom.action(first, start.copy(scan = 0)))
+        assertEquals(InputAction.FOCUS_TOOLBAR, custom.restore(first, InputAction.FOCUS_TOOLBAR, false).action(first, start))
+        val remapped = migrated(mapOf(InputAction.OPEN_APP_MENU to otherKey))
+        assertEquals(InputAction.OPEN_APP_MENU, remapped.action(first, otherKey))
+        assertNull(remapped.action(first, start))
+        assertNull(migrated(mapOf(InputAction.OPEN_APP_MENU to null)).action(first, start))
+        assertEquals(InputAction.SELECT, migrated(mapOf(InputAction.SELECT to start)).action(first, start))
+        assertEquals(InputAction.OPEN_APP_MENU, migrated(emptyMap())
+            .action(first, InputBinding(0, key = KeyEvent.KEYCODE_F10), keyboard = true))
     }
 
     @Test

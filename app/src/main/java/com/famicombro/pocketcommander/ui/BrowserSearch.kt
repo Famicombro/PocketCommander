@@ -157,6 +157,14 @@ internal sealed interface SearchSession {
 
         fun clearSelection() { selectedIds = emptySet() }
 
+        fun clearCopiedSelection(copied: Set<OperationSource>) {
+            if (selectedIds.isEmpty()) return
+            val sourceKeys = copied.mapTo(hashSetOf()) { it.parent to it.item.resource.id }
+            val copiedIds = matches.asSequence().filter { it.id in selectedIds && (it.parent to it.id) in sourceKeys }
+                .map { it.id }.toSet()
+            selectedIds -= copiedIds
+        }
+
         fun targets(): List<SearchMatch> =
             if (selectedIds.isEmpty()) listOfNotNull(matches.getOrNull(cursor))
             else matches.filter { it.id in selectedIds }

@@ -34,7 +34,7 @@ import kotlinx.coroutines.ensureActive
 import java.nio.file.AccessDeniedException
 import java.nio.file.FileAlreadyExistsException
 
-internal data class FileBuffer(val items: List<OperationSource>, val move: Boolean) {
+internal data class FileBuffer(val items: List<OperationSource>, val move: Boolean, val sourcePanel: PanelId? = null) {
     fun afterMove(completed: Set<OperationSource>): FileBuffer? =
         copy(items = items.filterNot(completed::contains)).takeIf { it.items.isNotEmpty() }
 }
@@ -184,8 +184,8 @@ internal class BrowserOperations {
         }
     }
 
-    fun stage(items: List<OperationSource>, move: Boolean) {
-        if (items.isNotEmpty()) buffer = FileBuffer(items, move)
+    fun stage(items: List<OperationSource>, move: Boolean, sourcePanel: PanelId? = null) {
+        if (items.isNotEmpty()) buffer = FileBuffer(items, move, sourcePanel)
     }
 
     fun close() {
@@ -369,6 +369,7 @@ internal class BrowserOperations {
         move: Boolean = false,
         delete: Boolean = false,
         useBuffer: Boolean = false,
+        onCopied: (Set<OperationSource>) -> Unit = {},
         refresh: () -> Unit
     ) {
         if (items.isEmpty()) return
@@ -450,6 +451,7 @@ internal class BrowserOperations {
                 reporter.finish(!cancelled && completed.size == items.size)
                 mutation.unlock()
                 if (useBuffer && move && buffer == originalBuffer) buffer = originalBuffer?.afterMove(completed)
+                if (!move && !delete && completed.isNotEmpty()) onCopied(completed)
                 refresh()
                 dialog = null
                 val lines = buildList {

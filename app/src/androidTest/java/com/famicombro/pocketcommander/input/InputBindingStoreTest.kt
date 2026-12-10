@@ -22,7 +22,7 @@ class InputBindingStoreTest {
         val profile = ControllerProfile("controller", 1, 2)
         val start = InputBinding(1, key = KeyEvent.KEYCODE_BUTTON_START)
         for (invalid in listOf("{", """{"version":55,"profiles":[]}""", """{"version":1,"profiles":[{}]}""")) {
-            assertEquals(InputAction.OPEN_APP_MENU, InputBindingStore.decode(invalid).action(profile, start))
+            assertEquals(InputAction.FOCUS_TOOLBAR, InputBindingStore.decode(invalid).action(profile, start))
         }
     }
 }

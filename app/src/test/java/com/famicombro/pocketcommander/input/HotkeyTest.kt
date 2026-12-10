@@ -14,6 +14,23 @@ class HotkeyTest {
     private val a = key(KeyEvent.KEYCODE_BUTTON_A)
 
     @Test
+    fun toolbarFocusCanBeAssignedToAFreeComboWithoutChangingOtherDefaults() {
+        val chord = Hotkey(HotkeyModifier.L2, HotkeyButton.LEFT)
+        val custom = InputLayout().assignHotkey(profile, chord, HotkeyAction.FOCUS_TOOLBAR)
+        val restored = InputLayout(hotkeys = mapOf(profile to decodeHotkeys(encodeHotkeys(custom.hotkeyOverrides(profile)))))
+        val calls = mutableListOf<HotkeyAction>()
+        val router = InputRouter(restored) { fail("Ordinary action leaked"); false }
+        router.onHotkey = { calls.add(it) }
+        val left = key(KeyEvent.KEYCODE_DPAD_LEFT)
+        router.handle(l2, true, 0, 0)
+        router.handle(left, true, 0, 1)
+        router.handle(left, true, 1, 600)
+        router.handle(left, false, 0, 700)
+        assertEquals(listOf(HotkeyAction.FOCUS_TOOLBAR), calls)
+        assertEquals(HotkeyAction.HOME, restored.hotkeyAction(profile, Hotkey(HotkeyModifier.L2, HotkeyButton.DOWN)))
+    }
+
+    @Test
     fun allSixteenDefaultsConsumeTheButtonAndNeverRepeat() {
         val expected = listOf(
             null, HotkeyAction.HOME, null, null, HotkeyAction.FAVORITES, HotkeyAction.REFRESH,

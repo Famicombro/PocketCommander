@@ -13,5 +13,6 @@ internal enum class InputAction(val label: Int, val repeatable: Boolean = false)
     PANEL_TWO(R.string.input_panel_two),
     PAGE_UP(R.string.input_page_up, true),
     PAGE_DOWN(R.string.input_page_down, true),
-    OPEN_APP_MENU(R.string.input_app_menu)
+    OPEN_APP_MENU(R.string.input_app_menu),
+    FOCUS_TOOLBAR(R.string.input_focus_toolbar)
 }

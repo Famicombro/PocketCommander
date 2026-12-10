@@ -136,7 +136,8 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
             val groups = listOf(
                 "Навигация" to listOf(InputAction.MOVE_UP, InputAction.MOVE_DOWN, InputAction.PAGE_UP, InputAction.PAGE_DOWN),
                 "Действия с файлами" to listOf(InputAction.OPEN, InputAction.BACK, InputAction.CONTEXT_MENU, InputAction.SELECT),
-                "Управление приложением" to listOf(InputAction.PANEL_ONE, InputAction.PANEL_TWO, InputAction.OPEN_APP_MENU)
+                "Управление приложением" to listOf(InputAction.PANEL_ONE, InputAction.PANEL_TWO,
+                    InputAction.FOCUS_TOOLBAR, InputAction.OPEN_APP_MENU)
             )
             for ((group, actions) in groups) {
                 add(ControlOption(group))
@@ -269,7 +270,7 @@ private fun InputAction.settingsIcon(): Int = when (this) {
     InputAction.BACK -> R.drawable.ic_context_go_to_folder
     InputAction.CONTEXT_MENU, InputAction.OPEN_APP_MENU -> R.drawable.ic_toolbar_settings
     InputAction.SELECT -> R.drawable.ic_context_select_all
-    InputAction.PANEL_ONE, InputAction.PANEL_TWO -> R.drawable.ic_toolbar_display
+    InputAction.PANEL_ONE, InputAction.PANEL_TWO, InputAction.FOCUS_TOOLBAR -> R.drawable.ic_toolbar_display
 }
 
 private fun HotkeyAction?.hotkeySettingsIcon(): Int = when (this) {
@@ -277,7 +278,7 @@ private fun HotkeyAction?.hotkeySettingsIcon(): Int = when (this) {
     HotkeyAction.FAVORITES -> R.drawable.ic_favorite_star
     HotkeyAction.REFRESH -> R.drawable.ic_toolbar_sources
     HotkeyAction.SEARCH -> R.drawable.ic_toolbar_search
-    HotkeyAction.TOGGLE_PANELS -> R.drawable.ic_toolbar_display
+    HotkeyAction.TOGGLE_PANELS, HotkeyAction.FOCUS_TOOLBAR -> R.drawable.ic_toolbar_display
     HotkeyAction.QUICK_COPY -> R.drawable.ic_context_copy
     HotkeyAction.QUICK_MOVE -> R.drawable.ic_context_cut
     HotkeyAction.SELECT_EXTENSION -> R.drawable.ic_context_select_extension

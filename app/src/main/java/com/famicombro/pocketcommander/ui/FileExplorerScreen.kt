@@ -313,6 +313,7 @@ private fun FileExplorerContent(
         stateSaver = listSaver<List<Int>, Int>(save = { it }, restore = { it.toList() })
     ) { mutableStateOf(emptyList()) }
     var toolbarFocus by rememberSaveable { mutableStateOf<ToolbarItem?>(null) }
+    var lastToolbarFocus by rememberSaveable { mutableStateOf(ToolbarItem.HOME) }
     var contextMenu by remember { mutableStateOf<ContextMenuState?>(null) }
     var contextItems by remember { mutableStateOf(emptyList<OperationSource>()) }
     var contextPanel by remember { mutableStateOf(PanelId.FIRST) }
@@ -426,8 +427,18 @@ private fun FileExplorerContent(
     }
 
     fun focusToolbar(item: ToolbarItem?) {
-        if ((toolbarFocus == null) != (item == null)) input.stopRepeating()
+        if ((toolbarFocus == null) != (item == null)) {
+            input.stopRepeating()
+            browser.endSelectionHold()
+            if (item == null) restoreBrowserFocus = true
+        }
+        if (item != null) lastToolbarFocus = item
         toolbarFocus = item
+    }
+
+    fun toggleToolbarFocus() {
+        val available = if (choosingFolder) folderToolbarItems else ToolbarItem.entries
+        focusToolbar(toggleToolbarItem(toolbarFocus, lastToolbarFocus, available))
     }
 
     fun activateToolbar(item: ToolbarItem) {
@@ -630,7 +641,7 @@ private fun FileExplorerContent(
 
     fun quickTransfer(id: PanelId, sources: List<OperationSource>, move: Boolean) {
         val other = if (id == PanelId.FIRST) PanelId.SECOND else PanelId.FIRST
-        browser.transfer(operationStorage, sources, browser.operationDestination(other), move)
+        browser.transfer(operationStorage, sources, browser.operationDestination(other), move, sourcePanel = id)
     }
 
     fun applyContext(result: ContextMenuResult) {
@@ -721,7 +732,7 @@ private fun FileExplorerContent(
                     if (choice.quick) {
                         quickTransfer(contextPanel, group, move)
                     } else {
-                        operations.stage(group, move)
+                        operations.stage(group, move, contextPanel)
                         Toast.makeText(context, "В буфере: ${group.size}", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -729,7 +740,7 @@ private fun FileExplorerContent(
                     val buffer = operations.buffer
                     if (buffer == null) operations.notifyFailure(label, "Файловый буфер пуст.")
                     else browser.transfer(operationStorage, buffer.items, contextDirectory,
-                        move = buffer.move, useBuffer = true)
+                        move = buffer.move, useBuffer = true, sourcePanel = buffer.sourcePanel)
                 }
                 ContextCommand.DELETE -> {
                     contextMenu = previous
@@ -1166,15 +1177,14 @@ private fun FileExplorerContent(
                 else -> Unit
             }
         } else if (previousToolbar != null) {
-            fun moveToolbar(delta: Int) = if (choosingFolder) {
-                val index = (folderToolbarItems.indexOf(previousToolbar) + delta).coerceIn(folderToolbarItems.indices)
-                folderToolbarItems[index]
-            } else previousToolbar.move(delta)
+            fun moveToolbar(delta: Int) = previousToolbar.move(delta,
+                if (choosingFolder) folderToolbarItems else ToolbarItem.entries)
             when (action) {
                 InputAction.PAGE_UP -> focusToolbar(moveToolbar(-1))
                 InputAction.PAGE_DOWN -> focusToolbar(moveToolbar(1))
                 InputAction.MOVE_DOWN -> focusToolbar(null)
-                InputAction.BACK -> if (choosingFolder) onExit() else focusToolbar(null)
+                InputAction.BACK -> focusToolbar(null)
+                InputAction.FOCUS_TOOLBAR -> toggleToolbarFocus()
                 InputAction.SELECT -> if (choosingFolder) chooseCurrentDestination()
                 InputAction.OPEN -> activateToolbar(previousToolbar)
                 InputAction.PANEL_ONE -> browser.activate(PanelId.FIRST)
@@ -1194,7 +1204,7 @@ private fun FileExplorerContent(
                         BrowserCommand.SELECT -> if (choosingFolder) chooseCurrentDestination() else browser.beginSelectionHold(id, current)
                         BrowserCommand.UP -> {
                             val index = entries.indexOfFirst { it.id == panel.cursorId }
-                            if (entersToolbar(index, input.isSelectionPressed())) focusToolbar(ToolbarItem.HOME)
+                            if (entersToolbar(index, input.isSelectionPressed())) toggleToolbarFocus()
                             else browser.moveCursor(entries, -1)
                         }
                         BrowserCommand.DOWN -> browser.moveCursor(entries, 1)
@@ -1207,6 +1217,7 @@ private fun FileExplorerContent(
                 BrowserCommand.FIRST -> browser.activate(PanelId.FIRST)
                 BrowserCommand.SECOND -> browser.activate(PanelId.SECOND)
                 BrowserCommand.MENU -> show(MenuPage.MAIN)
+                BrowserCommand.FOCUS_TOOLBAR -> toggleToolbarFocus()
                 BrowserCommand.CONTEXT_MENU -> openContext()
                 else -> Unit
             }
@@ -1233,6 +1244,7 @@ private fun FileExplorerContent(
             HotkeyAction.FAVORITES -> activateToolbar(ToolbarItem.FAVORITES)
             HotkeyAction.REFRESH -> browser.refresh(id)
             HotkeyAction.SEARCH -> activateToolbar(ToolbarItem.SEARCH)
+            HotkeyAction.FOCUS_TOOLBAR -> toggleToolbarFocus()
             HotkeyAction.TOGGLE_PANELS -> browser.setDisplay(
                 if (twoPanelsVisible || snapshot.mode == DisplayMode.DUAL) DisplayMode.SINGLE else DisplayMode.DUAL
             )
@@ -1299,8 +1311,8 @@ private fun FileExplorerContent(
             contextMenu != null -> contextMenu?.let { applyContext(it.handle(InputAction.BACK)) }
             browser.search.session != null -> closeSearch()
             menu != null -> closeOrBack()
-            choosingFolder -> onExit()
             toolbarFocus != null -> focusToolbar(null)
+            choosingFolder -> onExit()
             practice && browser.state.value.panel(browser.state.value.active).history.isEmpty() -> onExit()
             else -> browser.goBack(browser.state.value.active)
         }

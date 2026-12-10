@@ -42,7 +42,7 @@ internal fun PanelState.entries(
 
 internal enum class BrowserCommand {
     UP, DOWN, PAGE_UP, PAGE_DOWN, OPEN, HISTORY, SELECT, FIRST, SECOND, MENU, CONTEXT_MENU,
-    MENU_UP, MENU_DOWN, MENU_OPEN, MENU_CLOSE, NONE
+    MENU_UP, MENU_DOWN, MENU_OPEN, MENU_CLOSE, FOCUS_TOOLBAR, NONE
 }
 
 internal fun browserCommand(action: InputAction, menuOpen: Boolean): BrowserCommand =
@@ -66,6 +66,7 @@ internal fun browserCommand(action: InputAction, menuOpen: Boolean): BrowserComm
             InputAction.PANEL_ONE -> BrowserCommand.FIRST
             InputAction.PANEL_TWO -> BrowserCommand.SECOND
             InputAction.OPEN_APP_MENU -> BrowserCommand.MENU
+            InputAction.FOCUS_TOOLBAR -> BrowserCommand.FOCUS_TOOLBAR
             InputAction.CONTEXT_MENU -> BrowserCommand.CONTEXT_MENU
         }
     }
@@ -85,8 +86,13 @@ internal fun selectionThrough(
 internal enum class ToolbarItem {
     HOME, FAVORITES, SEARCH, DISPLAY, SETTINGS, FIRST, SECOND;
 
-    fun move(delta: Int): ToolbarItem = entries[(ordinal + delta).coerceIn(0, entries.lastIndex)]
+    fun move(delta: Int, available: List<ToolbarItem> = entries): ToolbarItem =
+        available[Math.floorMod(available.indexOf(this).coerceAtLeast(0) + delta, available.size)]
 }
+
+internal fun toggleToolbarItem(
+    focused: ToolbarItem?, last: ToolbarItem, available: List<ToolbarItem>
+): ToolbarItem? = if (focused != null) null else last.takeIf { it in available } ?: available.first()
 
 internal fun entersToolbar(cursorIndex: Int, selectionPressed: Boolean): Boolean =
     cursorIndex <= 0 && !selectionPressed

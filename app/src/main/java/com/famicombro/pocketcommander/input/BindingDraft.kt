@@ -3,7 +3,7 @@ package com.famicombro.pocketcommander.input
 internal val setupOrder = listOf(
     InputAction.MOVE_UP, InputAction.MOVE_DOWN, InputAction.PAGE_UP, InputAction.PAGE_DOWN,
     InputAction.OPEN, InputAction.BACK, InputAction.SELECT, InputAction.CONTEXT_MENU,
-    InputAction.PANEL_ONE, InputAction.PANEL_TWO, InputAction.OPEN_APP_MENU
+    InputAction.PANEL_ONE, InputAction.PANEL_TWO, InputAction.FOCUS_TOOLBAR, InputAction.OPEN_APP_MENU
 )
 
 /** Snapshots are kept per completed step so rewinding also undoes any conflict replacement. */
