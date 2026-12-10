@@ -279,6 +279,7 @@ private fun HotkeyAction?.hotkeySettingsIcon(): Int = when (this) {
     HotkeyAction.REFRESH -> R.drawable.ic_toolbar_sources
     HotkeyAction.SEARCH -> R.drawable.ic_toolbar_search
     HotkeyAction.TOGGLE_PANELS, HotkeyAction.FOCUS_TOOLBAR -> R.drawable.ic_toolbar_display
+    HotkeyAction.HISTORY_BACK, HotkeyAction.HISTORY_FORWARD -> R.drawable.ic_context_go_to_folder
     HotkeyAction.QUICK_COPY -> R.drawable.ic_context_copy
     HotkeyAction.QUICK_MOVE -> R.drawable.ic_context_cut
     HotkeyAction.SELECT_EXTENSION -> R.drawable.ic_context_select_extension

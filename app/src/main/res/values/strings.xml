@@ -104,6 +104,7 @@
     <string name="browser_mode_dual">Две панели, если помещаются</string>
     <string name="browser_private">Каталог приложения</string>
     <string name="browser_history_back">Назад по истории</string>
+    <string name="browser_history_forward">Вперёд по истории</string>
     <string name="browser_refresh">Обновить</string>
     <string name="browser_saf_error">Не удалось выбрать папку через системный диалог.</string>
     <string name="browser_saf_root">Выбранная папка SAF</string>

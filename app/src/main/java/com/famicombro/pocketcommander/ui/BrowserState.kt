@@ -78,8 +78,12 @@ internal data class ListPosition(val firstVisibleId: String, val offset: Int)
 internal data class BrowserVisit(
     val location: BrowserLocation,
     val position: ListPosition? = null,
-    val cursorId: String? = null
+    val cursorId: String? = null,
+    val cursorIndex: Int? = null,
+    val scrollIndex: Int? = null
 )
+
+private const val HISTORY_LIMIT = 50
 
 internal enum class ReadStatus { LOADING, READY, NO_ACCESS, UNAVAILABLE, ERROR }
 
@@ -93,31 +97,80 @@ internal data class PanelState(
     val selectedIds: Set<String> = emptySet(),
     val sort: PanelSort = PanelSort(),
     private val lastVisits: Map<BrowserLocation, BrowserVisit> = emptyMap(),
-    val unfilteredFiles: List<FileItem> = files
+    val unfilteredFiles: List<FileItem> = files,
+    val forwardHistory: List<BrowserVisit> = emptyList()
 ) {
     val location: BrowserLocation? get() = visit?.location
 
     fun navigate(target: BrowserLocation): PanelState {
+        if (target == location) return this
         val previous = lastVisits[target] ?: history.lastOrNull { it.location == target }
+        val current = savedVisit()
         return copy(
             visit = previous ?: BrowserVisit(target),
-            history = (history + listOfNotNull(visit?.copy(cursorId = cursorId))).takeLast(64),
+            history = (history + listOfNotNull(current)).takeLast(HISTORY_LIMIT - 1),
+            forwardHistory = emptyList(),
             cursorId = previous?.cursorId,
             selectedIds = emptySet(),
-            lastVisits = saveVisit()
+            lastVisits = remember(current)
         )
     }
 
-    fun goBack(): PanelState? {
-        val entry = history.lastOrNull() ?: return null
-        val previous = lastVisits[entry.location] ?: entry
-        return copy(visit = previous, history = history.dropLast(1), cursorId = previous.cursorId, selectedIds = emptySet(), lastVisits = saveVisit())
+    fun goBack(): PanelState? = stepHistory(forward = false, reuseLastVisit = true)
+
+    fun stepHistory(forward: Boolean, reuseLastVisit: Boolean = false): PanelState? {
+        val entry = (if (forward) forwardHistory.firstOrNull() else history.lastOrNull()) ?: return null
+        val target = if (reuseLastVisit) lastVisits[entry.location] ?: entry else entry
+        val current = savedVisit()
+        return copy(
+            visit = target,
+            history = if (forward) history + listOfNotNull(current) else history.dropLast(1),
+            forwardHistory = if (forward) forwardHistory.drop(1) else listOfNotNull(current) + forwardHistory,
+            cursorId = target.cursorId,
+            selectedIds = emptySet(),
+            lastVisits = remember(current)
+        )
     }
 
-    private fun saveVisit(): Map<BrowserLocation, BrowserVisit> {
-        val current = visit ?: return lastVisits
-        val updated = (lastVisits - current.location) + (current.location to current.copy(cursorId = cursorId))
+    private fun savedVisit(): BrowserVisit? {
+        val current = visit ?: return null
+        if (status == ReadStatus.LOADING) return current.copy(cursorId = cursorId)
+        if (status != ReadStatus.READY) return current
+        fun indexOf(key: String?): Int? {
+            if (key == null || !key.startsWith("file:")) return null
+            val id = key.removePrefix("file:")
+            return files.indexOfFirst { it.resource.id == id }.takeIf { it >= 0 }
+        }
+        return current.copy(
+            cursorId = cursorId,
+            cursorIndex = indexOf(cursorId),
+            scrollIndex = indexOf(current.position?.firstVisibleId)
+        )
+    }
+
+    private fun remember(current: BrowserVisit?): Map<BrowserLocation, BrowserVisit> {
+        if (current == null) return lastVisits
+        val updated = (lastVisits - current.location) + (current.location to current)
         return if (updated.size > 64) updated - updated.keys.first() else updated
+    }
+
+    fun restoreHistoryPosition(): PanelState {
+        val current = visit ?: return this
+        val parent = PanelEntry.Parent.id.takeIf { current.location.parent() != null }
+        fun resolve(key: String, index: Int?): String? {
+            if (key == parent) return key
+            val id = key.removePrefix("file:")
+            if (id != key && files.any { it.resource.id == id }) return key
+            val nearest = index?.let { files.getOrNull(it.coerceAtMost(files.lastIndex)) }
+            return nearest?.let { "file:${it.resource.id}" } ?: parent ?: files.firstOrNull()?.let { "file:${it.resource.id}" }
+        }
+        val position = current.position?.let { saved ->
+            resolve(saved.firstVisibleId, current.scrollIndex)?.let { saved.copy(firstVisibleId = it) }
+        }
+        return copy(
+            cursorId = current.cursorId?.let { resolve(it, current.cursorIndex) },
+            visit = current.copy(position = position)
+        )
     }
 
     fun complete(expectedRequest: Long, items: List<FileItem>, readStatus: ReadStatus, showHidden: Boolean = true): PanelState {
@@ -182,6 +235,7 @@ internal data class PanelState(
         return copy(
             visit = visit?.let(::transform),
             history = history.map(::transform),
+            forwardHistory = forwardHistory.map(::transform),
             lastVisits = lastVisits.values.map(::transform).associateBy { it.location },
             cursorId = if (location == parent) key(cursorId) else cursorId,
             selectedIds = if (location == parent && oldId in selectedIds) selectedIds - oldId + newId else selectedIds

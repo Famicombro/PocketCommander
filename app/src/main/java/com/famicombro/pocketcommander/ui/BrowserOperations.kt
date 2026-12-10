@@ -250,7 +250,7 @@ internal class BrowserOperations {
         val snapshot = browser.state.value
         val panelLocations = PanelId.entries.flatMap { id ->
             val panel = snapshot.panel(id)
-            listOfNotNull(panel.location) + panel.history.map { it.location }
+            listOfNotNull(panel.location) + (panel.history + panel.forwardHistory).map { it.location }
         }
         val locations = (panelLocations + browser.search.anchoredLocations()).distinct()
         notice = null

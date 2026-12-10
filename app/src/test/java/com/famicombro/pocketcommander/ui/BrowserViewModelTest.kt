@@ -21,6 +21,97 @@ class BrowserViewModelTest {
     private fun item(id: String) = FileItem(LocalResource(id, id, true, null, null, null))
 
     @Test
+    fun historyRestoresBothAnchorsAndLeavesOtherPanelIntact() = runBlocking {
+        val source = BrowserLocation.Private(listOf("source"))
+        val zip = BrowserLocation.Archive(OperationSource(source, item("archive")))
+        val saf = BrowserLocation.Saf("content://example/tree/root", "root")
+        val browser = BrowserViewModel(
+            readDirectory = { Result.success(listOf(item("a"), item("b"), item("c"))) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this
+        )
+        browser.navigate(first, source)
+        browser.navigate(second, saf)
+        yield()
+        val other = browser.state.value.second
+        browser.setCursor(first, "file:c")
+        val scroll = ListPosition("file:b", 12)
+        browser.rememberPosition(first, source, browser.state.value.first.request, scroll)
+        browser.toggleSelection(first, PanelEntry.File(item("c")))
+        assertEquals(setOf("c"), browser.state.value.first.selectedIds)
+        browser.navigate(first, zip)
+        yield()
+        assertTrue(browser.moveHistory(first, forward = false))
+        yield()
+        assertEquals(source, browser.state.value.first.location)
+        assertEquals("file:c", browser.state.value.first.cursorId)
+        assertEquals(scroll, browser.state.value.first.visit?.position)
+        assertTrue(browser.state.value.first.selectedIds.isEmpty())
+        browser.navigate(first, source)
+        assertTrue(browser.moveHistory(first, forward = true))
+        yield()
+        assertEquals(zip, browser.state.value.first.location)
+        assertEquals(other, browser.state.value.second)
+        assertFalse(browser.moveHistory(first, forward = true))
+        assertTrue(browser.moveHistory(first, forward = false))
+        yield()
+        browser.openFavorite(first, saf)
+        yield()
+        assertFalse(browser.moveHistory(first, forward = true))
+        assertTrue(browser.moveHistory(first, forward = false))
+        yield()
+        assertTrue(browser.moveHistory(first, forward = true))
+        yield()
+        assertEquals(saf, browser.state.value.first.location)
+    }
+
+    @Test
+    fun unavailableHistoryEntryRemainsTraversableAndDeletedAnchorsUseTheirOldRank() = runBlocking {
+        val source = BrowserLocation.Private(listOf("source"))
+        val offline = BrowserLocation.Saf("content://example/tree/offline", "offline")
+        var online = true
+        var sourceItems = listOf(item("a"), item("b"), item("c"))
+        val browser = BrowserViewModel(
+            readDirectory = {
+                when (it) {
+                    source -> Result.success(sourceItems)
+                    offline -> if (online) Result.success(emptyList()) else Result.failure(SecurityException())
+                    else -> Result.success(emptyList())
+                }
+            },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this
+        )
+        browser.navigate(first, source)
+        yield()
+        browser.setCursor(first, "file:b")
+        browser.rememberPosition(first, source, browser.state.value.first.request, ListPosition("file:b", 8))
+        browser.navigate(first, offline)
+        yield()
+        browser.navigate(first, BrowserLocation.Home)
+        online = false
+        sourceItems = listOf(item("a"), item("c"))
+        assertTrue(browser.moveHistory(first, forward = false))
+        yield()
+        assertEquals(ReadStatus.NO_ACCESS, browser.state.value.first.status)
+        assertTrue(browser.moveHistory(first, forward = false))
+        yield()
+        assertEquals("file:c", browser.state.value.first.cursorId)
+        assertEquals(ListPosition("file:c", 8), browser.state.value.first.visit?.position)
+        assertTrue(browser.state.value.first.selectedIds.isEmpty())
+        online = true
+        assertTrue(browser.moveHistory(first, forward = true))
+        yield()
+        assertEquals(ReadStatus.READY, browser.state.value.first.status)
+        assertTrue(browser.moveHistory(first, forward = true))
+        assertEquals(BrowserLocation.Home, browser.state.value.first.location)
+    }
+
+    @Test
     fun favoriteOpensInRequestedPanelWithFirstSortedItemAndLeavesOtherPanelIntact() = runBlocking {
         val folder = BrowserLocation.Private(listOf("favorite"))
         val other = BrowserLocation.Private(listOf("other"))

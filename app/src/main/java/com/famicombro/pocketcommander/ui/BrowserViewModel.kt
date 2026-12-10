@@ -353,6 +353,14 @@ internal class BrowserViewModel(
         load(id)
     }
 
+    fun moveHistory(id: PanelId, forward: Boolean): Boolean {
+        val panel = state.value.panel(id).stepHistory(forward) ?: return false
+        if (id == state.value.active) endSelectionHold()
+        update(id, panel)
+        load(id, restoreHistoryAnchors = true)
+        return true
+    }
+
     fun selectByExtension(id: PanelId, itemId: String): Boolean {
         val panel = state.value.panel(id)
         if (!panel.canSelectByExtension(itemId)) return false
@@ -527,7 +535,8 @@ internal class BrowserViewModel(
         id: PanelId, preserveOperationPosition: Boolean = false, matchNames: Boolean = false,
         reader: suspend (BrowserLocation) -> Result<List<FileItem>> = readDirectory,
         startAtFavoriteCursor: Boolean = false,
-        fallbackHome: Boolean = false
+        fallbackHome: Boolean = false,
+        restoreHistoryAnchors: Boolean = false
     ) {
         val panel = state.value.panel(id)
         val location = panel.location ?: return
@@ -581,6 +590,7 @@ internal class BrowserViewModel(
                     } else restored
                 }
             } else if (startAtFavoriteCursor && status == ReadStatus.READY) loaded.withFirstFavoriteCursor()
+            else if (restoreHistoryAnchors && status == ReadStatus.READY) loaded.restoreHistoryPosition()
             else loaded)
             if (status == ReadStatus.READY) FavoriteTarget.from(location)?.let { startup?.rememberDirectory(id, it) }
         }

@@ -1245,6 +1245,9 @@ private fun FileExplorerContent(
             HotkeyAction.REFRESH -> browser.refresh(id)
             HotkeyAction.SEARCH -> activateToolbar(ToolbarItem.SEARCH)
             HotkeyAction.FOCUS_TOOLBAR -> toggleToolbarFocus()
+            HotkeyAction.HISTORY_BACK, HotkeyAction.HISTORY_FORWARD -> {
+                if (browser.moveHistory(id, forward = action == HotkeyAction.HISTORY_FORWARD)) focusToolbar(null)
+            }
             HotkeyAction.TOGGLE_PANELS -> browser.setDisplay(
                 if (twoPanelsVisible || snapshot.mode == DisplayMode.DUAL) DisplayMode.SINGLE else DisplayMode.DUAL
             )

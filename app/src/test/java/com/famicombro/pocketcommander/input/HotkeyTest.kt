@@ -14,6 +14,32 @@ class HotkeyTest {
     private val a = key(KeyEvent.KEYCODE_BUTTON_A)
 
     @Test
+    fun historyHotkeysRoundTripWithoutChangingOtherProfilesOrDefaults() {
+        val back = Hotkey(HotkeyModifier.L2, HotkeyButton.LEFT)
+        val forward = Hotkey(HotkeyModifier.L2, HotkeyButton.RIGHT)
+        val layout = InputLayout()
+            .assignHotkey(profile, back, HotkeyAction.HISTORY_BACK)
+            .assignHotkey(profile, forward, HotkeyAction.HISTORY_FORWARD)
+        val restored = InputLayout(hotkeys = mapOf(profile to decodeHotkeys(encodeHotkeys(layout.hotkeyOverrides(profile)))))
+        val calls = mutableListOf<HotkeyAction>()
+        val router = InputRouter(restored) { fail("Ordinary action leaked: $it"); false }
+        router.onHotkey = { calls.add(it) }
+        router.handle(l2, true, 0, 0)
+        for ((i, chord) in listOf(back, forward).withIndex()) {
+            val button = key(chord.button.key)
+            val time = 10L * (i + 1)
+            router.handle(button, true, 0, time)
+            router.handle(button, true, 1, time + 1)
+            router.handle(button, false, 0, time + 2)
+        }
+        assertEquals(listOf(HotkeyAction.HISTORY_BACK, HotkeyAction.HISTORY_FORWARD), calls)
+        val other = ControllerProfile("other", 3, 4)
+        assertNull(restored.hotkeyAction(other, back))
+        assertNull(restored.hotkeyAction(other, forward))
+        assertEquals(HotkeyAction.HOME, restored.hotkeyAction(profile, Hotkey(HotkeyModifier.L2, HotkeyButton.DOWN)))
+    }
+
+    @Test
     fun toolbarFocusCanBeAssignedToAFreeComboWithoutChangingOtherDefaults() {
         val chord = Hotkey(HotkeyModifier.L2, HotkeyButton.LEFT)
         val custom = InputLayout().assignHotkey(profile, chord, HotkeyAction.FOCUS_TOOLBAR)

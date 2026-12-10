@@ -16,6 +16,35 @@ class BrowserStateTest {
     @get:Rule val temporary = TemporaryFolder()
 
     @Test
+    fun historyIsLimitedToFiftyVisitsAndDoesNotDuplicateCurrentDirectory() {
+        fun folder(index: Int) = BrowserLocation.Private(listOf(index.toString()))
+        var state = (0..60).fold(PanelState()) { panel, index -> panel.navigate(folder(index)) }
+        assertSame(state, state.navigate(folder(60)))
+        repeat(49) { state = requireNotNull(state.stepHistory(forward = false)) }
+        assertEquals(folder(11), state.location)
+        assertNull(state.stepHistory(forward = false))
+        repeat(49) { state = requireNotNull(state.stepHistory(forward = true)) }
+        assertEquals(folder(60), state.location)
+        assertNull(state.stepHistory(forward = true))
+    }
+
+    @Test
+    fun renamingUpdatesDirectoryAndAnchorsInForwardHistory() {
+        val parent = BrowserLocation.Private()
+        val old = parent.copy(segments = listOf("old"))
+        val new = parent.copy(segments = listOf("new"))
+        val anchor = "file:old"
+        val future = BrowserVisit(parent, ListPosition(anchor, 3), anchor)
+        val state = PanelState(visit = BrowserVisit(parent), forwardHistory = listOf(BrowserVisit(old), future))
+            .remapAfterRename(parent, "old", "new", mapOf(old to new))
+        val first = requireNotNull(state.stepHistory(forward = true))
+        assertEquals(new, first.location)
+        val second = requireNotNull(first.stepHistory(forward = true))
+        assertEquals("file:new", second.cursorId)
+        assertEquals(ListPosition("file:new", 3), second.visit?.position)
+    }
+
+    @Test
     fun parentAndHistoryAreIndependentAndRestorePosition() {
         val root = BrowserLocation.Private()
         val parent = root.copy(segments = listOf("parent"))
