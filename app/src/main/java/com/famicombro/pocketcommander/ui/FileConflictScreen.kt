@@ -110,7 +110,7 @@ internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapt
                             conflict.details.source.isDirectory && conflict.details.existing.isDirectory
                         ) "Сохранить обе" else "Сохранить оба"
                         ConflictChoice.SKIP -> "Пропустить"
-                        ConflictChoice.CANCEL -> "Отменить операцию"
+                        ConflictChoice.CANCEL -> input.cancelLabel()
                     })
                 }
             }

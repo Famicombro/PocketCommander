@@ -43,6 +43,8 @@ class ZipArchiveTest {
         val zip = pack(root, "Games", "README.txt")
         ZipArchive.read(zip.toFile()) { index, node ->
             val saves = index.at(listOf("Games", "Save"))
+            assertEquals(2L, index.fileCount)
+            assertEquals(10L, index.totalBytes)
             assertTrue(saves.directory)
             assertTrue(saves.at(listOf("Empty")).directory)
             assertEquals("Games/Save/state.bin", saves.at(listOf("state.bin")).item().resource.id)

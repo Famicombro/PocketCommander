@@ -604,7 +604,7 @@ private fun FileExplorerContent(
             if (practice) return
             val source = OperationSource(parent, entry.item)
             when {
-                parent is BrowserLocation.Archive -> operations.properties(operationScope, operationStorage, listOf(source))
+                parent is BrowserLocation.Archive -> browser.properties(operationStorage, listOf(source))
                 entry.item.isZip() -> browser.navigate(id, BrowserLocation.Archive(source))
                 else -> openExternal(source, chooser = false)
             }
@@ -734,7 +734,7 @@ private fun FileExplorerContent(
                     contextMenu = previous
                     operations.confirm(group)
                 }
-                ContextCommand.PROPERTIES -> operations.properties(operationScope, operationStorage, group)
+                ContextCommand.PROPERTIES -> browser.properties(operationStorage, group)
                 ContextCommand.RENAME -> contextItems.singleOrNull()?.let { operations.editName(contextPanel, it.parent, it) }
                 ContextCommand.OPEN_WITH -> contextItems.singleOrNull()?.let { openExternal(it, chooser = true) }
                 else -> Unit
@@ -744,13 +744,11 @@ private fun FileExplorerContent(
 
     fun confirmDelete(items: List<OperationSource>) {
         contextMenu = null
-        operations.execute(operationScope, operationStorage, items, destination = null,
-            delete = true, refresh = browser::refreshAfterOperations)
+        browser.delete(operationStorage, items)
     }
 
-    var confirmFocused by remember { mutableStateOf(true) }
     LaunchedEffect(operations.dialog, operations.conflict) {
-        confirmFocused = true
+        operations.updateFocusContext()
         input.stopRepeating()
     }
 
@@ -1046,14 +1044,14 @@ private fun FileExplorerContent(
         }
         operations.dialog?.let { dialog ->
             when (action) {
-                InputAction.MOVE_UP, InputAction.PAGE_UP -> confirmFocused = true
-                InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> confirmFocused = false
+                InputAction.MOVE_UP, InputAction.PAGE_UP -> operations.confirmFocused = true
+                InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> operations.confirmFocused = false
                 InputAction.OPEN -> when (dialog) {
-                    is FileOperationDialog.Name -> if (confirmFocused) {
+                    is FileOperationDialog.Name -> if (operations.confirmFocused) {
                         browser.submitName(operationStorage, dialog)
                     } else operations.close()
-                    is FileOperationDialog.Confirm -> if (confirmFocused) confirmDelete(dialog.items) else operations.close()
-                    is FileOperationDialog.InstallApk -> if (confirmFocused) advanceApkInstall(dialog) else operations.close()
+                    is FileOperationDialog.Confirm -> if (operations.confirmFocused) confirmDelete(dialog.items) else operations.close()
+                    is FileOperationDialog.InstallApk -> if (operations.confirmFocused) advanceApkInstall(dialog) else operations.close()
                     is FileOperationDialog.Message, is FileOperationDialog.Running -> operations.close()
                 }
                 InputAction.BACK -> operations.close()
@@ -1517,6 +1515,7 @@ private fun FileExplorerContent(
                 error = if (edit.invalid) stringResource(R.string.favorite_name_required) else null,
                 fieldLabel = stringResource(R.string.favorite_name),
                 confirmLabel = stringResource(android.R.string.ok),
+                cancelLabel = input.cancelLabel(),
                 confirmFocused = edit.confirmFocused,
                 onConfirm = { submitFavoriteName(edit) },
                 onCancel = { favoriteEdit = null },
@@ -1530,6 +1529,7 @@ private fun FileExplorerContent(
                 error = if (searchSession.invalid) stringResource(R.string.browser_search_query_required) else null,
                 fieldLabel = stringResource(R.string.browser_search_query),
                 confirmLabel = stringResource(R.string.browser_search_submit),
+                cancelLabel = input.cancelLabel(),
                 confirmFocused = searchSession.confirmFocused,
                 onConfirm = { browser.submitSearch(searchSession) },
                 onCancel = ::closeSearch,
@@ -1560,15 +1560,17 @@ private fun FileExplorerContent(
                 },
                 error = operationDialog.error,
                 confirmLabel = "Подтвердить",
+                cancelLabel = input.cancelLabel(),
                 onConfirm = { browser.submitName(operationStorage, operationDialog) },
                 onCancel = operations::close,
                 submitting = operationDialog.submitting,
-                confirmFocused = confirmFocused,
+                confirmFocused = operations.confirmFocused,
                 fieldLabel = "Имя",
                 input = input
             )
         } else if (operationDialog != null) {
-            FileOperationOverlay(operationDialog, operations, confirmFocused, ::confirmDelete, ::advanceApkInstall)
+            FileOperationOverlay(operationDialog, operations, operations.confirmFocused, ::confirmDelete, ::advanceApkInstall,
+                input.cancelLabel())
         }
         if (zipDestination != null && operationDialog == null) {
             ZipDestinationScreen(zipDestination,

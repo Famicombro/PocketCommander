@@ -91,6 +91,32 @@ class HotkeyTest {
     }
 
     @Test
+    fun selectionOnEitherTriggerHasPriorityAndPreservesSavedHotkeys() {
+        for ((modifier, trigger) in listOf(HotkeyModifier.L2 to l2, HotkeyModifier.R2 to r2)) {
+            val shortcut = Hotkey(modifier, HotkeyButton.DOWN)
+            val layout = InputLayout().assignHotkey(profile, shortcut, HotkeyAction.REFRESH)
+                .assign(profile, InputAction.SELECT, trigger.binding)
+            val actions = mutableListOf<InputAction>()
+            val hotkeys = mutableListOf<HotkeyAction>()
+            val router = InputRouter(layout) { actions.add(it) }
+            router.onHotkey = { hotkeys.add(it) }
+            val down = key(KeyEvent.KEYCODE_DPAD_DOWN)
+            router.handle(trigger, true, 0, 0)
+            assertTrue(router.isActionHeld(InputAction.SELECT))
+            router.handle(down, true, 0, 10)
+            router.handle(down, false, 0, 20)
+            router.handle(trigger, false, 0, 30)
+            assertFalse(router.isActionHeld(InputAction.SELECT))
+            assertEquals(listOf(InputAction.SELECT, InputAction.MOVE_DOWN), actions)
+            assertTrue(hotkeys.isEmpty())
+            router.layout = layout.restore(profile, InputAction.SELECT, keyboard = false)
+            router.handle(trigger, true, 0, 100)
+            router.handle(down, true, 0, 110)
+            assertEquals(listOf(HotkeyAction.REFRESH), hotkeys)
+        }
+    }
+
+    @Test
     fun persistedOverridesDistinguishDisabledFromDefaultAndIgnoreUnknownValues() {
         val chord = Hotkey(HotkeyModifier.L2, HotkeyButton.A)
         val custom = Hotkey(HotkeyModifier.R2, HotkeyButton.B)

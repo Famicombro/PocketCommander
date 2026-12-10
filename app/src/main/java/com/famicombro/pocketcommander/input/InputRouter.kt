@@ -78,14 +78,14 @@ internal class InputRouter(
         }
         if (alias != null) {
             released.remove(alias)
-            val modifier = press.binding.modifier().takeIf { !press.keyboard && hotkeysEnabled() }
+            val modifier = press.binding.modifier().takeIf { action != InputAction.SELECT && !press.keyboard && hotkeysEnabled() }
             held.add(Held(press, mutableSetOf(press.binding), action, alias.consumed, null,
                 dualRepresentation = true, modifier = modifier))
             return InputResult(alias.consumed || isolated, action, reason = "equivalent release duplicate")
         }
         cancelSelectionTimer()
         if (!press.keyboard && hotkeysEnabled()) {
-            val modifier = press.binding.modifier()
+            val modifier = press.binding.modifier().takeUnless { action == InputAction.SELECT }
             if (modifier != null) {
                 val alreadyHeld = held.filter { it.press.device == press.device && it.modifier != null }
                 alreadyHeld.forEach { it.modifierTapContext = null }

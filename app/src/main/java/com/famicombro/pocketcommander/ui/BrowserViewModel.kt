@@ -148,6 +148,12 @@ internal class BrowserViewModel(
         operations.submitName(scope, storage, this, edit)
     }
 
+    fun properties(storage: OperationStorage, items: List<OperationSource>) =
+        operations.properties(scope, storage, items)
+
+    fun delete(storage: OperationStorage, items: List<OperationSource>) =
+        operations.execute(scope, storage, items, destination = null, delete = true, refresh = ::refreshAfterOperations)
+
     fun transfer(
         storage: OperationStorage, items: List<OperationSource>, destination: BrowserLocation?,
         move: Boolean, useBuffer: Boolean = false

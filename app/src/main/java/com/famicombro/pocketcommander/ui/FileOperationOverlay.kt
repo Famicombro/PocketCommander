@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -57,7 +58,8 @@ internal fun FileOperationOverlay(
     operations: BrowserOperations,
     confirmFocused: Boolean,
     onConfirm: (List<OperationSource>) -> Unit,
-    onInstallAction: (FileOperationDialog.InstallApk) -> Unit
+    onInstallAction: (FileOperationDialog.InstallApk) -> Unit,
+    cancelLabel: String = "Отмена"
 ) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
@@ -83,27 +85,25 @@ internal fun FileOperationOverlay(
                             ApkInstallStage.PREPARING ->
                                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
                         }
-                        OperationButton("Отмена", !confirmFocused, operations::close)
+                        OperationButton(cancelLabel, !confirmFocused, operations::close)
                     }
                     is FileOperationDialog.Confirm -> {
                         Text("Удаление", style = MaterialTheme.typography.titleLarge)
                         Text(dialog.items.singleOrNull()?.item?.name ?: "Выбрано объектов: ${dialog.items.size}")
                         Text("Объекты будут удалены безвозвратно.")
                         OperationButton("Удалить", confirmFocused) { onConfirm(dialog.items) }
-                        OperationButton("Отмена", !confirmFocused, operations::close)
+                        OperationButton(cancelLabel, !confirmFocused, operations::close)
                     }
                     is FileOperationDialog.Running -> {
-                        val progress by operations.progress.collectAsState()
                         Text(dialog.command, style = MaterialTheme.typography.titleLarge)
                         if (dialog.counting) {
                             Text("Подсчёт…")
+                            LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
                         } else {
-                            if (progress.item.isNotEmpty()) Text(progress.item)
-                            Text("Обработано: ${progress.completed} из ${dialog.total}")
-                            if (progress.bytes > 0) Text("Передано: ${formatFileSize(progress.bytes)}")
+                            val progress by operations.progress.collectAsState()
+                            RunningProgress(progress)
                         }
-                        LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                        if (dialog.cancellable) OperationButton("Отмена", true, operations::close)
+                        if (dialog.cancellable) OperationButton(cancelLabel, true, operations::close)
                     }
                     is FileOperationDialog.Message -> {
                         Text(dialog.title, style = MaterialTheme.typography.titleLarge)
@@ -114,6 +114,41 @@ internal fun FileOperationOverlay(
             }
         }
     }
+}
+
+@Composable
+private fun RunningProgress(progress: OperationProgress) {
+    ProgressLine(if (progress.checking) "Проверка извлечённых файлов" else progress.stage.label.ifEmpty { "Выполнение" })
+    ProgressLine(progress.item.ifEmpty { "—" })
+    val written = progress.writtenFiles
+    val files = "Файлы: ${written ?: progress.files} / ${progress.totals.files ?: "—"}"
+    ProgressLine(if (written == null) files else "$files · ✓ ${progress.files}")
+    val bytes = progress.verifiedBytes ?: progress.bytes
+    val data = if (bytes > 0 || progress.totals.bytes != null) formatFileSize(bytes) else "—"
+    val label = if (progress.verifiedBytes != null) "Проверено" else "Данные"
+    ProgressLine("$label: $data / ${progress.totals.bytes?.let(::formatFileSize) ?: "—"}")
+    val percent = progress.percent
+    ProgressLine(percent?.let { "$it%" } ?: "Общий объём неизвестен")
+    val bar = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+    if (percent == null) LinearProgressIndicator(bar)
+    else LinearProgressIndicator(progress = { percent / 100f }, modifier = bar)
+    val speed = progress.bytesPerSecond?.let { "${formatFileSize(it)}/с" }
+        ?: progress.filesPerSecond?.let { "${(it * 10).toLong() / 10.0} файл/с" } ?: "—"
+    ProgressLine("Прошло: ${progressTime(progress.elapsedMillis)} · $speed")
+    ProgressLine("Осталось: ${progress.remainingMillis?.let(::progressTime)?.let { "≈ $it" } ?: "—"}")
+}
+
+@Composable
+private fun ProgressLine(text: String) {
+    Text(text, Modifier.fillMaxWidth().heightIn(min = 16.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.bodyMedium)
+}
+
+private fun progressTime(millis: Long): String {
+    val seconds = millis / 1_000
+    val minutes = (seconds / 60 % 60).toString().padStart(2, '0')
+    val fraction = (seconds % 60).toString().padStart(2, '0')
+    return if (seconds >= 3_600) "${seconds / 3_600}:$minutes:$fraction" else "$minutes:$fraction"
 }
 
 @Composable

@@ -94,7 +94,7 @@ internal class OperationStorage(private val context: Context) {
     }
 
     suspend fun <T> withNewZip(
-        name: String, sources: List<OperationNode>, onBytes: (Int) -> Unit,
+        name: String, sources: List<OperationNode>, observer: OperationObserver, onVerify: () -> Unit,
         use: suspend (OperationNode) -> T
     ): T {
         validateOperationName(name)
@@ -102,7 +102,8 @@ internal class OperationStorage(private val context: Context) {
         val root = Files.createTempDirectory(context.cacheDir.toPath(), "new-zip-").toRealPath()
         val file = root.resolve(name)
         try {
-            ZipArchive.write(Files.newOutputStream(file), sources, onBytes)
+            ZipArchive.write(Files.newOutputStream(file), sources, observer) {}
+            onVerify()
             ZipArchive.verify(file.toFile())
             return use(LocalOperationNode(root, file))
         } finally {

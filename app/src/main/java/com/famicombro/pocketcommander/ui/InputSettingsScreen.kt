@@ -182,7 +182,11 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                 else stringResource(R.string.hotkey_offline_profile)))
             for (modifier in HotkeyModifier.entries) {
                 add(ControlOption(modifier.name))
-                if (profile != null && input.layout.overrides(profile).values.any { it?.modifier() == modifier }) {
+                val selectionUsesTrigger = profile != null &&
+                    input.layout.overrides(profile)[InputAction.SELECT]?.modifier() == modifier
+                if (selectionUsesTrigger) {
+                    add(ControlOption(stringResource(R.string.hotkey_trigger_selection, modifier.name)))
+                } else if (profile != null && input.layout.overrides(profile).values.any { it?.modifier() == modifier }) {
                     add(ControlOption(stringResource(R.string.hotkey_trigger_tap, modifier.name)))
                 }
                 for (hotkey in Hotkey.all.filter { it.modifier == modifier }) {
@@ -246,6 +250,14 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
 @Composable
 internal fun bindingName(layout: InputLayout, profile: ControllerProfile?, keyboard: Boolean, action: InputAction): String {
     return layout.bindingFor(profile, keyboard, action)?.friendlyName() ?: stringResource(R.string.input_unassigned)
+}
+
+internal fun AndroidInputAdapter.cancelLabel(): String {
+    val active = activeInput
+    val fallback = devices.firstOrNull { !it.keyboard } ?: devices.firstOrNull()
+    val button = layout.bindingFor(active?.profile ?: fallback?.profile,
+        active?.keyboard ?: (fallback?.keyboard == true), InputAction.BACK)?.friendlyName()
+    return button?.let { "Отмена ($it)" } ?: "Отмена"
 }
 
 internal fun InputLayout.bindingFor(profile: ControllerProfile?, keyboard: Boolean, action: InputAction): InputBinding? {

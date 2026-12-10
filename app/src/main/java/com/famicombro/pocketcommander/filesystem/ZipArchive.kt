@@ -17,7 +17,7 @@ import java.util.zip.ZipOutputStream
 internal interface ArchiveFormat {
     val extension: String
     suspend fun <T> read(file: File, use: suspend (ArchiveEntry, (ArchiveEntry, String) -> OperationNode) -> T): T
-    suspend fun write(output: OutputStream, sources: List<OperationNode>, onBytes: (Int) -> Unit)
+    suspend fun write(output: OutputStream, sources: List<OperationNode>, observer: OperationObserver? = null, onBytes: (Int) -> Unit)
 }
 
 internal fun FileItem.isZip(): Boolean = !isDirectory && name.endsWith(".${ZipArchive.extension}", ignoreCase = true)
@@ -37,6 +37,8 @@ internal object ZipArchive : ArchiveFormat {
         var count = 0
         var nodes = 0
         var pathCharacters = 0L
+        var files = 0L
+        var bytes: Long? = 0
         while (entries.hasMoreElements()) {
             currentCoroutineContext().ensureActive()
             val entry = entries.nextElement()
@@ -61,10 +63,17 @@ internal object ZipArchive : ArchiveFormat {
                     records[child] = entry
                     child.size = entry.size.takeIf { !directory && it >= 0 }
                     child.modified = entry.time.takeIf { it > 0 }
+                    if (!directory) {
+                        files++
+                        val size = child.size
+                        bytes = bytes?.takeIf { size != null && it <= Long.MAX_VALUE - size }?.plus(size ?: 0)
+                    }
                 }
                 parent = child
             }
         }
+        root.fileCount = files
+        root.totalBytes = bytes
         return root
     }
 
@@ -82,7 +91,7 @@ internal object ZipArchive : ArchiveFormat {
         verifyEntry(root)
     }
 
-    override suspend fun write(output: OutputStream, sources: List<OperationNode>, onBytes: (Int) -> Unit) {
+    override suspend fun write(output: OutputStream, sources: List<OperationNode>, observer: OperationObserver?, onBytes: (Int) -> Unit) {
         ZipOutputStream(output.buffered()).use { zip ->
             val buffer = ByteArray(64 * 1024)
             suspend fun add(node: OperationNode, prefix: String, parents: Set<Any>) {
@@ -94,8 +103,17 @@ internal object ZipArchive : ArchiveFormat {
                 val entry = ZipEntry(name)
                 node.lastModified?.let { entry.time = it }
                 zip.putNextEntry(entry)
-                if (!node.isDirectory) node.openRead().use { input -> copyArchiveBytes(input, zip, buffer, onBytes) }
+                if (!node.isDirectory) {
+                    observer?.fileStarted(node.name)
+                    node.openRead().use { input ->
+                        copyArchiveBytes(input, zip, buffer) { count ->
+                            onBytes(count)
+                            observer?.bytesProcessed(count.toLong())
+                        }
+                    }
+                }
                 zip.closeEntry()
+                if (!node.isDirectory) observer?.fileProcessed()
                 if (node.isDirectory) node.children().forEach { add(it, name, parents + node.identity) }
             }
             sources.forEach { add(it, "", emptySet()) }
@@ -104,6 +122,8 @@ internal object ZipArchive : ArchiveFormat {
 }
 
 internal class ArchiveEntry(val path: List<String>, val directory: Boolean) {
+    var fileCount: Long? = null
+    var totalBytes: Long? = null
     var size: Long? = null
     var modified: Long? = null
     val children = linkedMapOf<String, ArchiveEntry>()

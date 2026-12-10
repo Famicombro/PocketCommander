@@ -7,6 +7,7 @@
     <string name="hotkey_reset">Восстановить стандартные горячие клавиши</string>
     <string name="hotkey_offline_profile">Сохранённый профиль</string>
     <string name="hotkey_trigger_tap">Обычное назначение %1$s выполняется при отпускании без комбинации.</string>
+    <string name="hotkey_trigger_selection">%1$s назначена на выделение. Её горячие клавиши временно отключены, назначения сохранены.</string>
     <string name="home_title">Главная страница</string>
     <string name="home_drives">Накопители</string>
     <string name="home_system">Системные папки</string>

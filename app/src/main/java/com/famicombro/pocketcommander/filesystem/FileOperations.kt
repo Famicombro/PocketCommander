@@ -40,7 +40,6 @@ internal data class FileProperties(
     val created: Long?
 )
 internal data class OperationFailure(val item: String, val reason: String)
-internal data class FileProgress(val item: String = "", val completed: Int = 0, val bytes: Long = 0)
 
 internal enum class ConflictChoice { REPLACE, MERGE, KEEP_BOTH, SKIP, CANCEL }
 
@@ -99,12 +98,15 @@ internal class FileOperations {
         directoryIdentity: (OperationNode) -> Any = { it.identity },
         onMergedEntry: () -> Unit = {},
         canReplaceTarget: (OperationNode) -> Boolean = { true },
+        observer: OperationObserver? = null,
+        reportTreeTotals: Boolean = false,
         onBytes: (Int) -> Unit = {}
     ) = withContext(Dispatchers.IO) {
         if (move && sameParent) throw IOException("Объект уже находится в каталоге назначения")
-        val snapshot = capture(source, 0, emptySet())
-        val transfer = Transfer(move, onConflict, directoryIdentity, onMergedEntry, canReplaceTarget, onBytes)
-        copyEntry(snapshot, destination, transfer, onCompleted, sameParent, targetName)
+        val snapshot = captureForOperation(source, observer.takeIf { reportTreeTotals })
+        val transfer = Transfer(move, onConflict, directoryIdentity, onMergedEntry, canReplaceTarget, observer, onBytes)
+        copyEntry(snapshot, destination, transfer, onCompleted, sameParent, targetName,
+            reportTreeTotals = reportTreeTotals)
     }
 
     private class Transfer(
@@ -113,6 +115,7 @@ internal class FileOperations {
         val directoryIdentity: (OperationNode) -> Any,
         val onMergedEntry: () -> Unit,
         val canReplaceTarget: (OperationNode) -> Boolean,
+        val observer: OperationObserver?,
         val onBytes: (Int) -> Unit
     )
 
@@ -130,7 +133,8 @@ internal class FileOperations {
         onCompleted: (OperationNode) -> Unit,
         sameParent: Boolean = false,
         targetName: String? = null,
-        branch: MergeBranch? = null
+        branch: MergeBranch? = null,
+        reportTreeTotals: Boolean = false
     ): Int {
         currentCoroutineContext().ensureActive()
         val source = snapshot.node
@@ -204,16 +208,18 @@ internal class FileOperations {
         try {
             if (destination is LocalOperationNode) {
                 val bytes = treeSize(snapshot)
+                if (reportTreeTotals) transfer.observer?.discoveredTotals(snapshot.fileCount, bytes)
                 val directory = destination.path.toFile()
                 if (bytes != null && directory.totalSpace > 0 && bytes > directory.usableSpace) {
                     throw IOException("Недостаточно места")
                 }
             }
             if (transfer.move) checkDeletion(snapshot)
-            val result = copyTree(snapshot, target, created, transfer.onBytes)
+            val result = copyTree(snapshot, target, created, transfer)
             // Verify source, destination and the full directory structure before committing a copy.
+            transfer.observer?.verificationStarted()
             verify(snapshot)
-            verify(result)
+            verify(result, transfer.observer)
             timestampsSkipped = restoreModifiedTimes(result)
             currentCoroutineContext().ensureActive()
             replace?.let { existing ->
@@ -280,24 +286,34 @@ internal class FileOperations {
         return timestampsSkipped
     }
 
-    suspend fun delete(source: OperationNode) = withContext(Dispatchers.IO) {
-        val tree = capture(source, 0, emptySet())
+    suspend fun delete(source: OperationNode, observer: OperationObserver? = null, reportTreeTotals: Boolean = false) = withContext(Dispatchers.IO) {
+        val tree = captureForOperation(source, observer.takeIf { reportTreeTotals })
         checkDeletion(tree)
-        remove(tree)
+        remove(tree, observer)
     }
 
     private data class Tree(
         val node: OperationNode,
         val children: List<Tree>,
         var digest: ByteArray? = null,
-        val originalModified: Long? = null
+        val originalModified: Long? = null,
+        val directory: Boolean = false,
+        val fileCount: Long = 1
     )
 
-    private suspend fun capture(node: OperationNode, depth: Int, parents: Set<Any>): Tree {
+    private suspend fun captureForOperation(node: OperationNode, observer: OperationObserver?): Tree {
+        val tree = capture(node, 0, emptySet(), countFiles = observer != null)
+        observer?.discoveredTotals(tree.fileCount, null)
+        return tree
+    }
+
+    private suspend fun capture(node: OperationNode, depth: Int, parents: Set<Any>, countFiles: Boolean = false): Tree {
         checkTree(node, depth, parents)
-        return Tree(node, if (node.isDirectory) {
-            node.children().map { capture(it, depth + 1, parents + node.identity) }
-        } else emptyList())
+        val directory = node.isDirectory
+        val children = if (directory) node.children().map { capture(it, depth + 1, parents + node.identity, countFiles) }
+            else emptyList()
+        return Tree(node, children, directory = directory,
+            fileCount = if (directory && countFiles) children.sumOf { it.fileCount } else 1)
     }
 
     private suspend fun treeSize(tree: Tree): Long? {
@@ -312,7 +328,7 @@ internal class FileOperations {
         tree: Tree,
         target: OperationNode,
         created: MutableList<OperationNode>,
-        onBytes: (Int) -> Unit
+        transfer: Transfer
     ): Tree {
         currentCoroutineContext().ensureActive()
         val source = tree.node
@@ -322,13 +338,20 @@ internal class FileOperations {
                 currentCoroutineContext().ensureActive()
                 val child = target.create(it.node.name, it.node.isDirectory)
                 created.add(child)
-                copyTree(it, child, created, onBytes)
-            }, originalModified = modified)
+                copyTree(it, child, created, transfer)
+            }, originalModified = modified, directory = true)
         }
+        transfer.observer?.fileStarted(source.name)
         val sum = source.openRead().use { input ->
-            target.openWrite().use { output -> digest(input, output, onBytes) }
+            target.openWrite().use { output ->
+                digest(input, output) { count ->
+                    transfer.onBytes(count)
+                    transfer.observer?.bytesProcessed(count.toLong())
+                }
+            }
         }
         tree.digest = sum
+        transfer.observer?.fileWritten()
         return Tree(target, emptyList(), sum, modified)
     }
 
@@ -382,24 +405,33 @@ internal class FileOperations {
         return ConflictItem(node.name, directory, size, optionalTimestamp { node.lastModified })
     }
 
-    private suspend fun verify(tree: Tree) {
+    private suspend fun verify(tree: Tree, observer: OperationObserver? = null) {
         currentCoroutineContext().ensureActive()
         if (tree.node.isDirectory) {
             if (tree.node.children().map { it.identity }.toSet() != tree.children.map { it.node.identity }.toSet()) {
                 throw IOException("Содержимое каталога изменилось")
             }
-            tree.children.forEach { verify(it) }
-        } else if (tree.digest != null && !tree.digest.contentEquals(tree.node.openRead().use { digest(it) })) {
-            throw IOException("Проверка содержимого файла не пройдена")
+            tree.children.forEach { verify(it, observer) }
+        } else if (tree.digest != null) {
+            if (observer != null) observer.fileStarted(tree.node.name)
+            if (!tree.digest.contentEquals(tree.node.openRead().use { input ->
+                    if (observer == null) digest(input)
+                    else digest(input) { observer.bytesVerified(it.toLong()) }
+                })) {
+                throw IOException("Проверка содержимого файла не пройдена")
+            }
+            observer?.fileProcessed()
         }
     }
 
-    private suspend fun remove(tree: Tree) {
+    private suspend fun remove(tree: Tree, observer: OperationObserver? = null) {
         currentCoroutineContext().ensureActive()
-        tree.children.forEach { remove(it) }
+        tree.children.forEach { remove(it, observer) }
         currentCoroutineContext().ensureActive()
         if (tree.digest != null) verify(tree)
+        if (observer != null && !tree.directory) observer.fileStarted(tree.node.name)
         tree.node.deleteEmpty()
+        if (!tree.directory) observer?.fileProcessed()
     }
 
     private suspend fun checkDeletion(tree: Tree) {

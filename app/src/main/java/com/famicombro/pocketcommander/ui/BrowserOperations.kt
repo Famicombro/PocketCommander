@@ -1,6 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
 import android.os.SystemClock
+import android.util.Log
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -9,7 +10,6 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.famicombro.pocketcommander.filesystem.ConflictChoice
 import com.famicombro.pocketcommander.filesystem.FileOperations
-import com.famicombro.pocketcommander.filesystem.FileProgress
 import com.famicombro.pocketcommander.filesystem.OperationFailure
 import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.filesystem.OperationStorage
@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.nio.file.AccessDeniedException
 import java.nio.file.FileAlreadyExistsException
 
@@ -58,7 +60,7 @@ internal class TransferConflictPolicy {
 internal sealed interface FileOperationDialog {
     data class Confirm(val items: List<OperationSource>) : FileOperationDialog
     data class Running(
-        val command: String, val total: Int, val counting: Boolean = false, val cancellable: Boolean = true
+        val command: String, val counting: Boolean = false, val cancellable: Boolean = true
     ) : FileOperationDialog
     data class Message(val title: String, val lines: List<String>) : FileOperationDialog
     class InstallApk(val source: OperationSource, allowed: Boolean) : FileOperationDialog {
@@ -106,6 +108,17 @@ internal enum class ApkInstallStage { PERMISSION, SETTINGS, CONTINUE, PREPARING 
 private fun extensionStart(name: String): Int =
     name.lastIndexOf('.').takeIf { it > 0 && it < name.lastIndex } ?: name.length
 
+private suspend fun totalsFor(items: List<OperationSource>): ProgressTotals {
+    val context = currentCoroutineContext()
+    val counter = ProgressTotalCounter()
+    for (source in items) {
+        context.ensureActive()
+        if (source.item.isDirectory) return ProgressTotals()
+        counter.file(source.item.size)
+    }
+    return counter.totals()
+}
+
 internal class FileOperationNotice(
     val title: String,
     val lines: List<String>,
@@ -128,8 +141,21 @@ internal class BrowserOperations {
         private set
     var notice by mutableStateOf<FileOperationNotice?>(null)
         private set
-    val progress = MutableStateFlow(FileProgress())
+    val progress = MutableStateFlow(OperationProgress())
+    val keepScreenOn: Boolean
+        get() = dialog is FileOperationDialog.Running || (dialog as? FileOperationDialog.Name)?.submitting == true
+    var confirmFocused by mutableStateOf(true)
+    private var focusDialog: FileOperationDialog? = null
+    private var focusConflict: FileConflict? = null
     private var running: Job? = null
+
+    fun updateFocusContext() {
+        if (focusDialog !== dialog || focusConflict !== conflict) {
+            confirmFocused = true
+            focusDialog = dialog
+            focusConflict = conflict
+        }
+    }
 
     fun stage(items: List<OperationSource>, move: Boolean) {
         if (items.isNotEmpty()) buffer = FileBuffer(items, move)
@@ -169,7 +195,9 @@ internal class BrowserOperations {
             runArchive(scope, storage, edit.title, edit.directory, edit.directory, browser::refreshAfterOperations) {
                 val nodes = items.map(storage::source)
                 val protected = nodes.mapTo(hashSetOf(), storage::transferIdentity)
-                storage.withNewZip(archiveName, nodes, ::addBytes) { staged ->
+                reporter.begin(ProgressStage.ZIP_WRITE, totalsFor(items))
+                storage.withNewZip(archiveName, nodes, reporter, { reporter.begin(ProgressStage.ZIP_VERIFY, item = archiveName) }) { staged ->
+                    reporter.begin(ProgressStage.ZIP_SAVE, ProgressTotals(1, staged.size), archiveName)
                     transfer(staged, protected)
                 }
             }
@@ -255,8 +283,7 @@ internal class BrowserOperations {
     fun properties(scope: CoroutineScope, storage: OperationStorage, items: List<OperationSource>) {
         if (items.isEmpty()) return
         val title = "Свойства"
-        progress.value = FileProgress()
-        dialog = FileOperationDialog.Running(title, items.size, counting = true)
+        dialog = FileOperationDialog.Running(title, counting = true)
         running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var result: List<String>? = null
             try {
@@ -328,29 +355,33 @@ internal class BrowserOperations {
             return
         }
         val originalBuffer = buffer
+        val reportTreeTotals = items.singleOrNull()?.item?.isDirectory == true
         val completed = linkedSetOf<OperationSource>()
         val failures = mutableListOf<OperationFailure>()
         val policy = TransferConflictPolicy()
         var cancelled = false
-        var processed = 0
         var skipped = 0
         var mergedEntries = 0
         var timestampsSkipped = 0
         notice = null
-        progress.value = FileProgress()
-        dialog = FileOperationDialog.Running(title, items.size)
+        progress.value = OperationProgress()
+        dialog = FileOperationDialog.Running(title)
         running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val reporter = ProgressReporter(SystemClock::elapsedRealtime, { progress.value = it })
+            val ticker = reporter.startSampling(this)
             try {
-                var bytes = 0L
-                var lastUpdate = 0L
                 val engine = FileOperations()
+                withContext(Dispatchers.IO) {
+                    reporter.begin(ProgressStage.WORK, totalsFor(items), countBased = delete)
+                }
                 items.forEach { item ->
-                    progress.value = FileProgress(item.item.name, processed, bytes)
+                    reporter.fileStarted(item.item.name)
                     try {
                         withContext(Dispatchers.IO) {
                             val source = storage.source(item)
                             if (delete) {
-                                engine.delete(source)
+                                engine.delete(source, reporter, reportTreeTotals)
+                                if (!item.item.isDirectory) item.item.resource.size?.let(reporter::bytesProcessed)
                                 completed.add(item)
                             } else {
                                 val target = storage.directory(requireNotNull(destination))
@@ -362,14 +393,10 @@ internal class BrowserOperations {
                                             .also { if (it == ConflictChoice.SKIP) skipped++ }
                                     },
                                     directoryIdentity = storage::transferIdentity,
-                                    onMergedEntry = { mergedEntries++ }
-                                ) { count ->
-                                    bytes += count
-                                    if (System.nanoTime() - lastUpdate > 100_000_000L) {
-                                        lastUpdate = System.nanoTime()
-                                        progress.value = FileProgress(item.item.name, processed, bytes)
-                                    }
-                                }
+                                    onMergedEntry = { mergedEntries++ },
+                                    observer = reporter,
+                                    reportTreeTotals = reportTreeTotals
+                                )
                             }
                         }
                     } catch (error: CancellationException) {
@@ -377,14 +404,15 @@ internal class BrowserOperations {
                     } catch (error: Exception) {
                         failures += OperationFailure(item.item.name, describe(error))
                     }
-                    processed++
                 }
             } catch (error: CancellationException) {
                 cancelled = true
                 if (error.suppressed.isNotEmpty()) {
-                    failures += OperationFailure(progress.value.item, "Не удалось полностью убрать незавершённую копию.")
+                    failures += OperationFailure(reporter.currentItem(), "Не удалось полностью убрать незавершённую копию.")
                 }
             } finally {
+                ticker.cancel()
+                reporter.finish(!cancelled && completed.size == items.size)
                 mutation.unlock()
                 if (useBuffer && move && buffer == originalBuffer) buffer = originalBuffer?.afterMove(completed)
                 refresh()
@@ -428,7 +456,8 @@ internal class BrowserOperations {
         val source = selected?.firstOrNull()?.parent ?: BrowserLocation.Archive(archive)
         runArchive(scope, storage, "Распаковка ZIP", source, destination, refresh) {
             val protected = setOf(storage.transferIdentity(storage.source(archive)))
-            storage.withArchive(archive, ::addBytes) { root, node ->
+            reporter.begin(ProgressStage.ZIP_READ, ProgressTotals(bytes = archive.item.resource.size), archive.item.name)
+            storage.withArchive(archive, { reporter.bytesProcessed(it.toLong()) }) { root, node ->
                 val entries = when {
                     separateFolder -> listOf(node(root, archive.item.name.dropLast(4).ifBlank { "Архив" }))
                     selected != null -> selected.map { entry ->
@@ -436,9 +465,9 @@ internal class BrowserOperations {
                     }
                     else -> root.children.map { (name, entry) -> node(entry, name) }
                 }
-                withContext(Dispatchers.Main.immediate) {
-                    dialog = FileOperationDialog.Running("Распаковка ZIP", entries.size)
-                }
+                val totals = if (separateFolder || selected == null) ProgressTotals(root.fileCount, root.totalBytes)
+                    else totalsFor(selected)
+                reporter.begin(ProgressStage.ZIP_EXTRACT, totals, archive.item.name)
                 entries.forEach { transfer(it, protected) }
             }
         }
@@ -446,31 +475,17 @@ internal class BrowserOperations {
 
     private inner class ArchiveWork(
         val storage: OperationStorage, val source: BrowserLocation, val destination: BrowserLocation,
-        val target: OperationNode
+        val target: OperationNode, val reporter: ProgressReporter
     ) {
         private val engine = FileOperations()
         private val policy = TransferConflictPolicy()
-        private var bytes = 0L
-        private var lastUpdate = 0L
         var completed = 0
-        var processed = 0
         var skipped = 0
         var merged = 0
         var timestampsSkipped = 0
-        private var item = ""
-
-        fun addBytes(count: Int) {
-            bytes += count
-            val now = System.nanoTime()
-            if (now - lastUpdate > 100_000_000L) {
-                lastUpdate = now
-                progress.value = FileProgress(item, processed, bytes)
-            }
-        }
 
         suspend fun transfer(node: OperationNode, protected: Set<Any>) {
-            item = node.name
-            progress.value = FileProgress(item, processed, bytes)
+            reporter.fileStarted(node.name)
             timestampsSkipped += engine.copy(node, target, move = false, onCompleted = { completed++ },
                 onConflict = { details ->
                     policy.resolve(details) { awaitConflict(details, source, destination) }
@@ -479,9 +494,7 @@ internal class BrowserOperations {
                 directoryIdentity = storage::transferIdentity,
                 onMergedEntry = { merged++ },
                 canReplaceTarget = { storage.transferIdentity(it) !in protected },
-                onBytes = ::addBytes)
-            processed++
-            progress.value = FileProgress(item, processed, bytes)
+                observer = reporter)
         }
     }
 
@@ -494,14 +507,18 @@ internal class BrowserOperations {
             return
         }
         notice = null
-        progress.value = FileProgress()
-        dialog = FileOperationDialog.Running(title, 1)
+        progress.value = OperationProgress()
+        dialog = FileOperationDialog.Running(title)
         running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val reporter = ProgressReporter(SystemClock::elapsedRealtime, { progress.value = it }) { stage ->
+                if (conflict == null) Log.w("PocketFileOps", "ZIP: no observed progress for 15 s, stage=${stage.name}")
+            }
+            val ticker = reporter.startSampling(this)
             var work: ArchiveWork? = null
             var errorMessage: String? = null
             try {
                 withContext(Dispatchers.IO) {
-                    val operation = ArchiveWork(storage, source, destination, storage.directory(destination))
+                    val operation = ArchiveWork(storage, source, destination, storage.directory(destination), reporter)
                     work = operation
                     operation.run()
                 }
@@ -509,8 +526,11 @@ internal class BrowserOperations {
                 errorMessage = if (error.suppressed.isEmpty()) "Операция отменена."
                     else "Операция отменена. Не удалось убрать незавершённую копию."
             } catch (error: Exception) {
+                Log.w("PocketFileOps", "ZIP failed: stage=${progress.value.stage.name}, type=${error.javaClass.simpleName}")
                 errorMessage = describe(error)
             } finally {
+                ticker.cancel()
+                reporter.finish(errorMessage == null && work?.skipped == 0)
                 mutation.unlock()
                 dialog = null
                 refresh()

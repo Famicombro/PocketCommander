@@ -55,7 +55,25 @@ class FileOperationsTest {
         assertEquals(2L, properties.files)
         assertEquals(1L, properties.folders)
         assertFalse(properties.incomplete)
-        engine.copy(node(root, "source"), node(root, "copy"), move = false)
+        var files = 0L
+        var bytes = 0L
+        var size: Long? = null
+        var currentName = ""
+        val observer = object : OperationObserver {
+            override fun fileStarted(name: String) { currentName = name }
+            override fun bytesProcessed(count: Long) { bytes += count }
+            override fun fileProcessed() { files++ }
+            override fun discoveredTotals(files: Long, bytes: Long?) {
+                assertEquals(1L, files)
+                size = bytes
+            }
+        }
+        engine.copy(node(root, "source"), node(root, "copy"), move = false, observer = observer,
+            reportTreeTotals = true)
+        assertEquals(1L, files)
+        assertEquals(3L, bytes)
+        assertEquals(3L, size)
+        assertEquals("sample", currentName)
         engine.copy(node(root, "source"), node(root, "move"), move = true)
         assertFalse(Files.exists(source))
         assertArrayEquals(byteArrayOf(1, 2, 3), Files.readAllBytes(root.resolve("copy/source/child/sample")))
