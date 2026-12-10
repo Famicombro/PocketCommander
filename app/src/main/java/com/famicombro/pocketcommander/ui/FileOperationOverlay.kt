@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -95,15 +96,30 @@ internal fun FileOperationOverlay(
                         OperationButton(cancelLabel, !confirmFocused, operations::close)
                     }
                     is FileOperationDialog.Running -> {
-                        Text(dialog.command, style = MaterialTheme.typography.titleLarge)
-                        if (dialog.counting) {
-                            Text("Подсчёт…")
-                            LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                        if (dialog.asking) {
+                            Text("Прервать операцию?", style = MaterialTheme.typography.titleLarge)
+                            OperationButton("Продолжить", !dialog.interruptFocused, dialog::continueWork)
+                            OperationButton("Прервать", dialog.interruptFocused, operations::interrupt)
                         } else {
-                            val progress by operations.progress.collectAsState()
-                            RunningProgress(progress)
+                            val phase by dialog.phase.collectAsState()
+                            val status = when {
+                                phase == OperationPhase.CLEANUP -> "Очистка временных файлов…"
+                                dialog.cancelling -> "Отмена операции…"
+                                phase == OperationPhase.FINISHING -> "Завершение операции…"
+                                else -> null
+                            }
+                            Text(dialog.command, style = MaterialTheme.typography.titleLarge)
+                            if (dialog.counting) {
+                                Text(status ?: "Подсчёт…")
+                                LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                            } else {
+                                val progress by operations.progress.collectAsState()
+                                RunningProgress(progress, status)
+                            }
+                            if (dialog.cancellable && !dialog.cancelling && phase != OperationPhase.CLEANUP) {
+                                OperationButton(cancelLabel, true, operations::close)
+                            }
                         }
-                        if (dialog.cancellable) OperationButton(cancelLabel, true, operations::close)
                     }
                     is FileOperationDialog.Message -> {
                         Text(dialog.title, style = MaterialTheme.typography.titleLarge)
@@ -117,25 +133,25 @@ internal fun FileOperationOverlay(
 }
 
 @Composable
-private fun RunningProgress(progress: OperationProgress) {
-    ProgressLine(if (progress.checking) "Проверка извлечённых файлов" else progress.stage.label.ifEmpty { "Выполнение" })
+private fun RunningProgress(progress: OperationProgress, status: String?) {
+    ProgressLine(status ?: if (progress.checking) "Проверка извлечённых файлов" else progress.stage.label.ifEmpty { "Выполнение" })
     ProgressLine(progress.item.ifEmpty { "—" })
-    val written = progress.writtenFiles
-    val files = "Файлы: ${written ?: progress.files} / ${progress.totals.files ?: "—"}"
-    ProgressLine(if (written == null) files else "$files · ✓ ${progress.files}")
-    val bytes = progress.verifiedBytes ?: progress.bytes
+    ProgressLine("Файлы: ${progress.files} / ${progress.totals.files ?: "—"}")
+    val bytes = progress.bytes
     val data = if (bytes > 0 || progress.totals.bytes != null) formatFileSize(bytes) else "—"
-    val label = if (progress.verifiedBytes != null) "Проверено" else "Данные"
-    ProgressLine("$label: $data / ${progress.totals.bytes?.let(::formatFileSize) ?: "—"}")
+    ProgressLine("Данные: $data / ${progress.totals.bytes?.let(::formatFileSize) ?: "—"}")
     val percent = progress.percent
-    ProgressLine(percent?.let { "$it%" } ?: "Общий объём неизвестен")
+    ProgressLine(percent?.let { "$it%" } ?: if (progress.stage == ProgressStage.ZIP_READ) "Подготовка архива"
+        else "Общий объём неизвестен")
     val bar = Modifier.fillMaxWidth().padding(vertical = 8.dp)
-    if (percent == null) LinearProgressIndicator(bar)
-    else LinearProgressIndicator(progress = { percent / 100f }, modifier = bar)
+    if (percent == null) LinearProgressIndicator(bar, strokeCap = StrokeCap.Round, gapSize = 0.dp)
+    else LinearProgressIndicator(progress = { percent / 100f }, modifier = bar,
+        strokeCap = StrokeCap.Round, gapSize = 0.dp, drawStopIndicator = {})
     val speed = progress.bytesPerSecond?.let { "${formatFileSize(it)}/с" }
         ?: progress.filesPerSecond?.let { "${(it * 10).toLong() / 10.0} файл/с" } ?: "—"
     ProgressLine("Прошло: ${progressTime(progress.elapsedMillis)} · $speed")
-    ProgressLine("Осталось: ${progress.remainingMillis?.let(::progressTime)?.let { "≈ $it" } ?: "—"}")
+    val remaining = progress.remainingMillis.takeIf { status == null }
+    ProgressLine("Осталось: ${remaining?.let(::progressTime)?.let { "≈ $it" } ?: "—"}")
 }
 
 @Composable

@@ -9,6 +9,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.Files
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -26,9 +27,43 @@ internal object ZipArchive : ArchiveFormat {
     override val extension = "zip"
 
     override suspend fun <T> read(file: File, use: suspend (ArchiveEntry, (ArchiveEntry, String) -> OperationNode) -> T): T =
+        readSnapshot(file, false, use)
+
+    suspend fun <T> withPrivateSnapshot(
+        cache: File, openSource: () -> InputStream, onBytes: (Int) -> Unit = {}, onCleanup: () -> Unit = {},
+        use: suspend (ArchiveEntry, (ArchiveEntry, String) -> OperationNode) -> T
+    ): T {
+        val staged = Files.createTempFile(cache.toPath(), "archive-", ".zip").toFile()
+        var readOnly = false
+        var failed: Exception? = null
+        try {
+            openSource().use { input ->
+                staged.outputStream().buffered().use { output -> copyArchiveBytes(input, output, onBytes = onBytes) }
+            }
+            // The fresh file is owned by this scope. No path or writable handle is exposed to its readers.
+            readOnly = staged.setReadOnly()
+            return readSnapshot(staged, readOnly, use)
+        } catch (error: Exception) {
+            failed = error
+            throw error
+        } finally {
+            onCleanup()
+            try {
+                if (readOnly) staged.setWritable(true)
+                Files.deleteIfExists(staged.toPath())
+            } catch (cleanup: IOException) {
+                if (failed == null) throw cleanup
+                failed.addSuppressed(cleanup)
+            }
+        }
+    }
+
+    private suspend fun <T> readSnapshot(
+        file: File, immutableSnapshot: Boolean, use: suspend (ArchiveEntry, (ArchiveEntry, String) -> OperationNode) -> T
+    ): T =
         ZipFile(file).use { zip ->
             val records = mutableMapOf<ArchiveEntry, ZipEntry>()
-            use(index(zip, records)) { entry, name -> ArchiveReadNode(zip, entry, name, records) }
+            use(index(zip, records)) { entry, name -> ArchiveReadNode(zip, entry, name, records, immutableSnapshot) }
         }
 
     private suspend fun index(file: ZipFile, records: MutableMap<ArchiveEntry, ZipEntry>): ArchiveEntry {
@@ -37,8 +72,6 @@ internal object ZipArchive : ArchiveFormat {
         var count = 0
         var nodes = 0
         var pathCharacters = 0L
-        var files = 0L
-        var bytes: Long? = 0
         while (entries.hasMoreElements()) {
             currentCoroutineContext().ensureActive()
             val entry = entries.nextElement()
@@ -48,8 +81,10 @@ internal object ZipArchive : ArchiveFormat {
             if (entry.method != ZipEntry.STORED && entry.method != ZipEntry.DEFLATED) {
                 throw IOException("Неподдерживаемый метод сжатия ZIP")
             }
+            val size = entry.size.takeIf { it >= 0 }
             var parent = root
             for ((index, name) in path.withIndex()) {
+                if (!entry.isDirectory) parent.countFile(size)
                 val leaf = index == path.lastIndex
                 val directory = !leaf || entry.isDirectory
                 val child = parent.children.getOrPut(name) {
@@ -61,19 +96,12 @@ internal object ZipArchive : ArchiveFormat {
                 }
                 if (leaf) {
                     records[child] = entry
-                    child.size = entry.size.takeIf { !directory && it >= 0 }
+                    child.size = size.takeUnless { directory }
                     child.modified = entry.time.takeIf { it > 0 }
-                    if (!directory) {
-                        files++
-                        val size = child.size
-                        bytes = bytes?.takeIf { size != null && it <= Long.MAX_VALUE - size }?.plus(size ?: 0)
-                    }
                 }
                 parent = child
             }
         }
-        root.fileCount = files
-        root.totalBytes = bytes
         return root
     }
 
@@ -122,11 +150,18 @@ internal object ZipArchive : ArchiveFormat {
 }
 
 internal class ArchiveEntry(val path: List<String>, val directory: Boolean) {
-    var fileCount: Long? = null
-    var totalBytes: Long? = null
+    private var descendantCount = 0L
+    private var descendantBytes: Long? = 0
+    val fileCount: Long get() = if (directory) descendantCount else 1
+    val totalBytes: Long? get() = if (directory) descendantBytes else size
     var size: Long? = null
     var modified: Long? = null
     val children = linkedMapOf<String, ArchiveEntry>()
+
+    fun countFile(size: Long?) {
+        descendantCount++
+        descendantBytes = descendantBytes?.takeIf { size != null && it <= Long.MAX_VALUE - size }?.plus(size ?: 0)
+    }
 
     fun at(segments: List<String>): ArchiveEntry = segments.fold(this) { parent, name ->
         parent.children[name] ?: throw IOException("Запись ZIP не найдена")
@@ -138,16 +173,22 @@ internal class ArchiveEntry(val path: List<String>, val directory: Boolean) {
     }
 }
 
-internal class ArchiveReadNode(
+internal fun OperationNode.hasImmutableZipSnapshot(): Boolean =
+    (this as? ArchiveReadNode)?.immutableSnapshot == true
+
+private class ArchiveReadNode(
     private val zip: ZipFile, private val record: ArchiveEntry, override val name: String,
-    private val records: Map<ArchiveEntry, ZipEntry>
+    private val records: Map<ArchiveEntry, ZipEntry>,
+    val immutableSnapshot: Boolean
 ) : OperationNode {
     override val isDirectory get() = record.directory
     override val identity: Any get() = record
     override val creationTime: Long? get() = null
     override val lastModified get() = record.modified
     override val size get() = record.size
-    override fun children(): List<OperationNode> = record.children.map { (name, entry) -> ArchiveReadNode(zip, entry, name, records) }
+    override fun children(): List<OperationNode> = record.children.map { (name, entry) ->
+        ArchiveReadNode(zip, entry, name, records, immutableSnapshot)
+    }
     override fun openRead(): InputStream {
         val entry = records[record]?.takeUnless { isDirectory } ?: throw IOException("Файл ZIP недоступен")
         val stream = zip.getInputStream(entry) ?: throw IOException("Файл ZIP недоступен")
@@ -202,9 +243,11 @@ internal fun checkedZipPath(raw: String): List<String> {
 internal suspend fun copyArchiveBytes(
     input: InputStream, output: OutputStream, buffer: ByteArray = ByteArray(64 * 1024), onBytes: (Int) -> Unit = {}
 ) {
+    val context = currentCoroutineContext()
     while (true) {
-        currentCoroutineContext().ensureActive()
+        context.ensureActive()
         val count = input.read(buffer)
+        context.ensureActive()
         if (count < 0) return
         output.write(buffer, 0, count)
         onBytes(count)

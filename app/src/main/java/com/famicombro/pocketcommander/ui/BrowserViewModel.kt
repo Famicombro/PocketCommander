@@ -106,10 +106,11 @@ internal class BrowserViewModel(
         if (zipDestination === request) zipDestination = null
     }
 
-    fun confirmZipDestination(request: ZipDestinationRequest, storage: OperationStorage, location: BrowserLocation) {
+    fun confirmZipDestination(request: ZipDestinationRequest, storage: OperationStorage, location: BrowserLocation,
+        verifyExtractedFiles: Boolean = true) {
         if (zipDestination !== request || location.zipWritableLocation() == null) return
         zipDestination = null
-        extractZip(storage, request.archive, location, request.separateFolder, request.selected)
+        extractZip(storage, request.archive, location, request.separateFolder, request.selected, verifyExtractedFiles)
     }
 
     val search = BrowserSearch(readSearchDirectory)
@@ -461,9 +462,10 @@ internal class BrowserViewModel(
 
     fun extractZip(
         storage: OperationStorage, archive: OperationSource, destination: BrowserLocation?,
-        separateFolder: Boolean = false, selected: List<OperationSource>? = null
+        separateFolder: Boolean = false, selected: List<OperationSource>? = null, verifyExtractedFiles: Boolean = true
     ) {
-        operations.extractZip(scope, storage, archive, destination, separateFolder, selected, ::refreshAfterOperations)
+        operations.extractZip(scope, storage, archive, destination, separateFolder, selected, verifyExtractedFiles,
+            ::refreshAfterOperations)
     }
 
     fun refreshAfterOperations() {

@@ -2,6 +2,8 @@ package com.famicombro.pocketcommander.filesystem
 
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -19,6 +21,176 @@ import java.util.zip.ZipOutputStream
 class ZipArchiveTest {
     @get:Rule val temporary = TemporaryFolder()
     private val engine = FileOperations()
+
+    @Test
+    fun privateZipDecompressesEachFileOnceAndOrdinaryZipRechecksItsSource() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        Files.createDirectory(root.resolve("source"))
+        Files.writeString(root.resolve("source/one.txt"), "hello")
+        Files.writeString(root.resolve("source/two.txt"), "world")
+        val cache = Files.createDirectory(root.resolve("cache"))
+        Files.createDirectory(root.resolve("private-out"))
+        Files.createDirectory(root.resolve("ordinary-out"))
+        val archive = pack(root, "source")
+        var sourceReads = 0
+        var verified = 0
+        val observer = object : OperationObserver {
+            override fun fileStarted(name: String) = Unit
+            override fun bytesProcessed(count: Long) = Unit
+            override fun fileProcessed() { verified++ }
+            override fun sourceReadStarted() { sourceReads++ }
+        }
+        ZipArchive.withPrivateSnapshot(cache.toFile(), { Files.newInputStream(archive) }) { index, node ->
+            val source = node(index.at(listOf("source")), "source")
+            assertTrue(source.hasImmutableZipSnapshot())
+            engine.copy(source, local(root, "private-out"), move = false, observer = observer)
+        }
+        assertEquals(2, sourceReads)
+        assertEquals(2, verified)
+        assertEquals("hello", Files.readString(root.resolve("private-out/source/one.txt")))
+        assertEquals("world", Files.readString(root.resolve("private-out/source/two.txt")))
+        assertEquals(0L, Files.list(cache).use { it.count() })
+
+        sourceReads = 0
+        verified = 0
+        ZipArchive.read(archive.toFile()) { index, node ->
+            val source = node(index.at(listOf("source")), "source")
+            assertFalse(source.hasImmutableZipSnapshot())
+            engine.copy(source, local(root, "ordinary-out"), move = false, observer = observer,
+                verifyZipDestination = false)
+        }
+        assertEquals(4, sourceReads)
+        assertEquals(2, verified)
+    }
+
+    @Test
+    fun privateZipKeepsOriginalWhenReplacementCannotBeVerified() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        Files.writeString(root.resolve("note.txt"), "new text")
+        val out = Files.createDirectory(root.resolve("out"))
+        val existing = Files.writeString(out.resolve("note.txt"), "original")
+        val archive = pack(root, "note.txt")
+        val observer = object : OperationObserver {
+            override fun fileStarted(name: String) = Unit
+            override fun bytesProcessed(count: Long) = Unit
+            override fun fileProcessed() = fail("Corrupt output must fail verification")
+            override fun verificationStarted() {
+                val prepared = Files.list(out).use { entries ->
+                    entries.filter { it.fileName.toString().startsWith(".pocket-commander-") }.findFirst().orElseThrow()
+                }
+                Files.writeString(prepared, "BAD text")
+            }
+        }
+        val error = runCatching {
+            ZipArchive.withPrivateSnapshot(root.toFile(), { Files.newInputStream(archive) }) { index, node ->
+                engine.copy(node(index.at(listOf("note.txt")), "note.txt"), local(root, "out"), move = false,
+                    onConflict = { assertTrue(it.canReplace); ConflictChoice.REPLACE }, observer = observer,
+                    verifyZipDestination = false)
+            }
+        }.exceptionOrNull()
+        assertTrue(error is IOException)
+        assertTrue(error?.message.orEmpty().contains("Проверка содержимого"))
+        assertEquals("original", Files.readString(existing))
+        assertEquals(1L, Files.list(out).use { it.count() })
+    }
+
+    @Test
+    fun cancellationKeepsCompletedFilesAndRemovesUnfinishedFilesAndCacheInBothModes() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val archive = root.resolve("archive.zip")
+        ZipOutputStream(Files.newOutputStream(archive)).use { zip ->
+            for (name in listOf("first.txt", "second.txt")) {
+                zip.putNextEntry(ZipEntry("folder/$name"))
+                zip.write(name.toByteArray())
+                zip.closeEntry()
+            }
+        }
+        for (verify in listOf(false, true)) {
+            val out = Files.createDirectory(root.resolve("out-$verify"))
+            val cache = Files.createDirectory(root.resolve("cache-$verify"))
+            val phases = mutableListOf<String>()
+            val job = launch {
+                val operation = currentCoroutineContext().job
+                val observer = object : OperationObserver {
+                    var checking = false
+                    override fun fileStarted(name: String) {
+                        if (name == "second.txt" && checking == verify) operation.cancel()
+                    }
+                    override fun bytesProcessed(count: Long) = Unit
+                    override fun fileProcessed() = Unit
+                    override fun verificationStarted() { checking = true }
+                    override fun cleanupStarted() { phases.add("destination") }
+                }
+                ZipArchive.withPrivateSnapshot(cache.toFile(), { Files.newInputStream(archive) },
+                    onCleanup = { phases.add("cache") }) { index, node ->
+                    engine.copy(node(index.at(listOf("folder")), "folder"), LocalOperationNode(root, out),
+                        move = false, observer = observer, verifyZipDestination = verify, keepCompletedOnCancel = true)
+                }
+            }
+            job.join()
+            assertTrue(job.isCancelled)
+            assertEquals(listOf("destination", "cache"), phases)
+            assertEquals("first.txt", Files.readString(out.resolve("folder/first.txt")))
+            assertFalse(Files.exists(out.resolve("folder/second.txt")))
+            assertEquals(0L, Files.list(cache).use { it.count() })
+        }
+        assertTrue(Files.exists(archive))
+    }
+
+    @Test
+    fun optionalVerificationSkipsOnlyDestinationRereadOfPrivateZip() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        Files.writeString(root.resolve("note.txt"), "payload")
+        val archive = pack(root, "note.txt")
+        for (verify in listOf(true, false)) {
+            val name = "out-$verify"
+            Files.createDirectory(root.resolve(name))
+            var reads = 0
+            var verified = 0L
+            val observer = object : OperationObserver {
+                override fun fileStarted(name: String) = Unit
+                override fun bytesProcessed(count: Long) = Unit
+                override fun fileProcessed() = Unit
+                override fun sourceReadStarted() { reads++ }
+                override fun bytesVerified(count: Long) { verified += count }
+            }
+            ZipArchive.withPrivateSnapshot(root.toFile(), { Files.newInputStream(archive) }) { index, node ->
+                engine.copy(node(index.at(listOf("note.txt")), "note.txt"), local(root, name), move = false,
+                    observer = observer, verifyZipDestination = verify)
+            }
+            assertEquals(1, reads)
+            assertEquals(if (verify) 7L else 0L, verified)
+            assertEquals("payload", Files.readString(root.resolve("$name/note.txt")))
+        }
+    }
+
+    @Test
+    fun privateZipRemovesIncompleteOutputOnWriteError() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        Files.writeString(root.resolve("note.txt"), "payload")
+        val out = Files.createDirectory(root.resolve("out"))
+        val destination = local(root, "out")
+        val failingDestination = object : OperationNode by destination {
+            override fun create(name: String, directory: Boolean): OperationNode {
+                val child = destination.create(name, directory)
+                return object : OperationNode by child {
+                    override fun openWrite(): OutputStream = object : OutputStream() {
+                        override fun write(value: Int) { throw IOException("write failed") }
+                    }
+                }
+            }
+        }
+        val archive = pack(root, "note.txt")
+        val failure = runCatching {
+            ZipArchive.withPrivateSnapshot(root.toFile(), { Files.newInputStream(archive) }) { index, node ->
+                engine.copy(node(index.at(listOf("note.txt")), "note.txt"), failingDestination, move = false,
+                    verifyZipDestination = false)
+            }
+        }.exceptionOrNull()
+        assertEquals("write failed", failure?.message)
+        assertEquals(0L, Files.list(out).use { it.count() })
+        assertTrue(Files.exists(archive))
+    }
 
     @Test
     fun createsArchiveFromOneFile() = runBlocking {
@@ -45,6 +217,8 @@ class ZipArchiveTest {
             val saves = index.at(listOf("Games", "Save"))
             assertEquals(2L, index.fileCount)
             assertEquals(10L, index.totalBytes)
+            assertEquals(1L, saves.fileCount)
+            assertEquals(4L, saves.totalBytes)
             assertTrue(saves.directory)
             assertTrue(saves.at(listOf("Empty")).directory)
             assertEquals("Games/Save/state.bin", saves.at(listOf("state.bin")).item().resource.id)
@@ -92,7 +266,7 @@ class ZipArchiveTest {
         val archive = root.resolve("package.zip")
         Files.newOutputStream(archive).use { ZipArchive.write(it, listOf(local(root, "source/package.zip"))) {} }
         val original = Files.readAllBytes(archive)
-        ZipArchive.read(archive.toFile()) { index, node ->
+        ZipArchive.withPrivateSnapshot(root.toFile(), { Files.newInputStream(archive) }) { index, node ->
             val member = node(index.at(listOf("package.zip")), "package.zip")
             val directory = LocalOperationNode(root, root)
             engine.copy(member, directory, move = false,
@@ -170,8 +344,9 @@ class ZipArchiveTest {
         Files.write(zip, corrupt)
         Files.createDirectory(root.resolve("out"))
         assertTrue(runCatching {
-            ZipArchive.read(zip.toFile()) { index, node ->
-                engine.copy(node(index.at(listOf("note.txt")), "note.txt"), local(root, "out"), move = false)
+            ZipArchive.withPrivateSnapshot(root.toFile(), { Files.newInputStream(zip) }) { index, node ->
+                engine.copy(node(index.at(listOf("note.txt")), "note.txt"), local(root, "out"), move = false,
+                    verifyZipDestination = false)
             }
         }.exceptionOrNull() is IOException)
         assertFalse(Files.exists(root.resolve("out/note.txt")))

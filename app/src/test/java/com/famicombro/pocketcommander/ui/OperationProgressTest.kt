@@ -10,6 +10,28 @@ class OperationProgressTest {
     private val gib = 1L shl 30
 
     @Test
+    fun confirmationDefaultsToContinueAndCannotReopenAfterInterrupt() {
+        val dialog = FileOperationDialog.Running("Распаковка ZIP")
+        assertFalse(dialog.interrupt())
+        dialog.ask()
+        assertTrue(dialog.asking)
+        assertFalse(dialog.interruptFocused)
+        dialog.focusInterrupt(true)
+        dialog.ask()
+        assertTrue(dialog.interruptFocused)
+        dialog.continueWork()
+        assertFalse(dialog.asking)
+        dialog.ask()
+        assertFalse(dialog.interruptFocused)
+        assertTrue(dialog.interrupt())
+        assertTrue(dialog.cancelling)
+        dialog.phase.value = OperationPhase.CLEANUP
+        dialog.ask()
+        assertFalse(dialog.asking)
+        assertFalse(dialog.interrupt())
+    }
+
+    @Test
     fun largeFilesUseLongAndReachFullProgressOnlyAfterSuccess() {
         reporter.begin(ProgressStage.WORK, ProgressTotals(2, 10 * gib))
         reporter.fileStarted("large.bin")
@@ -68,28 +90,67 @@ class OperationProgressTest {
     }
 
     @Test
-    fun extractionSeparatesWriteAndVerificationAndStaysBelowFileFraction() {
+    fun extractionUsesOneProgressForWritingAndVerification() {
+        reporter.begin(ProgressStage.ZIP_READ, ProgressTotals(bytes = gib))
+        reporter.bytesProcessed(gib)
+        now = 500
+        reporter.sample()
+        assertNull(updates.last().percent)
+        assertNull(updates.last().remainingMillis)
         reporter.begin(ProgressStage.ZIP_EXTRACT, ProgressTotals(50_000, 10 * gib))
         repeat(41_742) { reporter.fileWritten() }
         reporter.bytesProcessed(10 * gib)
-        now = 1_000
+        now = 1_750
         reporter.sample()
-        assertEquals(41_742L, updates.last().writtenFiles)
-        assertEquals(0L, updates.last().verifiedBytes)
-        assertEquals(0, updates.last().percent)
+        assertEquals(41_742L, updates.last().files)
+        assertEquals(10 * gib, updates.last().bytes)
+        assertEquals(45, updates.last().percent)
         assertNotNull(updates.last().remainingMillis)
 
         reporter.verificationStarted()
+        now = 2_000
+        reporter.sample()
+        assertEquals(45, updates.last().percent)
         reporter.bytesVerified(10 * gib)
         repeat(41_742) { reporter.fileProcessed() }
-        now = 1_250
+        now = 2_250
         reporter.sample()
-        assertEquals(83, updates.last().percent)
-        assertNotNull(updates.last().remainingMillis)
+        assertEquals(91, updates.last().percent)
         assertTrue(updates.last().checking)
-        assertEquals(10 * gib, updates.last().verifiedBytes)
-        reporter.finish(success = false)
-        assertEquals(83, updates.last().percent)
+        repeat(8_258) { reporter.fileWritten(); reporter.fileProcessed() }
+        now = 2_500
+        reporter.sample()
+        assertEquals(99, updates.last().percent)
+        reporter.finish(success = true)
+        assertEquals(100, updates.last().percent)
+    }
+
+    @Test
+    fun extractionWithoutReadbackUsesOnlyWritingForPercentage() {
+        reporter.begin(ProgressStage.ZIP_EXTRACT, ProgressTotals(2, 100), verifyExtraction = false)
+        reporter.bytesProcessed(50)
+        reporter.fileWritten()
+        now = 1_500
+        reporter.sample()
+        assertEquals(50, updates.last().percent)
+        assertNotNull(updates.last().remainingMillis)
+        reporter.verificationStarted()
+        now = 1_750
+        reporter.sample()
+        assertEquals(50, updates.last().percent)
+        assertNull(updates.last().remainingMillis)
+    }
+
+    @Test
+    fun extractionWithUnknownSizeHasNoPercentOrEta() {
+        reporter.begin(ProgressStage.ZIP_EXTRACT, ProgressTotals(files = 10))
+        reporter.bytesProcessed(gib)
+        reporter.fileWritten()
+        now = 2_000
+        reporter.sample()
+        assertEquals(1L, updates.last().files)
+        assertNull(updates.last().percent)
+        assertNull(updates.last().remainingMillis)
     }
 
     @Test

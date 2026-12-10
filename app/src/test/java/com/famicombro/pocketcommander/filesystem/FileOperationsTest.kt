@@ -3,6 +3,7 @@ package com.famicombro.pocketcommander.filesystem
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -84,6 +85,32 @@ class FileOperationsTest {
     }
 
     @Test
+    fun largeDirectoryPropertiesAndDeletionReuseThePreparationPass() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val dir = Files.createDirectories(root.resolve("source/nested"))
+        repeat(1_000) { Files.write(dir.resolve("file-$it"), byteArrayOf(1, 2)) }
+        val source = node(root, "source")
+        val operations = FileOperations()
+        val properties = operations.properties(listOf(source))
+        assertEquals(1_000L, properties.files)
+        assertEquals(2_000L, properties.size)
+        assertEquals(1L, properties.folders)
+        assertFalse(properties.incomplete)
+        var prepared = false
+        var removed = 0L
+        val observer = object : OperationObserver {
+            override fun fileStarted(name: String) { assertTrue(prepared) }
+            override fun bytesProcessed(count: Long) = Unit
+            override fun fileProcessed() { removed++ }
+            override fun discoveredTotals(files: Long, bytes: Long?) { assertEquals(properties.files, files) }
+            override fun deletionPrepared() { prepared = true }
+        }
+        operations.delete(source, observer, reportTreeTotals = true)
+        assertEquals(properties.files, removed)
+        assertFalse(Files.exists(root.resolve("source")))
+    }
+
+    @Test
     fun propertiesKeepAccessibleTotalsWhenOneDirectoryCannotBeRead() = runBlocking {
         val root = temporary.root.toPath().toRealPath()
         val folder = Files.createDirectory(root.resolve("source"))
@@ -91,12 +118,14 @@ class FileOperationsTest {
         Files.write(nested.resolve("sample"), byteArrayOf(1, 2, 3))
         val blocked = Files.createDirectory(folder.resolve("blocked"))
         val blockedNode = object : OperationNode by LocalOperationNode(root, blocked) {
-            override suspend fun propertyChildren(onSkipped: () -> Unit): List<OperationNode> =
+            override suspend fun visitPropertyChildren(onSkipped: () -> Unit, visit: suspend (OperationNode?, PropertyInfo) -> Unit) =
                 throw AccessDeniedException("blocked")
         }
         val source = object : OperationNode by node(root, "source") {
-            override suspend fun propertyChildren(onSkipped: () -> Unit) =
-                listOf(LocalOperationNode(root, folder.resolve("one")), blockedNode)
+            override suspend fun visitPropertyChildren(onSkipped: () -> Unit, visit: suspend (OperationNode?, PropertyInfo) -> Unit) {
+                visit(LocalOperationNode(root, folder.resolve("one")), PropertyInfo(true))
+                visit(blockedNode, PropertyInfo(true))
+            }
         }
         val properties = FileOperations().properties(listOf(source))
         assertEquals(3L, properties.size)
@@ -118,9 +147,10 @@ class FileOperationsTest {
         val scan = launch {
             val job = currentCoroutineContext().job
             val source = object : OperationNode by node(root, "source") {
-                override suspend fun propertyChildren(onSkipped: () -> Unit): List<OperationNode> {
+                override suspend fun visitPropertyChildren(onSkipped: () -> Unit, visit: suspend (OperationNode?, PropertyInfo) -> Unit) {
                     job.cancel()
-                    return listOf(childNode)
+                    currentCoroutineContext().ensureActive()
+                    visit(childNode, PropertyInfo(false, childNode.size))
                 }
             }
             FileOperations().properties(listOf(source))

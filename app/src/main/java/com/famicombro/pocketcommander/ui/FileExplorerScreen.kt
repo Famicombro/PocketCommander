@@ -137,7 +137,9 @@ internal fun FileManagerScreen(
                 browser.backFromZipDestination(request)
             }, onChooseDestination = { folder ->
                 input.stopRepeating()
-                browser.confirmZipDestination(request, storage, folder)
+                val verify = context.getSharedPreferences("browser_launch", Context.MODE_PRIVATE)
+                    .getBoolean(VERIFY_EXTRACTED_FILES, true)
+                browser.confirmZipDestination(request, storage, folder, verify)
             })
         }
     }
@@ -172,6 +174,7 @@ private fun FileExplorerContent(
     var sourceError by remember { mutableStateOf<Int?>(null) }
     val launchPreferences = remember(context) { context.getSharedPreferences("browser_launch", Context.MODE_PRIVATE) }
     var showIconLabels by remember { mutableStateOf(launchPreferences.getBoolean("toolbar_labels", false)) }
+    var verifyExtractedFiles by remember { mutableStateOf(launchPreferences.getBoolean(VERIFY_EXTRACTED_FILES, true)) }
     var twoPanelsVisible by remember { mutableStateOf(false) }
     val searchSession = browser.search.session
     val zipDestination = browser.zipDestination
@@ -213,7 +216,7 @@ private fun FileExplorerContent(
         if (browser.zipDestination !== request || !request.enabled(choice)) return
         input.stopRepeating()
         if (choice == ZipDestinationChoice.PICK) browser.openZipPicker(request)
-        else request.location(choice)?.let { browser.confirmZipDestination(request, operationStorage, it) }
+        else request.location(choice)?.let { browser.confirmZipDestination(request, operationStorage, it, verifyExtractedFiles) }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         requestedLegacyPermission = true
@@ -751,6 +754,8 @@ private fun FileExplorerContent(
         operations.updateFocusContext()
         input.stopRepeating()
     }
+    val askingToInterrupt = (operations.dialog as? FileOperationDialog.Running)?.asking == true
+    LaunchedEffect(askingToInterrupt) { if (askingToInterrupt) input.stopRepeating() }
 
     fun submitFavoriteName(draft: FavoriteNameDraft) {
         val name = draft.value.text.trim()
@@ -945,6 +950,11 @@ private fun FileExplorerContent(
             }
             MenuPage.OTHER -> buildList {
                 if (!choosingFolder) add(MenuChoice(R.string.home_startup) { show(MenuPage.STARTUP, nested = true) })
+                if (!choosingFolder) add(MenuChoice(R.string.zip_verify_extracted, selected = verifyExtractedFiles,
+                    toggle = true, detail = R.string.zip_verify_extracted_description) {
+                    verifyExtractedFiles = !verifyExtractedFiles
+                    launchPreferences.edit { putBoolean(VERIFY_EXTRACTED_FILES, verifyExtractedFiles) }
+                })
                 add(MenuChoice(R.string.browser_saf_advanced) {
                     val panel = settingsPanel ?: active
                     show(null)
@@ -1028,12 +1038,25 @@ private fun FileExplorerContent(
             }
             return@handler true
         }
+        val running = operations.dialog as? FileOperationDialog.Running
+        if (running?.asking == true) {
+            when (action) {
+                InputAction.MOVE_UP, InputAction.PAGE_UP -> running.focusInterrupt(false)
+                InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> running.focusInterrupt(true)
+                InputAction.OPEN -> if (running.interruptFocused) operations.interrupt() else running.continueWork()
+                InputAction.BACK -> running.continueWork()
+                else -> Unit
+            }
+            input.stopRepeating()
+            return@handler true
+        }
+        if (running?.cancelling == true) return@handler true
         operations.conflict?.let { conflict ->
             when (action) {
                 InputAction.MOVE_UP -> conflict.move(-1)
                 InputAction.MOVE_DOWN -> conflict.move(1)
-                InputAction.OPEN -> conflict.choose(conflict.selected)
-                InputAction.BACK -> conflict.choose(ConflictChoice.CANCEL)
+                InputAction.OPEN -> if (conflict.selected == ConflictChoice.CANCEL) operations.close() else conflict.choose(conflict.selected)
+                InputAction.BACK -> operations.close()
                 InputAction.SELECT -> {
                     input.stopRepeating()
                     conflict.applyToAll = !conflict.applyToAll
@@ -1272,7 +1295,6 @@ private fun FileExplorerContent(
             favoriteEdit != null -> favoriteEdit = null
             favoritePanel != null -> backFromFavorites()
             promptVisible -> finishPermissionPrompt(false)
-            operations.conflict != null -> operations.conflict?.choose(ConflictChoice.CANCEL)
             operations.dialog != null -> operations.close()
             zipDestination != null -> {
                 input.stopRepeating()
@@ -1397,7 +1419,10 @@ private fun FileExplorerContent(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Checkbox(checked = item.selected, onCheckedChange = null)
-                                Text(stringResource(item.title), Modifier.padding(start = 12.dp))
+                                Column(Modifier.padding(start = 12.dp)) {
+                                    Text(stringResource(item.title))
+                                    item.detail?.let { Text(stringResource(it), style = MaterialTheme.typography.bodySmall) }
+                                }
                             }
                         } else if (item.icon != null) {
                             val favorite = item.title == R.string.favorite_menu
@@ -1545,8 +1570,8 @@ private fun FileExplorerContent(
                     Text(stringResource(R.string.browser_search_recursive), Modifier.padding(start = 12.dp))
                 }
             }
-        } else if (conflict != null) {
-            FileConflictScreen(conflict, input)
+        } else if (conflict != null && (operationDialog as? FileOperationDialog.Running)?.let { it.asking || it.cancelling } != true) {
+            FileConflictScreen(conflict, input, operations::close)
         } else if (operationDialog is FileOperationDialog.Name) {
             AdaptiveInputScreen(
                 title = operationDialog.title,
@@ -1614,8 +1639,10 @@ private fun FileExplorerContent(
 
 private data class MenuChoice(
     val title: Int, val selected: Boolean = false, val toggle: Boolean = false,
-    val icon: Int? = null, val choose: () -> Unit
+    val icon: Int? = null, val detail: Int? = null, val choose: () -> Unit
 )
+
+private const val VERIFY_EXTRACTED_FILES = "verify_extracted_files"
 
 private class FavoriteNameDraft(val target: FavoriteTarget, name: String) {
     var value by mutableStateOf(TextFieldValue(name, TextRange(0, name.length)))

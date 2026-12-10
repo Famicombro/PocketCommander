@@ -59,7 +59,7 @@ internal class FileConflict(
 }
 
 @Composable
-internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapter) {
+internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapter, onCancel: () -> Unit) {
     val focus = remember { FocusRequester() }
     val scroll = rememberScrollState()
     LaunchedEffect(focus) { focus.requestFocus() }
@@ -95,7 +95,7 @@ internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapt
                     if (conflict.navigated && conflict.selected == choice) relocation.bringIntoView()
                 }
                 TextButton(
-                    onClick = { conflict.choose(choice) },
+                    onClick = { if (choice == ConflictChoice.CANCEL) onCancel() else conflict.choose(choice) },
                     enabled = choice in conflict.choices,
                     modifier = Modifier.fillMaxWidth().bringIntoViewRequester(relocation),
                     colors = if (choice == conflict.selected) ButtonDefaults.textButtonColors(

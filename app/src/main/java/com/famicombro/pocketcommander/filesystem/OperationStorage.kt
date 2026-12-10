@@ -76,20 +76,14 @@ internal class OperationStorage(private val context: Context) {
     }
 
     suspend fun <T> withArchive(
-        archive: OperationSource, onBytes: (Int) -> Unit = {},
+        archive: OperationSource, onBytes: (Int) -> Unit = {}, onCleanup: () -> Unit = {},
         use: suspend (ArchiveEntry, (ArchiveEntry, String) -> OperationNode) -> T
     ): T {
         val source = source(archive)
-        val staged = Files.createTempFile(context.cacheDir.toPath(), "archive-", ".zip")
         try {
-            source.openRead().use { input ->
-                Files.newOutputStream(staged).buffered().use { output -> copyArchiveBytes(input, output, onBytes = onBytes) }
-            }
-            return ZipArchive.read(staged.toFile(), use)
+            return ZipArchive.withPrivateSnapshot(context.cacheDir, source::openRead, onBytes, onCleanup, use)
         } catch (error: ZipException) {
             throw IOException("ZIP повреждён или использует неподдерживаемый вариант сжатия.", error)
-        } finally {
-            Files.deleteIfExists(staged)
         }
     }
 
@@ -101,14 +95,24 @@ internal class OperationStorage(private val context: Context) {
         checkedZipPath(name)
         val root = Files.createTempDirectory(context.cacheDir.toPath(), "new-zip-").toRealPath()
         val file = root.resolve(name)
+        var failed: Exception? = null
         try {
             ZipArchive.write(Files.newOutputStream(file), sources, observer) {}
             onVerify()
             ZipArchive.verify(file.toFile())
             return use(LocalOperationNode(root, file))
+        } catch (error: Exception) {
+            failed = error
+            throw error
         } finally {
-            Files.deleteIfExists(file)
-            Files.deleteIfExists(root)
+            observer.cleanupStarted()
+            try {
+                Files.deleteIfExists(file)
+                Files.deleteIfExists(root)
+            } catch (cleanup: IOException) {
+                if (failed == null) throw cleanup
+                failed.addSuppressed(cleanup)
+            }
         }
     }
 
@@ -351,7 +355,10 @@ internal class OperationStorage(private val context: Context) {
 
     private data class SafMetadata(val name: String, val mime: String, val flags: Int, val size: Long?, val modified: Long?)
 
-    private inner class SafNode(val tree: Uri, val id: String, val parentId: String? = null) : OperationNode {
+    private inner class SafNode(
+        val tree: Uri, val id: String, val parentId: String? = null,
+        private val listedForDeletion: Boolean = false
+    ) : OperationNode {
         val uri get() = DocumentsContract.buildDocumentUriUsingTree(tree, id)
         val mime get() = metadata().mime
         override val identity: Any get() = tree to id
@@ -360,6 +367,9 @@ internal class OperationStorage(private val context: Context) {
         override val creationTime: Long? get() = null
         override val size get() = metadata().size
         override val lastModified get() = metadata().modified
+        override fun propertyInfo(): PropertyInfo = metadata().let {
+            PropertyInfo(it.mime == Document.MIME_TYPE_DIR, it.size)
+        }
 
         private fun permission(write: Boolean) {
             val flag = if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -412,6 +422,14 @@ internal class OperationStorage(private val context: Context) {
             return childEntries(id).keys.map { child -> SafNode(tree, child, id) }
         }
 
+        override suspend fun visitDeletionChildren(visit: suspend (OperationNode) -> Unit) {
+            val coroutine = currentCoroutineContext()
+            for (child in childEntries(id, coroutine::ensureActive).keys) {
+                coroutine.ensureActive()
+                visit(SafNode(tree, child, id, listedForDeletion = true))
+            }
+        }
+
         override fun namedChild(name: String): OperationNode? {
             val entries = childEntries(id)
             val exact = entries.filterValues { it == name }
@@ -419,11 +437,63 @@ internal class OperationStorage(private val context: Context) {
             return matches.keys.singleOrNull()?.let { SafNode(tree, it, id) }
         }
 
-        override suspend fun propertyChildren(onSkipped: () -> Unit): List<OperationNode> {
+        override suspend fun visitPropertyChildren(
+            onSkipped: () -> Unit, visit: suspend (OperationNode?, PropertyInfo) -> Unit
+        ) {
             val coroutine = currentCoroutineContext()
-            return childEntries(id, coroutine::ensureActive).keys.map { child ->
+            permission(false)
+            val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+            val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
+            val directories = mutableListOf<String>()
+            val seen = hashSetOf<String>()
+            val treeRoot = DocumentsContract.getTreeDocumentId(tree)
+            val cursor = try {
+                resolver.query(uri, columns, null, null, null)
+            } catch (_: IllegalArgumentException) {
+                // Some providers only accept the basic child projection.
+                for (child in childEntries(id, coroutine::ensureActive).keys) {
+                    coroutine.ensureActive()
+                    val node = SafNode(tree, child, id)
+                    val info = try {
+                        node.propertyInfo()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        onSkipped()
+                        continue
+                    }
+                    visit(node, info)
+                }
+                return
+            } ?: throw IOException("Не удалось прочитать каталог SAF")
+            cursor.use {
+                val typeColumn = it.getColumnIndex(Document.COLUMN_MIME_TYPE)
+                val sizeColumn = it.getColumnIndex(Document.COLUMN_SIZE)
+                while (it.moveToNext()) {
+                    coroutine.ensureActive()
+                    val child = it.getString(0) ?: throw IOException("Идентификатор документа недоступен")
+                    if (child == id || child == treeRoot || !seen.add(child)) throw IOException("Некорректная структура дерева SAF")
+                    val type = if (typeColumn >= 0) it.getString(typeColumn) else null
+                    if (type == Document.MIME_TYPE_DIR) directories.add(child)
+                    else if (type != null && sizeColumn >= 0) visit(null, PropertyInfo(false, it.getLongOrNull(sizeColumn)?.takeIf { it >= 0 }))
+                    else {
+                        val node = SafNode(tree, child, id)
+                        val info = try {
+                            node.propertyInfo()
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            onSkipped()
+                            continue
+                        }
+                        if (info.directory) directories.add(child) else visit(null, info)
+                    }
+                }
+                if (it.extras.getBoolean(DocumentsContract.EXTRA_LOADING, false)) onSkipped()
+            }
+            for (child in directories) {
                 coroutine.ensureActive()
-                SafNode(tree, child, id)
+                visit(SafNode(tree, child, id), PropertyInfo(true))
             }
         }
 
@@ -482,18 +552,23 @@ internal class OperationStorage(private val context: Context) {
             return child
         }
 
-        override fun checkDeletion() {
+        private fun deletionMetadata(checkMembership: Boolean = true): SafMetadata {
             permission(true)
-            checkParent()
+            if (checkMembership) checkParent()
             if (id == DocumentsContract.getTreeDocumentId(tree)) throw SecurityException("Корень SAF защищён")
-            if (metadata().flags and DocumentsContract.Document.FLAG_SUPPORTS_DELETE == 0) {
+            val current = metadata()
+            if (current.flags and Document.FLAG_SUPPORTS_DELETE == 0) {
                 throw IOException("Провайдер SAF запрещает удаление")
             }
+            return current
         }
 
+        override fun checkDeletion() { deletionMetadata() }
+        // The parent listing already proves membership during preparation. Deletion rechecks it.
+        override fun prepareDeletion(): Boolean = deletionMetadata(checkMembership = !listedForDeletion).mime == Document.MIME_TYPE_DIR
+
         override fun deleteEmpty() {
-            checkDeletion()
-            if (isDirectory && children().isNotEmpty()) {
+            if (deletionMetadata().mime == Document.MIME_TYPE_DIR && childEntries(id).isNotEmpty()) {
                 throw IOException("Каталог изменился и не пуст")
             }
             if (!DocumentsContract.deleteDocument(resolver, uri)) throw IOException("Документ не удалён")
@@ -532,15 +607,16 @@ internal class LocalOperationNode(
         return path.toFile().lastModified().takeIf { it > 0 }
     }
 
-    private fun attributes(write: Boolean): BasicFileAttributes {
+    private fun attributes(write: Boolean, candidate: Path = path): BasicFileAttributes {
         access(write)
-        if (!path.startsWith(root) || root.toRealPath() != root) throw SecurityException("Путь вне разрешённого корня")
+        if (!candidate.startsWith(root) || root.toRealPath() != root) throw SecurityException("Путь вне разрешённого корня")
         var parent = root
-        for (segment in root.relativize(path)) {
+        for (segment in root.relativize(candidate)) {
             parent = parent.resolve(segment)
-            if (Files.isSymbolicLink(parent)) throw SecurityException("Символические ссылки не поддерживаются")
+            if (parent != candidate && Files.isSymbolicLink(parent)) throw SecurityException("Символические ссылки не поддерживаются")
         }
-        return Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS).also {
+        return Files.readAttributes(candidate, BasicFileAttributes::class.java, NOFOLLOW_LINKS).also {
+            if (it.isSymbolicLink) throw SecurityException("Символические ссылки не поддерживаются")
             if (!it.isDirectory && !it.isRegularFile) throw IOException("Неподдерживаемый тип объекта")
         }
     }
@@ -549,29 +625,62 @@ internal class LocalOperationNode(
         if (key != null && it.fileKey() != key) throw IOException("Объект был заменён")
     }
 
-    override fun children(): List<OperationNode> = listChildren(onSkipped = null)
+    override fun children(): List<OperationNode> = listChildren()
 
-    override suspend fun propertyChildren(onSkipped: () -> Unit): List<OperationNode> {
+    override suspend fun visitDeletionChildren(visit: suspend (OperationNode) -> Unit) {
         val coroutine = currentCoroutineContext()
-        return listChildren(onSkipped, coroutine::ensureActive)
+        if (!isDirectory) throw IOException("Объект не является каталогом")
+        Files.newDirectoryStream(path).use { entries ->
+            for (child in entries) {
+                coroutine.ensureActive()
+                visit(LocalOperationNode(root, child, access, volumeId))
+            }
+        }
     }
 
-    private fun listChildren(onSkipped: (() -> Unit)?, checkCancellation: () -> Unit = {}): List<OperationNode> {
+    override fun propertyInfo(): PropertyInfo = checked(false).let {
+        PropertyInfo(it.isDirectory, if (it.isRegularFile) it.size() else null)
+    }
+
+    override suspend fun visitPropertyChildren(
+        onSkipped: () -> Unit, visit: suspend (OperationNode?, PropertyInfo) -> Unit
+    ) {
+        val coroutine = currentCoroutineContext()
+        if (!checked(false).isDirectory) throw IOException("Объект не является каталогом")
+        Files.newDirectoryStream(path).use { entries ->
+            for (child in entries) {
+                coroutine.ensureActive()
+                val attrs = try {
+                    attributes(false, child)
+                } catch (_: IOException) {
+                    onSkipped()
+                    continue
+                } catch (_: SecurityException) {
+                    onSkipped()
+                    continue
+                }
+                if (attrs.isDirectory) {
+                    val node = try {
+                        LocalOperationNode(root, child, access, volumeId)
+                    } catch (_: IOException) {
+                        onSkipped()
+                        continue
+                    } catch (_: SecurityException) {
+                        onSkipped()
+                        continue
+                    }
+                    visit(node, PropertyInfo(true))
+                } else visit(null, PropertyInfo(false, attrs.size()))
+            }
+        }
+    }
+
+    private fun listChildren(checkCancellation: () -> Unit = {}): List<OperationNode> {
         if (!isDirectory) throw IOException("Объект не является каталогом")
         return Files.newDirectoryStream(path).use { entries ->
-            entries.mapNotNull { child ->
+            entries.map { child ->
                 checkCancellation()
-                try {
-                    LocalOperationNode(root, child, access, volumeId)
-                } catch (error: IOException) {
-                    if (onSkipped == null) throw error
-                    onSkipped()
-                    null
-                } catch (error: SecurityException) {
-                    if (onSkipped == null) throw error
-                    onSkipped()
-                    null
-                }
+                LocalOperationNode(root, child, access, volumeId)
             }
         }
     }
@@ -650,10 +759,13 @@ internal class LocalOperationNode(
         return LocalOperationNode(root, child, access, volumeId)
     }
 
-    override fun checkDeletion() {
-        checked(true)
+    override fun checkDeletion() { prepareDeletion() }
+
+    override fun prepareDeletion(): Boolean {
+        val directory = checked(true).isDirectory
         if (path == root) throw SecurityException("Корень накопителя защищён")
         if (!Files.isWritable(path.parent)) throw SecurityException("Нет разрешения на изменение каталога")
+        return directory
     }
 
     override fun deleteEmpty() {

@@ -18,6 +18,7 @@ import com.famicombro.pocketcommander.filesystem.validateOperationName
 import com.famicombro.pocketcommander.filesystem.VolumeUnavailableException
 import com.famicombro.pocketcommander.filesystem.formatFileSize
 import com.famicombro.pocketcommander.filesystem.OperationNode
+import com.famicombro.pocketcommander.filesystem.hasImmutableZipSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -59,9 +60,34 @@ internal class TransferConflictPolicy {
 
 internal sealed interface FileOperationDialog {
     data class Confirm(val items: List<OperationSource>) : FileOperationDialog
-    data class Running(
+    class Running(
         val command: String, val counting: Boolean = false, val cancellable: Boolean = true
-    ) : FileOperationDialog
+    ) : FileOperationDialog {
+        var asking by mutableStateOf(false)
+            private set
+        var interruptFocused by mutableStateOf(false)
+            private set
+        var cancelling by mutableStateOf(false)
+            private set
+        val phase = MutableStateFlow(OperationPhase.WORK)
+
+        fun ask() {
+            if (!cancellable || asking || cancelling || phase.value == OperationPhase.CLEANUP) return
+            interruptFocused = false
+            asking = true
+        }
+
+        fun focusInterrupt(value: Boolean) { if (asking) interruptFocused = value }
+
+        fun continueWork() { asking = false }
+
+        fun interrupt(): Boolean {
+            if (!asking || cancelling) return false
+            asking = false
+            cancelling = true
+            return true
+        }
+    }
     data class Message(val title: String, val lines: List<String>) : FileOperationDialog
     class InstallApk(val source: OperationSource, allowed: Boolean) : FileOperationDialog {
         var stage by mutableStateOf(if (allowed) ApkInstallStage.PREPARING else ApkInstallStage.PERMISSION)
@@ -104,6 +130,7 @@ internal sealed interface FileOperationDialog {
 }
 
 internal enum class ApkInstallStage { PERMISSION, SETTINGS, CONTINUE, PREPARING }
+internal enum class OperationPhase { WORK, FINISHING, CLEANUP }
 
 private fun extensionStart(name: String): Int =
     name.lastIndexOf('.').takeIf { it > 0 && it < name.lastIndex } ?: name.length
@@ -164,9 +191,13 @@ internal class BrowserOperations {
     fun close() {
         when (val active = dialog) {
             is FileOperationDialog.Name -> if (!active.submitting) dialog = null
-            is FileOperationDialog.Running -> if (active.cancellable) running?.cancel()
+            is FileOperationDialog.Running -> if (active.asking) active.continueWork() else active.ask()
             else -> dialog = null
         }
+    }
+
+    fun interrupt() {
+        if ((dialog as? FileOperationDialog.Running)?.interrupt() == true) running?.cancel()
     }
 
     fun editName(panel: PanelId, directory: BrowserLocation, source: OperationSource? = null) {
@@ -364,15 +395,18 @@ internal class BrowserOperations {
         var mergedEntries = 0
         var timestampsSkipped = 0
         notice = null
-        progress.value = OperationProgress()
-        dialog = FileOperationDialog.Running(title)
+        progress.value = OperationProgress(stage = if (delete) ProgressStage.DELETE_PREPARING else ProgressStage.PREPARING)
+        val runningDialog = FileOperationDialog.Running(title)
+        dialog = runningDialog
         running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val reporter = ProgressReporter(SystemClock::elapsedRealtime, { progress.value = it })
+            val reporter = ProgressReporter(SystemClock::elapsedRealtime, { progress.value = it },
+                onPhase = { runningDialog.phase.value = it })
             val ticker = reporter.startSampling(this)
             try {
                 val engine = FileOperations()
                 withContext(Dispatchers.IO) {
-                    reporter.begin(ProgressStage.WORK, totalsFor(items), countBased = delete)
+                    reporter.begin(if (delete) ProgressStage.DELETE_PREPARING else ProgressStage.WORK, totalsFor(items),
+                        countBased = delete)
                 }
                 items.forEach { item ->
                     reporter.fileStarted(item.item.name)
@@ -380,6 +414,7 @@ internal class BrowserOperations {
                         withContext(Dispatchers.IO) {
                             val source = storage.source(item)
                             if (delete) {
+                                reporter.deletionPreparing()
                                 engine.delete(source, reporter, reportTreeTotals)
                                 if (!item.item.isDirectory) item.item.resource.size?.let(reporter::bytesProcessed)
                                 completed.add(item)
@@ -447,7 +482,7 @@ internal class BrowserOperations {
 
     fun extractZip(
         scope: CoroutineScope, storage: OperationStorage, archive: OperationSource, destination: BrowserLocation?,
-        separateFolder: Boolean, selected: List<OperationSource>?, refresh: () -> Unit
+        separateFolder: Boolean, selected: List<OperationSource>?, verifyExtractedFiles: Boolean, refresh: () -> Unit
     ) {
         if (destination == null) {
             notifyFailure("Распаковка ZIP", "Каталог назначения отсутствует или недоступен.")
@@ -457,18 +492,22 @@ internal class BrowserOperations {
         runArchive(scope, storage, "Распаковка ZIP", source, destination, refresh) {
             val protected = setOf(storage.transferIdentity(storage.source(archive)))
             reporter.begin(ProgressStage.ZIP_READ, ProgressTotals(bytes = archive.item.resource.size), archive.item.name)
-            storage.withArchive(archive, { reporter.bytesProcessed(it.toLong()) }) { root, node ->
+            storage.withArchive(archive, { reporter.bytesProcessed(it.toLong()) }, reporter::cleanupStarted) { root, node ->
+                val totals = ProgressTotalCounter()
                 val entries = when {
                     separateFolder -> listOf(node(root, archive.item.name.dropLast(4).ifBlank { "Архив" }))
                     selected != null -> selected.map { entry ->
-                        node(root.at(entry.item.resource.id.split('/')), entry.item.name)
+                        val indexed = root.at(entry.item.resource.id.split('/'))
+                        totals.add(indexed.fileCount, indexed.totalBytes)
+                        node(indexed, entry.item.name)
                     }
                     else -> root.children.map { (name, entry) -> node(entry, name) }
                 }
-                val totals = if (separateFolder || selected == null) ProgressTotals(root.fileCount, root.totalBytes)
-                    else totalsFor(selected)
-                reporter.begin(ProgressStage.ZIP_EXTRACT, totals, archive.item.name)
-                entries.forEach { transfer(it, protected) }
+                val extractionTotals = if (separateFolder || selected == null) ProgressTotals(root.fileCount, root.totalBytes)
+                    else totals.totals()
+                val verify = verifyExtractedFiles || entries.any { !it.hasImmutableZipSnapshot() }
+                reporter.begin(ProgressStage.ZIP_EXTRACT, extractionTotals, archive.item.name, verifyExtraction = verify)
+                entries.forEach { transfer(it, protected, verify, keepCompletedOnCancel = true) }
             }
         }
     }
@@ -484,7 +523,8 @@ internal class BrowserOperations {
         var merged = 0
         var timestampsSkipped = 0
 
-        suspend fun transfer(node: OperationNode, protected: Set<Any>) {
+        suspend fun transfer(node: OperationNode, protected: Set<Any>, verifyZipDestination: Boolean = true,
+            keepCompletedOnCancel: Boolean = false) {
             reporter.fileStarted(node.name)
             timestampsSkipped += engine.copy(node, target, move = false, onCompleted = { completed++ },
                 onConflict = { details ->
@@ -494,7 +534,7 @@ internal class BrowserOperations {
                 directoryIdentity = storage::transferIdentity,
                 onMergedEntry = { merged++ },
                 canReplaceTarget = { storage.transferIdentity(it) !in protected },
-                observer = reporter)
+                observer = reporter, verifyZipDestination = verifyZipDestination, keepCompletedOnCancel = keepCompletedOnCancel)
         }
     }
 
@@ -508,9 +548,11 @@ internal class BrowserOperations {
         }
         notice = null
         progress.value = OperationProgress()
-        dialog = FileOperationDialog.Running(title)
+        val runningDialog = FileOperationDialog.Running(title)
+        dialog = runningDialog
         running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val reporter = ProgressReporter(SystemClock::elapsedRealtime, { progress.value = it }) { stage ->
+            val reporter = ProgressReporter(SystemClock::elapsedRealtime, { progress.value = it },
+                onPhase = { runningDialog.phase.value = it }) { stage ->
                 if (conflict == null) Log.w("PocketFileOps", "ZIP: no observed progress for 15 s, stage=${stage.name}")
             }
             val ticker = reporter.startSampling(this)

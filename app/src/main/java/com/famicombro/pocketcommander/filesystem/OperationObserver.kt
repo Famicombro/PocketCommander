@@ -5,6 +5,10 @@ internal interface OperationObserver {
     fun bytesProcessed(count: Long)
     fun fileProcessed()
     fun fileWritten() {}
+    fun deletionPrepared() {}
+    fun finishing() {}
+    fun cleanupStarted() {}
+    fun sourceReadStarted() {}
     fun verificationStarted() {}
     fun bytesVerified(count: Long) {}
     fun discoveredTotals(files: Long, bytes: Long?) {}
