@@ -58,7 +58,9 @@ internal class BrowserViewModel(
         endSelectionHold()
         startup?.showHiddenFiles = value
         mutableState.value = current.copy(showHiddenFiles = value,
-            first = current.first.withHiddenVisibility(value), second = current.second.withHiddenVisibility(value))
+            first = withTrackedPosition(PanelId.FIRST, current.first).withHiddenVisibility(value),
+            second = withTrackedPosition(PanelId.SECOND, current.second).withHiddenVisibility(value))
+        trackedPositions.clear()
     }
 
     fun setShowDates(value: Boolean) {
@@ -68,6 +70,8 @@ internal class BrowserViewModel(
         mutableState.value = current.copy(showDates = value)
     }
     private val reads = mutableMapOf<PanelId, Job>()
+    private data class TrackedPosition(val location: BrowserLocation, val request: Long, val value: ListPosition)
+    private val trackedPositions = mutableMapOf<PanelId, TrackedPosition>()
     private var discovery: Job? = null
     private var discoveryRequest = 0L
     private data class SelectionHold(val panel: PanelId, val location: BrowserLocation, val select: Boolean)
@@ -313,11 +317,12 @@ internal class BrowserViewModel(
     fun openFavorite(id: PanelId, target: BrowserLocation) {
         endSelectionHold()
         val snapshot = state.value
-        val panel = snapshot.panel(id)
+        val panel = withTrackedPosition(id, snapshot.panel(id))
         val sameDirectory = panel.location == target
         val next = if (sameDirectory) panel else panel.navigate(target)
         val fromStart = next.copy(cursorId = null, visit = next.visit?.copy(position = null, cursorId = null))
         val ready = sameDirectory && panel.status == ReadStatus.READY
+        trackedPositions.remove(id)
         mutableState.value = snapshot.copy(active = id).withPanel(id, if (ready) {
             fromStart.withFirstFavoriteCursor()
         } else fromStart)
@@ -335,7 +340,7 @@ internal class BrowserViewModel(
         val panel = state.value.panel(id)
         if (panel.location == target) return
         if (id == state.value.active) endSelectionHold()
-        update(id, panel.navigate(target))
+        update(id, withTrackedPosition(id, panel).navigate(target))
         load(id, reader = reader)
     }
 
@@ -350,7 +355,7 @@ internal class BrowserViewModel(
             navigate(id, BrowserLocation.Home)
             return
         }
-        val panel = current.goBack() ?: return
+        val panel = withTrackedPosition(id, current).goBack() ?: return
         update(id, panel)
         load(id)
     }
@@ -362,7 +367,7 @@ internal class BrowserViewModel(
     }
 
     fun moveHistory(id: PanelId, forward: Boolean): Boolean {
-        val panel = state.value.panel(id).stepHistory(forward) ?: return false
+        val panel = withTrackedPosition(id, state.value.panel(id)).stepHistory(forward) ?: return false
         if (id == state.value.active) endSelectionHold()
         update(id, panel)
         load(id, restoreHistoryAnchors = true)
@@ -383,7 +388,7 @@ internal class BrowserViewModel(
     fun moveCursor(rows: List<PanelEntry>, delta: Int) {
         val id = state.value.active
         val panel = state.value.panel(id)
-        val index = rows.indexOfFirst { it.id == panel.cursorId }
+        val index = rows.cursorIndex(panel.cursorId)
         val next = nextCursorIndex(index, delta, rows.size) ?: return
         val hold = selectionHold
         if (hold == null || hold.panel != id || hold.location != panel.location || panel.status != ReadStatus.READY) {
@@ -463,12 +468,29 @@ internal class BrowserViewModel(
         update(id, panel.copy(selectedIds = selection))
     }
 
-    fun rememberPosition(id: PanelId, location: BrowserLocation, request: Long, position: ListPosition) {
+    fun rememberPosition(
+        id: PanelId, location: BrowserLocation, request: Long, position: ListPosition, settled: Boolean = true
+    ) {
         val panel = state.value.panel(id)
         val visit = panel.visit ?: return
         if (visit.location == location && panel.request == request && panel.status == ReadStatus.READY) {
-            update(id, panel.copy(visit = visit.copy(position = position)))
+            if (settled) {
+                trackedPositions.remove(id)
+                if (position != visit.position) update(id, panel.copy(visit = visit.copy(position = position)))
+            } else {
+                trackedPositions[id] = TrackedPosition(location, request, position)
+            }
         }
+    }
+
+    fun panelPosition(id: PanelId, panel: PanelState): ListPosition? =
+        trackedPositions[id]?.takeIf { it.location == panel.location && it.request == panel.request }?.value
+            ?: panel.visit?.position
+
+    private fun withTrackedPosition(id: PanelId, panel: PanelState): PanelState {
+        val visit = panel.visit ?: return panel
+        val position = panelPosition(id, panel)
+        return if (position == visit.position) panel else panel.copy(visit = visit.copy(position = position))
     }
 
     private fun initialize(id: PanelId) {
@@ -523,8 +545,9 @@ internal class BrowserViewModel(
     fun itemRenamed(source: OperationSource, result: NameChange, locations: Map<BrowserLocation, BrowserLocation>) {
         search.refresh(scope, source.item.resource.id to result.id, locations)
         PanelId.entries.forEach { id ->
-            val before = state.value.panel(id)
+            val before = withTrackedPosition(id, state.value.panel(id))
             val mapped = before.remapAfterRename(source.parent, source.item.resource.id, result.id, locations)
+            trackedPositions.remove(id)
             update(id, mapped)
             if (mapped.location != null) load(id, preserveOperationPosition = true,
                 matchNames = mapped.location != before.location)
@@ -534,7 +557,8 @@ internal class BrowserViewModel(
     private fun invalidate(id: PanelId, status: ReadStatus) {
         if (id == state.value.active) endSelectionHold()
         reads.remove(id)?.cancel()
-        val panel = state.value.panel(id)
+        val panel = withTrackedPosition(id, state.value.panel(id))
+        trackedPositions.remove(id)
         update(id, panel.copy(request = panel.request + 1, status = status, files = emptyList(),
             unfilteredFiles = emptyList(), selectedIds = if (status == ReadStatus.LOADING) panel.selectedIds else emptySet()))
     }
@@ -546,7 +570,7 @@ internal class BrowserViewModel(
         fallbackHome: Boolean = false,
         restoreHistoryAnchors: Boolean = false
     ) {
-        val panel = state.value.panel(id)
+        val panel = withTrackedPosition(id, state.value.panel(id))
         val location = panel.location ?: return
         if (location == BrowserLocation.Volumes || location == BrowserLocation.Home) {
             invalidate(id, ReadStatus.READY)

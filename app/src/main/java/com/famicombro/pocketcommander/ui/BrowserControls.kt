@@ -97,6 +97,22 @@ internal fun toggleToolbarItem(
 internal fun entersToolbar(cursorIndex: Int, selectionPressed: Boolean): Boolean =
     cursorIndex <= 0 && !selectionPressed
 
+private class IndexedPanelEntries(private val rows: List<PanelEntry>) : List<PanelEntry> by rows {
+    val indicesById = rows.withIndex().associate { it.value.id to it.index }
+}
+
+internal fun List<PanelEntry>.cursorIndex(id: String?): Int = when {
+    id == null -> -1
+    this is IndexedPanelEntries -> indicesById[id] ?: -1
+    else -> indexOfFirst { it.id == id }
+}
+
+internal fun cursorAfterTouchScroll(
+    cursorAtStart: String?, currentCursor: String?, firstVisible: String?, cursorVisible: Boolean
+): String? = firstVisible.takeIf {
+    currentCursor == cursorAtStart && !cursorVisible
+}
+
 
 internal class PanelEntriesCache {
     private data class Snapshot(
@@ -119,7 +135,7 @@ internal class PanelEntriesCache {
             old.files === panel.files && old.volumes === state.volumes && old.volumeStatus == state.volumeStatus && old.home === homeRows
         ) return old.rows
 
-        val rows = panel.entries(state.volumes, state.volumeStatus, homeRows)
+        val rows = IndexedPanelEntries(panel.entries(state.volumes, state.volumeStatus, homeRows))
         entries[id] = Snapshot(panel.location, panel.status, panel.files, state.volumes, state.volumeStatus, homeRows, rows)
         return rows
     }

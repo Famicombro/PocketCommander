@@ -21,6 +21,41 @@ class BrowserViewModelTest {
     private fun item(id: String) = FileItem(LocalResource(id, id, true, null, null, null))
 
     @Test
+    fun scrollSamplesStayOutOfReactiveStateAndHistoryKeepsLatestUnsettledPosition() = runBlocking {
+        val root = BrowserLocation.Private()
+        val child = BrowserLocation.Private(listOf("child"))
+        val browser = BrowserViewModel(
+            readDirectory = { Result.success(listOf(item("a"), item("b"))) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this
+        )
+        browser.navigate(first, root)
+        browser.navigate(second, child)
+        yield()
+        val before = browser.state.value
+        val request = before.first.request
+        val position = ListPosition("file:b", 24)
+        repeat(24) { browser.rememberPosition(first, root, request, position.copy(offset = it), settled = false) }
+        browser.rememberPosition(first, root, request, position, settled = false)
+        assertSame(before, browser.state.value)
+        assertEquals(position, browser.panelPosition(first, before.first))
+        browser.navigate(first, child)
+        yield()
+        assertTrue(browser.moveHistory(first, forward = false))
+        yield()
+        val restored = browser.state.value
+        assertEquals(position, restored.first.visit?.position)
+        assertEquals(before.second, restored.second)
+        browser.rememberPosition(first, root, request, position.copy(offset = 99))
+        assertSame(restored, browser.state.value)
+        val settled = position.copy(offset = 1)
+        browser.rememberPosition(first, root, restored.first.request, settled)
+        assertEquals(settled, browser.state.value.first.visit?.position)
+    }
+
+    @Test
     fun datePreferenceSurvivesRecreationWithoutChangingEitherPanelsSelectionOrPosition() = runBlocking {
         val startup = object : BrowserStartup {
             override var destination = StartupDestination.HOME

@@ -19,6 +19,43 @@ import org.junit.Test
 
 class BrowserControlsTest {
     @Test
+    fun largeListsReuseIndexedRowsWhenCursorOrSelectionChanges() {
+        val cache = PanelEntriesCache()
+        val id = PanelId.FIRST
+        for (size in listOf(10_000, 50_000)) {
+            val files = List(size) { index ->
+                val name = "test-$index"
+                FileItem(LocalResource(name, name, false, null, 1, null))
+            }
+            val location = BrowserLocation.Private(listOf("test"))
+            val panel = PanelState(visit = BrowserVisit(location), files = files, status = ReadStatus.READY)
+            val state = BrowserState(first = panel)
+            val rows = cache.read(id, state)
+            val opposite = cache.read(PanelId.SECOND, state)
+            assertEquals(size + 1, rows.size)
+            assertEquals(size, rows.cursorIndex("file:test-${size - 1}"))
+            assertEquals(-1, rows.cursorIndex("file:missing"))
+            var cursor = rows.cursorIndex("file:test-0")
+            repeat(400) {
+                val cursorId = rows[cursor].id
+                val changed = state.withPanel(id, panel.copy(cursorId = cursorId, selectedIds = setOf("test-0")))
+                assertSame(rows, cache.read(id, changed))
+                assertSame(opposite, cache.read(PanelId.SECOND, changed))
+                cursor = requireNotNull(nextCursorIndex(rows.cursorIndex(cursorId), 1, rows.size))
+            }
+            val sorted = cache.read(id, state.withPanel(id, panel.copy(files = files.reversed())))
+            assertEquals(1, sorted.cursorIndex("file:test-${size - 1}"))
+        }
+    }
+
+    @Test
+    fun touchScrollReanchorsOnlyWhenItDidNotRaceWithCursorMovement() {
+        assertEquals("file:b", cursorAfterTouchScroll("file:a", "file:a", "file:b", cursorVisible = false))
+        assertNull(cursorAfterTouchScroll("file:a", "file:z", "file:b", cursorVisible = false))
+        assertNull(cursorAfterTouchScroll("file:c", "file:c", "file:b", cursorVisible = true))
+        assertNull(cursorAfterTouchScroll("file:a", "file:a", null, cursorVisible = false))
+    }
+    @Test
     fun toolbarFocusIsSeparateFromMenusAndMovementWraps() {
         assertEquals(BrowserCommand.FOCUS_TOOLBAR, browserCommand(InputAction.FOCUS_TOOLBAR, menuOpen = false))
         assertEquals(BrowserCommand.NONE, browserCommand(InputAction.FOCUS_TOOLBAR, menuOpen = true))

@@ -1200,13 +1200,13 @@ private fun FileExplorerContent(
                 BrowserCommand.UP, BrowserCommand.DOWN, BrowserCommand.PAGE_UP, BrowserCommand.PAGE_DOWN,
                 BrowserCommand.OPEN, BrowserCommand.SELECT -> {
                     val entries = rows.read(id, snapshot, homeEntries)
-                    val current = entries.firstOrNull { it.id == panel.cursorId } ?: entries.firstOrNull()
+                    val index = entries.cursorIndex(panel.cursorId)
                     val step = visibleRows[id]?.takeIf { it.first == panel.request }?.second?.coerceAtLeast(1) ?: 1
                     when (command) {
-                        BrowserCommand.OPEN -> openEntry(id, current)
-                        BrowserCommand.SELECT -> if (choosingFolder) chooseCurrentDestination() else browser.beginSelectionHold(id, current)
+                        BrowserCommand.OPEN -> openEntry(id, entries.getOrNull(index.coerceAtLeast(0)))
+                        BrowserCommand.SELECT -> if (choosingFolder) chooseCurrentDestination()
+                            else browser.beginSelectionHold(id, entries.getOrNull(index.coerceAtLeast(0)))
                         BrowserCommand.UP -> {
-                            val index = entries.indexOfFirst { it.id == panel.cursorId }
                             if (entersToolbar(index, input.isSelectionPressed())) toggleToolbarFocus()
                             else browser.moveCursor(entries, -1)
                         }
@@ -1486,15 +1486,20 @@ private fun FileExplorerContent(
                                             browser.toggleSelection(id, entry)
                                         }
                                     },
-                                    onKeepCursorVisible = {
-                                        if (contextMenu == null && browser.search.session == null && browser.zipDestination == null) {
-                                            browser.setCursor(id, it)
+                                    onKeepCursorVisible = { expected, replacement, request ->
+                                        val current = browser.state.value
+                                        val panel = current.panel(id)
+                                        if (contextMenu == null && browser.search.session == null && browser.zipDestination == null &&
+                                            current.active == id && panel.request == request && panel.cursorId == expected
+                                        ) {
+                                            browser.setCursor(id, replacement)
                                         }
                                     },
                                     onUserScroll = input::cancelSelectionTimer,
-                                    onVisibleCount = { visibleRows[id] = state.panel(id).request to it },
-                                    onPosition = { location, request, position ->
-                                        browser.rememberPosition(id, location, request, position)
+                                    onVisibleCount = { request, count -> visibleRows[id] = request to count },
+                                    initialPosition = { browser.panelPosition(id, state.panel(id)) },
+                                    onPosition = { location, request, position, settled ->
+                                        browser.rememberPosition(id, location, request, position, settled)
                                     },
                                     modifier = Modifier.weight(1f)
                                 )

@@ -29,11 +29,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -78,10 +80,11 @@ internal fun FilePanel(
     onOpen: (PanelEntry) -> Unit,
     onToggleSelection: (PanelEntry.File) -> Unit,
     onContext: (PanelEntry.File) -> Unit,
-    onKeepCursorVisible: (String) -> Unit,
+    onKeepCursorVisible: (expected: String?, replacement: String, request: Long) -> Unit,
     onUserScroll: () -> Unit,
-    onVisibleCount: (Int) -> Unit,
-    onPosition: (BrowserLocation, Long, ListPosition) -> Unit,
+    onVisibleCount: (Long, Int) -> Unit,
+    initialPosition: () -> ListPosition?,
+    onPosition: (BrowserLocation, Long, ListPosition, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val location = state.location
@@ -127,8 +130,8 @@ internal fun FilePanel(
         }
 
         key(location, state.request) {
-            val position = state.visit?.position
-            val restoredIndex = remember(entries) { entries.indexOfFirst { it.id == position?.firstVisibleId } }
+            val position = remember { initialPosition() }
+            val restoredIndex = remember(entries) { entries.cursorIndex(position?.firstVisibleId) }
             val listState = rememberLazyListState(
                 initialFirstVisibleItemIndex = restoredIndex.coerceAtLeast(0),
                 initialFirstVisibleItemScrollOffset = if (restoredIndex >= 0) position?.offset ?: 0 else 0
@@ -136,28 +139,42 @@ internal fun FilePanel(
             val activeNow by rememberUpdatedState(active && !inputBlocked)
             LaunchedEffect(inputBlocked) { if (inputBlocked) listState.stopScroll() }
             val cursorNow by rememberUpdatedState(state.cursorId)
-            val index = entries.indexOfFirst { it.id == state.cursorId }
+            val keepCursorVisible by rememberUpdatedState(onKeepCursorVisible)
+            val userScroll by rememberUpdatedState(onUserScroll)
+            val reportPosition by rememberUpdatedState(onPosition)
+            val reportVisibleCount by rememberUpdatedState(onVisibleCount)
+            var touchAnchor by remember { mutableStateOf<String?>(null) }
+            val index = entries.cursorIndex(state.cursorId)
             val renderedCursor = if (index >= 0) index else restoredIndex.coerceAtLeast(0)
+            val highlightedId = rememberUpdatedState(entries.getOrNull(renderedCursor)?.id.takeIf { active })
+            val selectedIds = rememberUpdatedState(state.selectedIds)
+            val marqueeAllowed = rememberUpdatedState(marqueeEnabled)
             LaunchedEffect(listState, entries) {
                 snapshotFlow {
-                    val info = listState.layoutInfo
                     val position = entries.getOrNull(listState.firstVisibleItemIndex)?.let {
                         ListPosition(it.id, listState.firstVisibleItemScrollOffset)
                     }
-                    val count = info.visibleItemsInfo.count {
+                    position to !listState.isScrollInProgress
+                }.collect { (position, settled) ->
+                    if (position != null) reportPosition(location, state.request, position, settled)
+                }
+            }
+            LaunchedEffect(listState) {
+                snapshotFlow {
+                    val info = listState.layoutInfo
+                    info.visibleItemsInfo.count {
                         it.offset >= info.viewportStartOffset && it.offset + it.size <= info.viewportEndOffset
                     }
-                    position to count
-                }.collect { (position, count) ->
-                    onVisibleCount(count)
-                    if (position != null) onPosition(location, state.request, position)
-                }
+                }.collect { reportVisibleCount(state.request, it) }
             }
 
             LaunchedEffect(active, inputBlocked, entries, state.cursorId) {
                 if (!active || inputBlocked || entries.isEmpty()) return@LaunchedEffect
+                val anchoredByTouch = touchAnchor == state.cursorId && touchAnchor != null
+                touchAnchor = null
+                if (anchoredByTouch) return@LaunchedEffect
                 if (index < 0) {
-                    entries.getOrNull(renderedCursor)?.let { onKeepCursorVisible(it.id) }
+                    entries.getOrNull(renderedCursor)?.let { keepCursorVisible(state.cursorId, it.id, state.request) }
                 } else {
                     val layout = snapshotFlow { listState.layoutInfo }
                         .first { it.visibleItemsInfo.isNotEmpty() }
@@ -189,24 +206,34 @@ internal fun FilePanel(
             }
 
             LaunchedEffect(listState, entries) {
+                var cursorAtDragStart: String? = null
+                var trackingDrag = false
                 listState.interactionSource.interactions.collectLatest { interaction ->
-                    if (interaction is DragInteraction.Start) onUserScroll()
-                    if (interaction is DragInteraction.Stop || interaction is DragInteraction.Cancel) {
+                    if (interaction is DragInteraction.Start) {
+                        cursorAtDragStart = cursorNow
+                        trackingDrag = true
+                        userScroll()
+                    }
+                    if (trackingDrag && (interaction is DragInteraction.Stop || interaction is DragInteraction.Cancel)) {
+                        trackingDrag = false
                         withFrameNanos { }
                         snapshotFlow { listState.isScrollInProgress }.first { !it }
                         if (!activeNow) return@collectLatest
                         val visible = listState.layoutInfo.visibleItemsInfo
-                        val current = entries.indexOfFirst { it.id == cursorNow }
-                        if (visible.none { it.index == current }) {
-                            entries.getOrNull(listState.firstVisibleItemIndex)?.let { onKeepCursorVisible(it.id) }
-                        }
+                        val firstVisible = entries.getOrNull(listState.firstVisibleItemIndex)?.id
+                        val current = cursorNow
+                        val anchor = cursorAfterTouchScroll(cursorAtDragStart, current, firstVisible,
+                            visible.any { it.key == current })
+                            ?: return@collectLatest
+                        touchAnchor = anchor
+                        keepCursorVisible(current, anchor, state.request)
                     }
                 }
             }
 
             LazyColumn(state = listState) {
-                items(entries, key = { it.id }) { entry ->
-                    val cursor = active && entries.getOrNull(renderedCursor)?.id == entry.id
+                items(entries, key = { it.id }, contentType = { it::class }) { entry ->
+                    val cursor by remember(entry.id) { derivedStateOf { highlightedId.value == entry.id } }
                     when (entry) {
                         PanelEntry.Parent -> BrowserRow("..", true, cursor = cursor) { onOpen(entry) }
                         is PanelEntry.Volume -> {
@@ -243,13 +270,14 @@ internal fun FilePanel(
                         }
                         is PanelEntry.File -> {
                             val file = entry.item
+                            val selected by remember(entry.id) { derivedStateOf { file.resource.id in selectedIds.value } }
                             val details = remember(file.size, file.lastModified, showDates) {
                                 fileRowDetails(file.size, file.lastModified, showDates)
                             }
                             BrowserRow(
                                 file.name, file.isDirectory, details, cursor,
-                                selected = file.resource.id in state.selectedIds,
-                                marquee = cursor && marqueeEnabled,
+                                selected = selected,
+                                marquee = cursor && marqueeAllowed.value,
                                 showIcon = true,
                                 onToggleSelection = if (selectionEnabled) ({ onToggleSelection(entry) }) else null,
                                 onLongPress = if (selectionEnabled) ({ onContext(entry) }) else null
