@@ -12,11 +12,14 @@ import android.view.Window
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal data class ConnectedController(val profile: ControllerProfile, val name: String, val deviceId: Int, val keyboard: Boolean = false)
 internal data class ActiveInput(val deviceId: Int, val profile: ControllerProfile, val keyboard: Boolean)
 
-internal data class DiagnosticEvent(val details: String, val actions: List<InputAction> = emptyList())
+internal data class DiagnosticEvent(val id: Long, val details: String, val actions: List<InputAction>)
+internal data class DiagnosticKeyPress(val binding: InputBinding, val action: InputAction?, val hotkey: HotkeyAction?)
 
 internal class AndroidInputAdapter(
     context: Context
@@ -38,7 +41,7 @@ internal class AndroidInputAdapter(
     private var learningDeviceId: Int? = null
     private var captureStartedAt = 0L
     private var diagnosticsReturn = InputMode.SETTINGS
-    private var diagnosticBackPending = false
+    private val diagnosticExit = DiagnosticExitChord()
 
     private val router = InputRouter(store.load()) { action ->
         val origin = mode
@@ -48,10 +51,7 @@ internal class AndroidInputAdapter(
                 onSettingsBack?.invoke() ?: show(InputMode.BROWSER)
                 true
             } else false
-            InputMode.DIAGNOSTICS -> if (action == InputAction.BACK) {
-                diagnosticBackPending = true
-                true
-            } else settingsHandler?.invoke(action) == true
+            InputMode.DIAGNOSTICS -> false
             InputMode.LEARNING -> false
         }
         traceEvent { "logical $action origin=$origin executed=$executed" }
@@ -68,7 +68,6 @@ internal class AndroidInputAdapter(
         }
         router.onActionReleased = { action ->
             if (action == InputAction.SELECT) onSelectionEnded?.invoke()
-            if (action == InputAction.BACK && diagnosticBackPending) closeDiagnostics()
         }
     }
 
@@ -89,11 +88,16 @@ internal class AndroidInputAdapter(
         private set
     var diagnostics by mutableStateOf<List<DiagnosticEvent>>(emptyList())
         private set
+    var lastDiagnosticPress by mutableStateOf<DiagnosticKeyPress?>(null)
+        private set
+    private var diagnosticSequence = 0L
     var learning by mutableStateOf<InputAction?>(null)
         private set
     var candidate by mutableStateOf<InputPress?>(null)
         private set
     var candidateReleased by mutableStateOf(false)
+        private set
+    var captureReady by mutableStateOf(false)
         private set
     var activeInput by mutableStateOf<ActiveInput?>(null)
         private set
@@ -141,6 +145,7 @@ internal class AndroidInputAdapter(
     }
 
     fun dispose() {
+        if (mode == InputMode.DIAGNOSTICS) trace.enabled = false
         browserHandler = null
         onSettingsBack = null
         settingsHandler = null
@@ -159,11 +164,18 @@ internal class AndroidInputAdapter(
 
     fun show(newMode: InputMode) {
         if (newMode != mode) {
-            if (newMode == InputMode.DIAGNOSTICS) diagnosticsReturn = mode
-            diagnosticBackPending = false
+            if (newMode == InputMode.DIAGNOSTICS) {
+                diagnosticsReturn = mode
+                trace.enabled = true
+            }
+            diagnosticExit.reset()
+            if (mode == InputMode.DIAGNOSTICS || mode == InputMode.LEARNING || mode == InputMode.REVIEW) {
+                router.disarmHeldInputs()
+            }
             onSelectionEnded?.invoke()
         }
         traceEvent { "mode $mode -> $newMode" }
+        if (mode == InputMode.DIAGNOSTICS && newMode != mode) trace.enabled = false
         if (newMode != InputMode.PRACTICE) {
             router.layout = layout
         }
@@ -175,6 +187,7 @@ internal class AndroidInputAdapter(
             candidate = null
             candidateReleased = false
             ambiguous = false
+            captureReady = false
         }
     }
 
@@ -184,11 +197,11 @@ internal class AndroidInputAdapter(
     }
 
     fun applyDraft(draft: BindingDraft) {
-        if (draft.finished) save(layout.replaceProfile(draft.profile, draft.preview))
+        if (draft.finished) saveChecked(layout.replaceProfile(draft.profile, draft.preview), draft.profile, draft.keyboard)
     }
 
     fun restore(profile: ControllerProfile, action: InputAction, keyboard: Boolean) =
-        save(layout.restore(profile, action, keyboard))
+        saveChecked(layout.restore(profile, action, keyboard), profile, keyboard)
 
     fun learn(action: InputAction, profile: ControllerProfile? = null) {
         show(InputMode.LEARNING)
@@ -199,33 +212,43 @@ internal class AndroidInputAdapter(
         candidateReleased = false
         ambiguous = false
         captureStartedAt = SystemClock.uptimeMillis()
-        axes.values.forEach { it.beginCapture() }
+        axes.filterKeys { learningDeviceId == null || it.device == learningDeviceId }.values.forEach { it.beginCapture() }
+        updateCaptureReady()
         traceEvent { "capture started: $action" }
     }
 
-    fun conflict(): InputAction? {
-        val captured = candidate ?: return null
-        val associated = layout.action(captured.profile, captured.binding, captured.keyboard)
-        return associated?.takeIf { it != learning }
-    }
-
-    fun confirm(): ControllerProfile? {
+    fun assignmentPlan(): AssignmentPlan? {
         val captured = candidate ?: return null
         val profile = captured.profile ?: return null
         val action = learning ?: return null
-        save(layout.assign(profile, action, captured.binding, captured.keyboard))
-        show(InputMode.SETTINGS)
-        return profile
+        if (mode != InputMode.REVIEW || !candidateReleased || ambiguous) return null
+        return layout.planAssignment(profile, action, captured.binding, captured.keyboard)
     }
 
-    fun remove(profile: ControllerProfile, action: InputAction) = save(layout.remove(profile, action))
+    suspend fun confirmAssignment(): Boolean {
+        val plan = assignmentPlan() ?: return false
+        val saved = plan == AssignmentPlan.Unchanged || plan is AssignmentPlan.Ready && persist(plan.layout)
+        if (saved) show(InputMode.SETTINGS)
+        return saved
+    }
 
-    fun resetLayout(profile: ControllerProfile) = save(layout.reset(profile))
+    fun remove(profile: ControllerProfile, action: InputAction, keyboard: Boolean): Set<InputAction> =
+        if (action in requiredInputActions) setOf(action)
+        else saveChecked(layout.remove(profile, action), profile, keyboard)
 
     fun assignHotkey(profile: ControllerProfile, hotkey: Hotkey, action: HotkeyAction?) =
         save(layout.assignHotkey(profile, hotkey, action))
 
-    fun resetHotkeys(profile: ControllerProfile) = save(layout.resetHotkeys(profile))
+    suspend fun resetController(profile: ControllerProfile): Boolean = persist(layout.resetController(profile))
+
+    private suspend fun persist(updated: InputLayout): Boolean {
+        val saved = withContext(Dispatchers.IO) { runCatching { store.saveConfirmed(updated) }.getOrDefault(false) }
+        if (saved) {
+            layout = updated
+            router.layout = updated
+        }
+        return saved
+    }
 
     fun closeDiagnostics() = show(diagnosticsReturn)
 
@@ -241,10 +264,10 @@ internal class AndroidInputAdapter(
         if (mode == InputMode.DIAGNOSTICS) log("Android Back callback", emptyList())
     }
 
-    fun resetAllLayouts() = save(InputLayout())
-
     fun clearDiagnostics() {
         diagnostics = emptyList()
+        lastDiagnosticPress = null
+        trace.clear()
     }
 
     fun stopRepeating() {
@@ -265,6 +288,9 @@ internal class AndroidInputAdapter(
         store.save(value)
     }
 
+    private fun saveChecked(value: InputLayout, profile: ControllerProfile, keyboard: Boolean): Set<InputAction> =
+        layout.lostRequired(value, profile, keyboard).also { if (it.isEmpty()) save(value) }
+
     private fun handleKey(event: KeyEvent, window: Window): Boolean {
         val localDiagnostic = mode == InputMode.DIAGNOSTICS
         val recording = localDiagnostic || trace.enabled
@@ -282,7 +308,9 @@ internal class AndroidInputAdapter(
         } else {
             false
         }
-        val textFocused = keyboard && !editorShortcut && mode != InputMode.LEARNING &&
+        val editorKeyboard = keyboard || device?.isVirtual == true &&
+            event.isFromSource(InputDevice.SOURCE_KEYBOARD) && !event.isFromSource(InputDevice.SOURCE_GAMEPAD)
+        val textFocused = editorKeyboard && !editorShortcut && mode != InputMode.LEARNING &&
             (editing || window.currentFocus?.onCheckIsTextEditor() == true)
         if (!textFocused && event.action == KeyEvent.ACTION_DOWN && profile != null && isBindableKey(event.keyCode)) {
             activeInput = ActiveInput(event.deviceId, profile, keyboard)
@@ -294,7 +322,8 @@ internal class AndroidInputAdapter(
             KeyEvent.ACTION_UP -> "UP"
             else -> "UNKNOWN"
         }
-        val press = InputPress(event.deviceId, profile, binding, keyboard)
+        val press = InputPress(event.deviceId, profile, binding, keyboard,
+            allowSystemShortcut = keyboard && !event.hasNoModifiers())
         if (textFocused && !router.owns(press)) {
             stopRepeating()
             onSelectionEnded?.invoke()
@@ -306,7 +335,8 @@ internal class AndroidInputAdapter(
             textFocused, router.owns(press)
         )
         val result = if (eligible) {
-            router.handle(press, down, event.repeatCount, event.eventTime)
+            router.handle(press, down, event.repeatCount, event.eventTime,
+                allowCapture = captureCanStart() && event.eventTime >= captureStartedAt)
         } else {
             if (down && event.repeatCount == 0) cancelSelectionTimer()
             InputResult(false, null)
@@ -321,6 +351,9 @@ internal class AndroidInputAdapter(
         val handledBackAlias = event.keyCode == KeyEvent.KEYCODE_BACK && (down || up) &&
             backPair.consume(hardwareKey, down)
         if (candidate == null && !ambiguous) candidate = result.candidate?.takeIf(::matchesLearningDevice)
+        if (localDiagnostic && down && event.repeatCount == 0 && !handledBackAlias) {
+            lastDiagnosticPress = DiagnosticKeyPress(binding, result.action, result.hotkey)
+        }
         if (recording) {
             log(
                 "KeyEvent @${event.eventTime} · ${device?.description(event.deviceId) ?: "Device ID ${event.deviceId}"}\n" +
@@ -335,6 +368,10 @@ internal class AndroidInputAdapter(
                 listOfNotNull(result.action), localDiagnostic
             )
         }
+        if (localDiagnostic && (down || up) && diagnosticExit.handle(
+                event.deviceId, event.keyCode, down, event.repeatCount != 0
+            )) closeDiagnostics()
+        updateCaptureReady()
         scheduleRepeat()
         return result.consumed || handledBackAlias
     }
@@ -353,6 +390,7 @@ internal class AndroidInputAdapter(
         val localDiagnostic = mode == InputMode.DIAGNOSTICS
         val recording = localDiagnostic || trace.enabled
         val axisReport = if (recording) StringBuilder() else null
+        val captureAtStart = captureCanStart() && event.eventTime >= captureStartedAt
         var consumed = mode == InputMode.DIAGNOSTICS || mode == InputMode.LEARNING
         for (axis in supportedAxes) {
             val range = device.getMotionRange(axis, event.source) ?: continue
@@ -388,7 +426,7 @@ internal class AndroidInputAdapter(
                 if (direction != 0) {
                     if (profile != null) activeInput = ActiveInput(event.deviceId, profile, keyboard = false)
                     val press = InputPress(event.deviceId, profile, InputBinding(event.source, axis = axis, direction = direction))
-                    val result = router.handle(press, true, 0, event.eventTime)
+                    val result = router.handle(press, true, 0, event.eventTime, allowCapture = captureAtStart)
                     result.action?.let(actions::add)
                     if (recording) reasons.add(result.reason)
                     result.candidate?.takeIf(::matchesLearningDevice)?.let(transitions::add)
@@ -414,6 +452,7 @@ internal class AndroidInputAdapter(
                 actions.toList(), localDiagnostic
             )
         }
+        updateCaptureReady()
         scheduleRepeat()
         return consumed
     }
@@ -421,10 +460,17 @@ internal class AndroidInputAdapter(
     private fun matchesLearningDevice(press: InputPress): Boolean =
         learningDevice == null || (press.profile == learningDevice && press.device == learningDeviceId)
 
+    private fun captureCanStart(): Boolean = mode == InputMode.LEARNING && router.captureIdle() &&
+        axes.none { (axis, latch) -> (learningDeviceId == null || axis.device == learningDeviceId) && latch.deflected }
+
+    private fun updateCaptureReady() {
+        captureReady = captureCanStart()
+    }
+
     private fun log(text: String, actions: List<InputAction>, keepLocal: Boolean = mode == InputMode.DIAGNOSTICS) {
         traceEvent { "$text · actions ${actions.joinToString()}" }
         if (!keepLocal) return
-        diagnostics = (diagnostics + DiagnosticEvent(text.trimEnd(), actions)).takeLast(48)
+        diagnostics = (diagnostics + DiagnosticEvent(++diagnosticSequence, text.trimEnd(), actions)).takeLast(48)
     }
 
     private fun scheduleRepeat() {
@@ -444,13 +490,14 @@ internal class AndroidInputAdapter(
 
     fun reset(device: Int? = null) {
         traceEvent { "input reset device=" }
-        diagnosticBackPending = false
+        diagnosticExit.reset(device)
         onSelectionEnded?.invoke()
         router.reset(device)
         handler.removeCallbacks(selectionTick)
         backPair.reset(device)
         axes.keys.removeAll { device == null || it.device == device }
         consumedAxes.removeAll { device == null || it.device == device }
+        updateCaptureReady()
         if (!router.hasRepeat()) stopRepeat()
     }
 
@@ -482,6 +529,11 @@ internal class AndroidInputAdapter(
             ) return@mapNotNull null
             device.profile()?.let { ConnectedController(it, device.name, id, device.isPhysicalKeyboard()) }
         }.distinctBy { it.profile }.toList()
+        val recovered = devices.fold(layout) { current, device -> current.recoverRequired(device.profile, device.keyboard) }
+        if (recovered !== layout) {
+            layout = recovered
+            if (mode != InputMode.PRACTICE) router.layout = recovered
+        }
     }
 
     private fun InputDevice.isPhysicalKeyboard(): Boolean =

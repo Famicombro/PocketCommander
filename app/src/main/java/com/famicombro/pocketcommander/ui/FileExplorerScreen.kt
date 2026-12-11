@@ -35,15 +35,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -177,7 +172,7 @@ private fun FileExplorerContent(
     val searchSession = browser.search.session
     val zipDestination = browser.zipDestination
     var permissionPrompt by rememberSaveable { mutableStateOf(false) }
-    var grantFocused by rememberSaveable { mutableStateOf(true) }
+    var grantFocused by rememberSaveable { mutableStateOf(false) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val panel = pickerPanel?.let(PanelId::valueOf)
@@ -326,6 +321,8 @@ private fun FileExplorerContent(
     var settingsPanel by rememberSaveable { mutableStateOf<PanelId?>(null) }
     var favoriteMenu by remember { mutableStateOf(FavoriteMenuState()) }
     var favoriteEdit by remember { mutableStateOf<FavoriteNameDraft?>(null) }
+    var favoriteRemoval by remember { mutableStateOf<Set<FavoriteTarget>?>(null) }
+    var removeFavoriteFocused by remember { mutableStateOf(false) }
     var favoriteOpenJob by remember { mutableStateOf<Job?>(null) }
     var sdPresent by remember { mutableStateOf(false) }
     var usbDetected by remember { mutableStateOf<List<FavoriteUsb>>(emptyList()) }
@@ -378,6 +375,12 @@ private fun FileExplorerContent(
     val browserFocus = remember { FocusRequester() }
     val rows = remember { PanelEntriesCache() }
     val visibleRows = remember { mutableMapOf<PanelId, Pair<Long, Int>>() }
+    val presentedCursors = remember { mutableMapOf<PanelId, Pair<Long, () -> String?>>() }
+
+    fun cursorReady(id: PanelId, request: Long, target: String?): Boolean {
+        val presented = presentedCursors[id]?.takeIf { it.first == request }?.second
+        return cursorAcceptsAction(target, presented?.invoke())
+    }
     val promptVisible = !practice && permissionPrompt && state.access == SharedAccessStatus.PERMISSION_REQUIRED
 
     LaunchedEffect(practice, state.access) {
@@ -791,7 +794,8 @@ private fun FileExplorerContent(
         browser.delete(operationStorage, items)
     }
 
-    LaunchedEffect(operations.dialog, operations.conflict) {
+    val installStage = (operations.dialog as? FileOperationDialog.InstallApk)?.stage
+    LaunchedEffect(operations.dialog, operations.conflict, installStage) {
         operations.updateFocusContext()
         input.stopRepeating()
     }
@@ -836,6 +840,7 @@ private fun FileExplorerContent(
         input.stopRepeating()
         favoriteOpenJob?.cancel()
         favoriteMenu.endHold()
+        favoriteRemoval = null
         favoritePanel = null
     }
 
@@ -918,11 +923,32 @@ private fun FileExplorerContent(
             FavoriteCommand.RENAME -> favorites.entries.value.firstOrNull { it.target == single }?.let {
                 favoriteEdit = FavoriteNameDraft(it.target, it.name)
             }
-            FavoriteCommand.REMOVE, FavoriteCommand.REMOVE_SELECTED -> {
-                val before = favoriteRows()
-                if (favorites.remove(subject)) favoriteMenu.removed(before, subject)
+            FavoriteCommand.REMOVE, FavoriteCommand.REMOVE_SELECTED -> if (subject.isNotEmpty()) {
+                removeFavoriteFocused = false
+                favoriteRemoval = subject.toSet()
             }
             FavoriteCommand.CLEAR -> favoriteMenu.clearSelection()
+        }
+    }
+
+    fun finishFavoriteRemoval(confirmed: Boolean) {
+        val targets = favoriteRemoval ?: return
+        favoriteRemoval = null
+        input.stopRepeating()
+        if (confirmed) {
+            val before = favoriteRows()
+            if (favorites.remove(targets)) favoriteMenu.removed(before, targets)
+        }
+    }
+
+    fun finishExtensionChange(edit: FileOperationDialog.Name, confirmed: Boolean) {
+        val name = edit.pendingExtension ?: return
+        edit.pendingExtension = null
+        operations.confirmFocused = true
+        input.stopRepeating()
+        if (confirmed && edit.value.text == name) {
+            edit.confirmedExtension = name
+            browser.submitName(operationStorage, edit)
         }
     }
 
@@ -1044,6 +1070,11 @@ private fun FileExplorerContent(
     }
 
     val handleInput by rememberUpdatedState<(InputAction) -> Boolean> handler@{ action ->
+        if (favoriteRemoval != null) {
+            handleConfirmationAction(action, removeFavoriteFocused, { removeFavoriteFocused = it },
+                { finishFavoriteRemoval(true) }, { finishFavoriteRemoval(false) })
+            return@handler true
+        }
         favoriteEdit?.let { edit ->
             when (action) {
                 InputAction.MOVE_UP, InputAction.PAGE_UP -> edit.confirmFocused = true
@@ -1071,24 +1102,14 @@ private fun FileExplorerContent(
             return@handler true
         }
         if (promptVisible) {
-            when (action) {
-                InputAction.MOVE_UP, InputAction.PAGE_UP -> grantFocused = true
-                InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> grantFocused = false
-                InputAction.OPEN -> finishPermissionPrompt(grantFocused)
-                InputAction.BACK -> finishPermissionPrompt(false)
-                else -> Unit
-            }
+            handleConfirmationAction(action, grantFocused, { grantFocused = it },
+                { finishPermissionPrompt(true) }, { finishPermissionPrompt(false) })
             return@handler true
         }
         val running = operations.dialog as? FileOperationDialog.Running
         if (running?.asking == true) {
-            when (action) {
-                InputAction.MOVE_UP, InputAction.PAGE_UP -> running.focusInterrupt(false)
-                InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> running.focusInterrupt(true)
-                InputAction.OPEN -> if (running.interruptFocused) operations.interrupt() else running.continueWork()
-                InputAction.BACK -> running.continueWork()
-                else -> Unit
-            }
+            handleConfirmationAction(action, running.interruptFocused, running::focusInterrupt,
+                operations::interrupt, running::continueWork)
             input.stopRepeating()
             return@handler true
         }
@@ -1108,6 +1129,23 @@ private fun FileExplorerContent(
             return@handler true
         }
         operations.dialog?.let { dialog ->
+            if (dialog is FileOperationDialog.Name && dialog.pendingExtension != null) {
+                handleConfirmationAction(action, operations.confirmFocused, { operations.confirmFocused = it },
+                    { finishExtensionChange(dialog, true) }, { finishExtensionChange(dialog, false) })
+                return@handler true
+            }
+            if (dialog is FileOperationDialog.InstallApk &&
+                (dialog.stage == ApkInstallStage.PERMISSION || dialog.stage == ApkInstallStage.CONTINUE)
+            ) {
+                handleConfirmationAction(action, operations.confirmFocused, { operations.confirmFocused = it },
+                    { advanceApkInstall(dialog) }, operations::close, input::stopRepeating)
+                return@handler true
+            }
+            if (dialog is FileOperationDialog.Confirm) {
+                handleConfirmationAction(action, operations.confirmFocused, { operations.confirmFocused = it },
+                    { confirmDelete(dialog.items) }, operations::close, input::stopRepeating)
+                return@handler true
+            }
             when (action) {
                 InputAction.MOVE_UP, InputAction.PAGE_UP -> operations.confirmFocused = true
                 InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> operations.confirmFocused = false
@@ -1115,7 +1153,7 @@ private fun FileExplorerContent(
                     is FileOperationDialog.Name -> if (operations.confirmFocused) {
                         browser.submitName(operationStorage, dialog)
                     } else operations.close()
-                    is FileOperationDialog.Confirm -> if (operations.confirmFocused) confirmDelete(dialog.items) else operations.close()
+                    is FileOperationDialog.Confirm -> Unit // Handled above with the shared confirmation controls.
                     is FileOperationDialog.InstallApk -> if (operations.confirmFocused) advanceApkInstall(dialog) else operations.close()
                     is FileOperationDialog.Message, is FileOperationDialog.Running -> operations.close()
                 }
@@ -1233,11 +1271,12 @@ private fun FileExplorerContent(
                 BrowserCommand.OPEN, BrowserCommand.SELECT -> {
                     val entries = rows.read(id, snapshot, homeEntries)
                     val index = entries.cursorIndex(panel.cursorId)
+                    val target = entries.getOrNull(index.coerceAtLeast(0))
                     val step = visibleRows[id]?.takeIf { it.first == panel.request }?.second?.coerceAtLeast(1) ?: 1
                     when (command) {
-                        BrowserCommand.OPEN -> openEntry(id, entries.getOrNull(index.coerceAtLeast(0)))
+                        BrowserCommand.OPEN -> if (cursorReady(id, panel.request, target?.id)) openEntry(id, target)
                         BrowserCommand.SELECT -> if (choosingFolder) chooseCurrentDestination()
-                            else browser.beginSelectionHold(id, entries.getOrNull(index.coerceAtLeast(0)))
+                            else if (cursorReady(id, panel.request, target?.id)) browser.beginSelectionHold(id, target)
                         BrowserCommand.UP -> {
                             if (entersToolbar(index, input.isSelectionPressed())) toggleToolbarFocus()
                             else browser.moveCursor(entries, -1)
@@ -1253,7 +1292,9 @@ private fun FileExplorerContent(
                 BrowserCommand.SECOND -> browser.activate(PanelId.SECOND)
                 BrowserCommand.MENU -> show(MenuPage.MAIN)
                 BrowserCommand.FOCUS_TOOLBAR -> toggleToolbarFocus()
-                BrowserCommand.CONTEXT_MENU -> openContext()
+                BrowserCommand.CONTEXT_MENU -> {
+                    if (panel.selectedIds.isNotEmpty() || cursorReady(id, panel.request, panel.cursorId)) openContext()
+                }
                 else -> Unit
             }
         }
@@ -1274,6 +1315,13 @@ private fun FileExplorerContent(
         val id = snapshot.active
         val panel = snapshot.panel(id)
         val cursorItem = panel.files.firstOrNull { PanelEntry.File(it).id == panel.cursorId }
+        val usesCursor = when (action) {
+            HotkeyAction.SELECT_EXTENSION, HotkeyAction.PROPERTIES -> true
+            HotkeyAction.RENAME, HotkeyAction.DELETE, HotkeyAction.QUICK_COPY, HotkeyAction.QUICK_MOVE ->
+                panel.selectedIds.isEmpty()
+            else -> false
+        }
+        if (usesCursor && !cursorReady(id, panel.request, panel.cursorId)) return@shortcut true
         when (action) {
             HotkeyAction.HOME -> activateToolbar(ToolbarItem.HOME)
             HotkeyAction.FAVORITES -> activateToolbar(ToolbarItem.FAVORITES)
@@ -1329,7 +1377,9 @@ private fun FileExplorerContent(
     DisposableEffect(input) {
         input.browserHandler = { handleInput(it) }
         input.browserHotkeyHandler = { handleHotkey(it) }
-        input.browserTextEntry = { favoriteEdit != null || operations.dialog is FileOperationDialog.Name || browser.search.session is SearchSession.Draft }
+        input.browserTextEntry = { favoriteEdit != null ||
+            (operations.dialog as? FileOperationDialog.Name)?.let { it.pendingExtension == null } == true ||
+            browser.search.session is SearchSession.Draft }
         input.onSelectionEnded = {
             favoriteMenu.endHold()
             (browser.search.session as? SearchSession.Results)?.endSelectionHold()
@@ -1363,10 +1413,14 @@ private fun FileExplorerContent(
         state.panel(state.active).history.isNotEmpty() || state.panel(state.active).location.isHomeRoot()) {
         input.observeSystemBack()
         when {
+            favoriteRemoval != null -> finishFavoriteRemoval(false)
             favoriteEdit != null -> favoriteEdit = null
             favoritePanel != null -> backFromFavorites()
             promptVisible -> finishPermissionPrompt(false)
-            operations.dialog != null -> operations.close()
+            operations.dialog != null -> {
+                val name = operations.dialog as? FileOperationDialog.Name
+                if (name?.pendingExtension != null) finishExtensionChange(name, false) else operations.close()
+            }
             zipDestination != null -> {
                 input.stopRepeating()
                 browser.backFromZipDestination(zipDestination)
@@ -1415,7 +1469,7 @@ private fun FileExplorerContent(
                 )
             }
         }
-        val underlying = if (favoriteEdit == null && contextMenu == null && !promptVisible && operationDialog == null &&
+        val underlying = if (favoriteEdit == null && favoriteRemoval == null && contextMenu == null && !promptVisible && operationDialog == null &&
             (searchSession == null || paneResults != null) && zipDestination == null)
             Modifier else Modifier.clearAndSetSemantics { }
         if (searchSession is SearchSession.Scope) {
@@ -1554,6 +1608,10 @@ private fun FileExplorerContent(
                                     },
                                     onUserScroll = input::cancelSelectionTimer,
                                     onVisibleCount = { request, count -> visibleRows[id] = request to count },
+                                    onCursorPresentation = { request, read ->
+                                        if (read != null) presentedCursors[id] = request to read
+                                        else if (presentedCursors[id]?.first == request) presentedCursors.remove(id)
+                                    },
                                     initialPosition = { browser.panelPosition(id, state.panel(id)) },
                                     onPosition = { location, request, position, settled ->
                                         browser.rememberPosition(id, location, request, position, settled)
@@ -1628,6 +1686,15 @@ private fun FileExplorerContent(
             }
         } else if (conflict != null && (operationDialog as? FileOperationDialog.Running)?.let { it.asking || it.cancelling } != true) {
             FileConflictScreen(conflict, input, operations::close)
+        } else if (operationDialog is FileOperationDialog.Name && operationDialog.pendingExtension != null) {
+            ConfirmationOverlayFrame {
+                ConfirmationContent("Изменить расширение?", "Переименовать", input.cancelLabel(),
+                    operations.confirmFocused, { finishExtensionChange(operationDialog, true) },
+                    { finishExtensionChange(operationDialog, false) }, revealFocused = true) {
+                    Text("Расширение файла изменится.")
+                    Text(operationDialog.pendingExtension.orEmpty())
+                }
+            }
         } else if (operationDialog is FileOperationDialog.Name) {
             AdaptiveInputScreen(
                 title = operationDialog.title,
@@ -1651,42 +1718,33 @@ private fun FileExplorerContent(
             )
         } else if (operationDialog != null) {
             FileOperationOverlay(operationDialog, operations, operations.confirmFocused, ::confirmDelete, ::advanceApkInstall,
-                input.cancelLabel())
+                input.cancelLabel(), input.cancelLabel("Продолжить"), input::stopRepeating)
         }
         if (zipDestination != null && operationDialog == null) {
             ZipDestinationScreen(zipDestination,
                 onChoose = { chooseZipDestination(zipDestination, it) },
                 onBack = { input.stopRepeating(); browser.backFromZipDestination(zipDestination) })
         }
-        if (!practice && operationDialog == null && zipDestination == null && searchSession !is SearchSession.Draft && notice != null &&
+        if (!practice && operationDialog == null && favoriteRemoval == null && zipDestination == null && searchSession !is SearchSession.Draft && notice != null &&
             notice.expiresAt > SystemClock.elapsedRealtime()
         ) {
             FileOperationNoticeBar(notice, Modifier.align(Alignment.BottomCenter))
         }
+        favoriteRemoval?.let { targets ->
+            ConfirmationOverlayFrame {
+                ConfirmationContent("Удалить из избранного?", stringResource(R.string.favorite_remove),
+                    input.cancelLabel(), removeFavoriteFocused, { finishFavoriteRemoval(true) },
+                    { finishFavoriteRemoval(false) }, revealFocused = true) {
+                    Text("Записей к удалению: ${targets.size}. Папки и файлы останутся на месте.")
+                }
+            }
+        }
         if (promptVisible) {
-            Box(
-                Modifier.fillMaxSize()
-                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
-                    .clickable(onClick = {}).clearAndSetSemantics { }
-            )
-            Surface(
-                modifier = Modifier.align(Alignment.Center).padding(16.dp).widthIn(max = 360.dp).fillMaxWidth(),
-                shape = MaterialTheme.shapes.large
-            ) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-                    Text(stringResource(R.string.first_access_title), style = MaterialTheme.typography.titleLarge)
-                    for (grant in listOf(true, false)) {
-                        TextButton(
-                            onClick = { finishPermissionPrompt(grant) },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = if (grantFocused == grant) ButtonDefaults.textButtonColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            ) else ButtonDefaults.textButtonColors()
-                        ) {
-                            Text(stringResource(if (grant) R.string.first_access_grant else R.string.first_access_later))
-                        }
-                    }
+            ConfirmationOverlayFrame {
+                ConfirmationContent(stringResource(R.string.first_access_title), stringResource(R.string.first_access_grant),
+                    input.cancelLabel(stringResource(R.string.first_access_later)), grantFocused,
+                    { finishPermissionPrompt(true) }, { finishPermissionPrompt(false) }, revealFocused = true) {
+                    Text("Разрешение нужно для доступа к общим накопителям.")
                 }
             }
         }

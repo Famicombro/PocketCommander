@@ -28,6 +28,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -83,6 +84,7 @@ internal fun FilePanel(
     onKeepCursorVisible: (expected: String?, replacement: String, request: Long) -> Unit,
     onUserScroll: () -> Unit,
     onVisibleCount: (Long, Int) -> Unit,
+    onCursorPresentation: (Long, (() -> String?)?) -> Unit,
     initialPosition: () -> ListPosition?,
     onPosition: (BrowserLocation, Long, ListPosition, Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -125,7 +127,15 @@ internal fun FilePanel(
             ReadStatus.READY -> Unit
         }
         if (status != ReadStatus.READY || location == null) {
-            if (location?.parent() != null) BrowserRow("..", true) { onOpen(PanelEntry.Parent) }
+            if (location?.parent() != null) {
+                val reportCursorPresentation by rememberUpdatedState(onCursorPresentation)
+                val activeNow by rememberUpdatedState(active)
+                DisposableEffect(state.request) {
+                    reportCursorPresentation(state.request) { PanelEntry.Parent.id.takeIf { activeNow } }
+                    onDispose { reportCursorPresentation(state.request, null) }
+                }
+                BrowserRow("..", true) { onOpen(PanelEntry.Parent) }
+            }
             return
         }
 
@@ -167,6 +177,11 @@ internal fun FilePanel(
                         )
                     }
                 }
+            }
+            val reportCursorPresentation by rememberUpdatedState(onCursorPresentation)
+            DisposableEffect(highlightedId) {
+                reportCursorPresentation(state.request) { highlightedId.value }
+                onDispose { reportCursorPresentation(state.request, null) }
             }
             LaunchedEffect(listState) {
                 snapshotFlow {

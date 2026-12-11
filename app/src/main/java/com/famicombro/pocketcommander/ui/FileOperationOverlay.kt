@@ -2,11 +2,15 @@ package com.famicombro.pocketcommander.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -18,11 +22,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -32,6 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.filesystem.formatFileSize
+import com.famicombro.pocketcommander.input.InputAction
+import com.famicombro.pocketcommander.input.AndroidInputAdapter
 
 @Composable
 internal fun FileOperationNoticeBar(notice: FileOperationNotice, modifier: Modifier = Modifier) {
@@ -60,75 +76,172 @@ internal fun FileOperationOverlay(
     confirmFocused: Boolean,
     onConfirm: (List<OperationSource>) -> Unit,
     onInstallAction: (FileOperationDialog.InstallApk) -> Unit,
-    cancelLabel: String = "Отмена"
+    cancelLabel: String = "Отмена",
+    continueLabel: String = "Продолжить",
+    stopInputRepeat: () -> Unit = {}
 ) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
-            .clickable(onClick = {}).clearAndSetSemantics { })
-        Surface(
-            modifier = Modifier.imePadding().padding(12.dp).widthIn(max = 420.dp).fillMaxWidth(),
-            shape = MaterialTheme.shapes.large
-        ) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-                when (dialog) {
-                    is FileOperationDialog.Name -> Unit
-                    is FileOperationDialog.InstallApk -> {
+    ConfirmationOverlayFrame {
+        when (dialog) {
+            is FileOperationDialog.Name -> Unit
+            is FileOperationDialog.InstallApk -> {
+                when (dialog.stage) {
+                    ApkInstallStage.PERMISSION, ApkInstallStage.CONTINUE -> ConfirmationContent(
+                        "Установка APK",
+                        if (dialog.stage == ApkInstallStage.PERMISSION) "Открыть настройки" else "Продолжить установку",
+                        cancelLabel, confirmFocused, { stopInputRepeat(); onInstallAction(dialog) },
+                        { stopInputRepeat(); operations.close() }
+                    ) {
+                        Text(dialog.source.item.name)
+                        Text(if (dialog.stage == ApkInstallStage.PERMISSION)
+                            "Разрешите установку из неизвестных источников в настройках Android."
+                        else "Продолжить установку выбранного приложения?")
+                    }
+                    ApkInstallStage.SETTINGS, ApkInstallStage.PREPARING -> {
                         Text("Установка APK", style = MaterialTheme.typography.titleLarge)
                         Text(dialog.source.item.name)
-                        when (dialog.stage) {
-                            ApkInstallStage.PERMISSION -> {
-                                Text("Разрешите установку из Pocket Commander в настройках Android.")
-                                OperationButton("Открыть настройки", confirmFocused) { onInstallAction(dialog) }
-                            }
-                            ApkInstallStage.CONTINUE ->
-                                OperationButton("Продолжить установку", confirmFocused) { onInstallAction(dialog) }
-                            ApkInstallStage.SETTINGS -> Text("Ожидание возврата из настроек Android")
-                            ApkInstallStage.PREPARING ->
-                                LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                        }
-                        OperationButton(cancelLabel, !confirmFocused, operations::close)
-                    }
-                    is FileOperationDialog.Confirm -> {
-                        Text("Удаление", style = MaterialTheme.typography.titleLarge)
-                        Text(dialog.items.singleOrNull()?.item?.name ?: "Выбрано объектов: ${dialog.items.size}")
-                        Text("Объекты будут удалены безвозвратно.")
-                        OperationButton("Удалить", confirmFocused) { onConfirm(dialog.items) }
-                        OperationButton(cancelLabel, !confirmFocused, operations::close)
-                    }
-                    is FileOperationDialog.Running -> {
-                        if (dialog.asking) {
-                            Text("Прервать операцию?", style = MaterialTheme.typography.titleLarge)
-                            OperationButton("Продолжить", !dialog.interruptFocused, dialog::continueWork)
-                            OperationButton("Прервать", dialog.interruptFocused, operations::interrupt)
-                        } else {
-                            val phase by dialog.phase.collectAsState()
-                            val status = when {
-                                phase == OperationPhase.CLEANUP -> "Очистка временных файлов…"
-                                dialog.cancelling -> "Отмена операции…"
-                                phase == OperationPhase.FINISHING -> "Завершение операции…"
-                                else -> null
-                            }
-                            Text(dialog.command, style = MaterialTheme.typography.titleLarge)
-                            if (dialog.counting) {
-                                Text(status ?: "Подсчёт…")
-                                LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                            } else {
-                                val progress by operations.progress.collectAsState()
-                                RunningProgress(progress, status)
-                            }
-                            if (dialog.cancellable && !dialog.cancelling && phase != OperationPhase.CLEANUP) {
-                                OperationButton(cancelLabel, true, operations::close)
-                            }
-                        }
-                    }
-                    is FileOperationDialog.Message -> {
-                        Text(dialog.title, style = MaterialTheme.typography.titleLarge)
-                        dialog.lines.forEach { Text(it, Modifier.padding(top = 4.dp)) }
-                        OperationButton("Закрыть", true, operations::close)
+                        if (dialog.stage == ApkInstallStage.SETTINGS) Text("Ожидание возврата из настроек Android")
+                        else LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                        OperationButton(cancelLabel, !confirmFocused, action = operations::close)
                     }
                 }
             }
+            is FileOperationDialog.Confirm -> {
+                ConfirmationContent("Удаление", "Удалить", cancelLabel, confirmFocused,
+                    onConfirm = { stopInputRepeat(); onConfirm(dialog.items) },
+                    onCancel = { stopInputRepeat(); operations.close() }) {
+                    Text(dialog.items.singleOrNull()?.item?.name ?: "Выбрано объектов: ${dialog.items.size}")
+                    Text("Объекты будут удалены безвозвратно.")
+                }
+            }
+            is FileOperationDialog.Running -> {
+                if (dialog.asking) {
+                    ConfirmationContent("Прервать операцию?", "Прервать", continueLabel,
+                        dialog.interruptFocused, { stopInputRepeat(); operations.interrupt() },
+                        { stopInputRepeat(); dialog.continueWork() }) {
+                        Text(dialog.command)
+                    }
+                } else {
+                    val phase by dialog.phase.collectAsState()
+                    val status = when {
+                        phase == OperationPhase.CLEANUP -> "Очистка временных файлов…"
+                        dialog.cancelling -> "Отмена операции…"
+                        phase == OperationPhase.FINISHING -> "Завершение операции…"
+                        else -> null
+                    }
+                    Text(dialog.command, style = MaterialTheme.typography.titleLarge)
+                    if (dialog.counting) {
+                        Text(status ?: "Подсчёт…")
+                        LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                    } else {
+                        val progress by operations.progress.collectAsState()
+                        RunningProgress(progress, status)
+                    }
+                    if (dialog.cancellable && !dialog.cancelling && phase != OperationPhase.CLEANUP) {
+                        OperationButton(cancelLabel, true, action = operations::close)
+                    }
+                }
+            }
+            is FileOperationDialog.Message -> {
+                Text(dialog.title, style = MaterialTheme.typography.titleLarge)
+                dialog.lines.forEach { Text(it, Modifier.padding(top = 4.dp)) }
+                OperationButton("Закрыть", true, action = operations::close)
+            }
         }
+    }
+}
+
+@Composable
+internal fun ConfirmationOverlayFrame(content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
+            .clickable(onClick = {}).clearAndSetSemantics { })
+        ConfirmationSurface(content)
+    }
+}
+
+@Composable
+private fun ConfirmationSurface(content: @Composable () -> Unit) {
+    Surface(Modifier.imePadding().padding(12.dp).widthIn(max = 420.dp).fillMaxWidth(),
+        shape = MaterialTheme.shapes.large) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) { content() }
+    }
+}
+
+@Composable
+internal fun ControllerConfirmationDialog(
+    input: AndroidInputAdapter, title: String, confirmLabel: String, cancelLabel: String,
+    onConfirm: () -> Unit, onCancel: () -> Unit, busyLabel: String? = null,
+    information: @Composable () -> Unit
+) {
+    var confirmFocused by remember { mutableStateOf(false) }
+    val dispatch by rememberUpdatedState<(InputAction) -> Boolean> { action ->
+        if (busyLabel == null) {
+            handleConfirmationAction(action, confirmFocused, { confirmFocused = it }, onConfirm, onCancel)
+        }
+        true
+    }
+    Dialog(onDismissRequest = { if (busyLabel == null) onCancel() },
+        properties = DialogProperties(dismissOnClickOutside = false, usePlatformDefaultWidth = false)) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        DisposableEffect(input, window) {
+            val detach = window?.let(input::interceptWindowInput)
+            val handle: (InputAction) -> Boolean = { dispatch(it) }
+            input.settingsHandler = handle
+            input.stopRepeating()
+            onDispose {
+                if (input.settingsHandler === handle) input.settingsHandler = null
+                input.stopRepeating()
+                detach?.invoke()
+            }
+        }
+        ConfirmationSurface {
+            ConfirmationContent(title, confirmLabel, cancelLabel, confirmFocused, onConfirm, onCancel,
+                busyLabel, information = information)
+        }
+    }
+}
+
+@Composable
+internal fun ConfirmationContent(
+    title: String, confirmLabel: String, cancelLabel: String, confirmFocused: Boolean,
+    onConfirm: () -> Unit, onCancel: () -> Unit, busyLabel: String? = null,
+    revealFocused: Boolean = true,
+    information: @Composable () -> Unit
+) {
+    Text(title, style = MaterialTheme.typography.titleLarge)
+    information()
+    Spacer(Modifier.height(8.dp))
+    if (busyLabel != null) {
+        Text(busyLabel)
+    } else {
+        val confirm = remember { BringIntoViewRequester() }
+        val cancel = remember { BringIntoViewRequester() }
+        LaunchedEffect(confirmFocused, revealFocused) {
+            if (revealFocused) (if (confirmFocused) confirm else cancel).bringIntoView()
+        }
+        OperationButton(confirmLabel, confirmFocused,
+            if (revealFocused) Modifier.bringIntoViewRequester(confirm) else Modifier, onConfirm)
+        OperationButton(cancelLabel, !confirmFocused,
+            if (revealFocused) Modifier.bringIntoViewRequester(cancel) else Modifier, onCancel)
+    }
+}
+
+internal fun handleConfirmationAction(
+    action: InputAction, confirmFocused: Boolean, onFocus: (Boolean) -> Unit,
+    onConfirm: () -> Unit, onCancel: () -> Unit, beforeDecision: () -> Unit = {}
+) {
+    when (action) {
+        InputAction.MOVE_UP, InputAction.PAGE_UP -> onFocus(true)
+        InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> onFocus(false)
+        InputAction.OPEN -> {
+            beforeDecision()
+            if (confirmFocused) onConfirm() else onCancel()
+        }
+        InputAction.BACK -> {
+            beforeDecision()
+            onCancel()
+        }
+        else -> Unit
     }
 }
 
@@ -168,8 +281,8 @@ private fun progressTime(millis: Long): String {
 }
 
 @Composable
-private fun OperationButton(label: String, focused: Boolean, action: () -> Unit) {
-    TextButton(onClick = action, modifier = Modifier.fillMaxWidth(),
+private fun OperationButton(label: String, focused: Boolean, modifier: Modifier = Modifier, action: () -> Unit) {
+    TextButton(onClick = action, modifier = modifier.fillMaxWidth(),
         colors = if (focused) ButtonDefaults.textButtonColors(
             containerColor = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer

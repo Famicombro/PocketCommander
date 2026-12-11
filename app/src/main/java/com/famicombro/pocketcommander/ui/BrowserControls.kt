@@ -117,6 +117,9 @@ internal fun cursorHighlight(
     requested: String?, previous: String?, requestedFits: Boolean, previousVisible: Boolean
 ): String? = if (requested != null && !requestedFits && previousVisible) previous else requested
 
+internal fun cursorAcceptsAction(target: String?, presented: String?): Boolean =
+    target == null || target == presented
+
 internal fun cursorScrollAdjustment(rowTop: Int, rowSize: Int, viewportTop: Int, viewportBottom: Int): Int {
     val rowBottom = rowTop + rowSize
     return when {

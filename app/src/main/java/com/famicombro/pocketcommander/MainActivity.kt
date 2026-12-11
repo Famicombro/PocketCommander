@@ -23,7 +23,6 @@ import com.famicombro.pocketcommander.filesystem.OperationStorage
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
 import com.famicombro.pocketcommander.input.AndroidInputAdapter
 import com.famicombro.pocketcommander.input.InputMode
-import com.famicombro.pocketcommander.ui.InputDiagnosticsScreen
 import com.famicombro.pocketcommander.ui.InputSettingsScreen
 import com.famicombro.pocketcommander.ui.BrowserLocation
 import com.famicombro.pocketcommander.ui.BrowserStartupPreferences
@@ -85,8 +84,8 @@ class MainActivity : ComponentActivity() {
                         InputMode.BROWSER -> screenState.SaveableStateProvider("browser") {
                             FileManagerScreen(browser, modifier, input, onExit = ::finish)
                         }
-                        InputMode.SETTINGS, InputMode.LEARNING, InputMode.REVIEW, InputMode.PRACTICE -> InputSettingsScreen(input, modifier)
-                        InputMode.DIAGNOSTICS -> InputDiagnosticsScreen(input, modifier)
+                        InputMode.SETTINGS, InputMode.LEARNING, InputMode.REVIEW, InputMode.PRACTICE, InputMode.DIAGNOSTICS ->
+                            InputSettingsScreen(input, modifier)
                     }
                 }
             }

@@ -1,11 +1,16 @@
 package com.famicombro.pocketcommander.input
 
+import android.view.KeyEvent
+
 internal enum class InputMode { BROWSER, SETTINGS, DIAGNOSTICS, LEARNING, REVIEW, PRACTICE }
 
-internal data class InputPress(val device: Int, val profile: ControllerProfile?, val binding: InputBinding, val keyboard: Boolean = false)
+internal data class InputPress(
+    val device: Int, val profile: ControllerProfile?, val binding: InputBinding,
+    val keyboard: Boolean = false, val allowSystemShortcut: Boolean = false
+)
 
 internal data class InputResult(val consumed: Boolean, val action: InputAction?, val candidate: InputPress? = null,
-    val reason: String = "unmapped"
+    val reason: String = "unmapped", val hotkey: HotkeyAction? = null
 )
 
 internal class InputRouter(
@@ -43,15 +48,19 @@ internal class InputRouter(
             field = value
         }
 
-    fun handle(press: InputPress, down: Boolean, repeat: Int, time: Long): InputResult {
+    fun captureIdle(): Boolean = held.isEmpty()
+
+    fun handle(press: InputPress, down: Boolean, repeat: Int, time: Long, allowCapture: Boolean = captureIdle()): InputResult {
+        val origin = mode
         released.removeAll { time - it.time > 35 }
         val active = held.firstOrNull {
             it.press.device == press.device && it.press.binding.equivalent(press.binding)
         }
         val action = layout.action(press.profile, press.binding, press.keyboard)
         val isolated = mode == InputMode.DIAGNOSTICS || mode == InputMode.LEARNING
+        val managedNavigation = !press.allowSystemShortcut && press.binding.ownsUiNavigation()
         if (!down) {
-            if (active == null) return InputResult(isolated, action)
+            if (active == null) return InputResult(isolated || managedNavigation, action)
             if (active.bindings.remove(press.binding) && active.bindings.isEmpty()) {
                 held.remove(active)
                 if (active.action == InputAction.SELECT) cancelSelectionTimer()
@@ -71,7 +80,7 @@ internal class InputRouter(
             active.bindings.add(press.binding)
             return InputResult(active.consumed || isolated, active.action, reason = active.route)
         }
-        if (repeat > 0) return InputResult(isolated, action, reason = "platform repeat without ownership")
+        if (repeat > 0) return InputResult(isolated || managedNavigation, action, reason = "platform repeat without ownership")
         val alias = released.lastOrNull {
             it.press.device == press.device && it.press.binding.crossesAxis(press.binding) &&
                 it.press.binding.equivalent(press.binding)
@@ -111,15 +120,14 @@ internal class InputRouter(
                     else -> "${hotkey.label}: $shortcut (blocked)"
                 }
                 held.add(Held(press, mutableSetOf(press.binding), null, true, null, route = detail))
-                return InputResult(true, null, reason = detail)
+                return InputResult(true, null, reason = detail, hotkey = shortcut)
             }
         }
 
         val canExecute = when (mode) {
             InputMode.BROWSER, InputMode.PRACTICE -> true
             InputMode.SETTINGS, InputMode.REVIEW -> settingsNavigation || action == InputAction.BACK
-            InputMode.DIAGNOSTICS -> settingsNavigation || action == InputAction.BACK
-            InputMode.LEARNING -> false
+            InputMode.DIAGNOSTICS, InputMode.LEARNING -> false
         }
         if (canExecute && action == InputAction.SELECT &&
             held.any { it.executed && it.action == InputAction.SELECT }
@@ -129,20 +137,30 @@ internal class InputRouter(
         }
         val context = repeatContext
         val executed = canExecute && action != null && perform(action)
-        val consumed = isolated || executed
+        if (mode != origin) {
+            held.add(Held(press, mutableSetOf(press.binding), null, true, null, route = "mode change release guard"))
+            return InputResult(true, action, reason = "mode changed")
+        }
+        val consumed = isolated || executed || managedNavigation
         val next = if (context == repeatContext && executed && action?.repeatable == true) time + 350 else null
         if (executed && action == InputAction.SELECT && held.isEmpty() && context == repeatContext &&
             onSelectionHeld != null && (mode == InputMode.BROWSER || mode == InputMode.PRACTICE)
         ) selectionAt = time + 2_500
         held.add(Held(press, mutableSetOf(press.binding), action, consumed, next, executed))
-        val candidate = if (mode == InputMode.LEARNING && press.profile != null) press else null
-        return InputResult(consumed, action, candidate, when { executed -> "executed"; isolated -> "isolated"; action == null -> "unmapped"; else -> "delegated" })
+        val candidate = if (origin == InputMode.LEARNING && allowCapture && press.profile != null) press else null
+        return InputResult(consumed, action, candidate, when {
+            executed -> "executed"
+            isolated -> "isolated"
+            managedNavigation -> "managed navigation ignored"
+            action == null -> "unmapped"
+            else -> "delegated"
+        })
     }
 
     private fun hotkeysEnabled(): Boolean = mode != InputMode.LEARNING
 
     fun repeat(time: Long) {
-        if (mode != InputMode.BROWSER && mode != InputMode.PRACTICE && mode != InputMode.SETTINGS && mode != InputMode.REVIEW && mode != InputMode.DIAGNOSTICS) return
+        if (mode != InputMode.BROWSER && mode != InputMode.PRACTICE && mode != InputMode.SETTINGS && mode != InputMode.REVIEW) return
         held.forEach {
             val due = it.nextRepeat
             if (due != null && due <= time && it.action != null) {
@@ -187,6 +205,16 @@ internal class InputRouter(
         removed.distinctBy { it.action to it.executed }.forEach(::notifyRelease)
     }
 
+    // Keep ownership across an editor exit until physical release, without executing the old action.
+    fun disarmHeldInputs() {
+        stopRepeating()
+        for (index in held.indices) {
+            val press = held[index]
+            held[index] = Held(press.press, press.bindings, null, true, null,
+                dualRepresentation = press.dualRepresentation, route = "release guard")
+        }
+    }
+
     private fun InputBinding.crossesAxis(other: InputBinding): Boolean = (axis >= 0) != (other.axis >= 0)
 
     private fun notifyRelease(press: Held) {
@@ -197,11 +225,48 @@ internal class InputRouter(
     }
 }
 
+private fun InputBinding.ownsUiNavigation(): Boolean = hotkeyButton() != null ||
+    key in KeyEvent.KEYCODE_BUTTON_A..KeyEvent.KEYCODE_BUTTON_MODE ||
+    key in KeyEvent.KEYCODE_BUTTON_1..KeyEvent.KEYCODE_BUTTON_16 ||
+    key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_TAB ||
+    key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+    key == KeyEvent.KEYCODE_PAGE_UP || key == KeyEvent.KEYCODE_PAGE_DOWN || key == KeyEvent.KEYCODE_SPACE
+
+internal class DiagnosticExitChord {
+    private val held = mutableMapOf<Int, MutableSet<Int>>()
+    private val armed = mutableSetOf<Int>()
+
+    fun handle(device: Int, key: Int, down: Boolean, repeated: Boolean): Boolean {
+        if (key != android.view.KeyEvent.KEYCODE_BUTTON_START && key != android.view.KeyEvent.KEYCODE_BUTTON_SELECT) return false
+        if (down) {
+            if (!repeated && held.getOrPut(device, ::mutableSetOf).apply { add(key) }.size == 2) armed.add(device)
+            return false
+        }
+        val keys = held[device] ?: return false
+        keys.remove(key)
+        if (keys.isNotEmpty()) return false
+        held.remove(device)
+        return armed.remove(device)
+    }
+
+    fun reset(device: Int? = null) {
+        if (device == null) {
+            held.clear()
+            armed.clear()
+        } else {
+            held.remove(device)
+            armed.remove(device)
+        }
+    }
+}
+
 /** A direction is armed only after a sample in its neutral zone. */
 internal class AxisLatch {
     private var armed = false
     private var neutral = false
     val awaitingNeutral: Boolean get() = !armed
+    var deflected: Boolean = false
+        private set
     var direction: Int = 0
         private set
 
@@ -213,6 +278,7 @@ internal class AxisLatch {
     fun sample(value: Float): Int {
         if (!value.isFinite()) return direction
         neutral = value in -0.35f..0.35f
+        deflected = !neutral
         if (direction != 0 && value * direction > 0.35f) return direction
         if (neutral) {
             armed = true

@@ -2,6 +2,7 @@ package com.famicombro.pocketcommander.input
 
 import android.view.KeyEvent
 import android.view.MotionEvent
+import com.famicombro.pocketcommander.ui.standardControlActions
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -12,6 +13,161 @@ class HotkeyTest {
     private val l2 = key(KeyEvent.KEYCODE_BUTTON_L2)
     private val r2 = key(KeyEvent.KEYCODE_BUTTON_R2)
     private val a = key(KeyEvent.KEYCODE_BUTTON_A)
+
+    @Test
+    fun swappingFactoryOpenAndBackPreservesBothCommandsAndTheOriginalProfileUntilCommit() {
+        val base = InputLayout()
+        val b = InputBinding(1025, KeyEvent.KEYCODE_BUTTON_B, 305)
+        val actualA = InputBinding(1025, KeyEvent.KEYCODE_BUTTON_A, 304)
+        val plan = base.planAssignment(profile, InputAction.OPEN, b, false) as AssignmentPlan.Ready
+        assertEquals(InputAction.BACK, plan.displaced)
+        assertEquals(InputAction.OPEN, base.action(profile, actualA))
+        assertEquals(InputAction.BACK, base.action(profile, b))
+        assertEquals(InputAction.OPEN, plan.layout.action(profile, b))
+        assertEquals(InputAction.BACK, plan.layout.action(profile, actualA))
+        assertTrue(plan.layout.missingRequired(profile, false).isEmpty())
+        assertSame(AssignmentPlan.Unchanged, plan.layout.planAssignment(profile, InputAction.OPEN, b, false))
+        assertEquals(InputAction.OPEN, plan.layout.resetController(profile).action(profile, actualA))
+    }
+
+    @Test
+    fun directionalSwapAndFreeButtonKeepHotkeysAndOtherProfiles() {
+        val other = ControllerProfile("other", 3, 5)
+        val chord = Hotkey(HotkeyModifier.L2, HotkeyButton.UP)
+        val base = InputLayout().assignHotkey(profile, chord, null).remove(other, InputAction.PAGE_UP)
+        val down = key(KeyEvent.KEYCODE_DPAD_DOWN).binding
+        val up = axis(MotionEvent.AXIS_HAT_Y, -1).binding
+        val swapped = base.planAssignment(profile, InputAction.MOVE_UP, down, false) as AssignmentPlan.Ready
+        assertEquals(InputAction.MOVE_UP, swapped.layout.action(profile, down))
+        assertEquals(InputAction.MOVE_DOWN, swapped.layout.action(profile, up))
+        assertEquals(base.hotkeyOverrides(profile), swapped.layout.hotkeyOverrides(profile))
+        assertEquals(base.overrides(other), swapped.layout.overrides(other))
+        val free = key(KeyEvent.KEYCODE_BUTTON_THUMBR).binding
+        val reassigned = swapped.layout.planAssignment(profile, InputAction.MOVE_DOWN, free, false) as AssignmentPlan.Ready
+        assertNull(reassigned.displaced)
+        assertEquals(InputAction.MOVE_DOWN, reassigned.layout.action(profile, free))
+        assertTrue(reassigned.layout.missingRequired(profile, false).isEmpty())
+    }
+
+    @Test
+    fun exchangeRejectsMissingReturnButtonAndChangesToModifierAvailability() {
+        val base = InputLayout()
+        val back = key(KeyEvent.KEYCODE_BUTTON_B).binding
+        assertEquals(AssignmentPlan.Rejected(AssignmentIssue.NO_OLD_BUTTON),
+            base.planAssignment(profile, InputAction.OPEN_APP_MENU, back, false))
+        for (trigger in listOf(l2, r2)) {
+            assertEquals(AssignmentPlan.Rejected(AssignmentIssue.MODIFIER),
+                base.planAssignment(profile, InputAction.SELECT, trigger.binding, false))
+        }
+    }
+
+    @Test
+    fun requiredActionsRejectRemovalAndConflictButCanBeReassigned() {
+        val base = InputLayout()
+        val up = key(KeyEvent.KEYCODE_DPAD_UP).binding
+        val custom = key(KeyEvent.KEYCODE_BUTTON_THUMBL).binding
+        val changed = base.assign(profile, InputAction.MOVE_UP, custom)
+        assertTrue(base.lostRequired(changed, profile, false).isEmpty())
+        assertEquals(InputAction.MOVE_UP, changed.action(profile, custom))
+        assertEquals(setOf(InputAction.MOVE_UP),
+            base.lostRequired(base.remove(profile, InputAction.MOVE_UP), profile, false))
+        val conflicting = base.assign(profile, InputAction.SELECT, up)
+        assertEquals(setOf(InputAction.MOVE_UP), base.lostRequired(conflicting, profile, false))
+        assertEquals(setOf(InputAction.MOVE_UP), conflicting.missingRequired(profile, false))
+        assertSame(conflicting, conflicting.recoverRequired(profile, false))
+        assertEquals(InputAction.SELECT, conflicting.action(profile, up))
+        assertTrue(conflicting.assign(profile, InputAction.MOVE_UP, custom).missingRequired(profile, false).isEmpty())
+        val movedDown = changed.assign(profile, InputAction.MOVE_DOWN, up)
+        assertTrue(movedDown.missingRequired(profile, false).isEmpty())
+        assertEquals(setOf(InputAction.MOVE_DOWN),
+            movedDown.lostRequired(movedDown.restore(profile, InputAction.MOVE_UP, false), profile, false))
+    }
+
+    @Test
+    fun safeRecoveryRestoresOnlyFreeDefaultsAndKeepsOtherProfilesAndHotkeys() {
+        val other = ControllerProfile("another", 2, 3)
+        val chord = Hotkey(HotkeyModifier.L2, HotkeyButton.LEFT)
+        val old = InputLayout().remove(profile, InputAction.MOVE_DOWN)
+            .remove(profile, InputAction.BACK).remove(profile, InputAction.PAGE_DOWN)
+            .assignHotkey(profile, chord, null).remove(other, InputAction.OPEN)
+        val recovered = old.recoverRequired(profile, false)
+        assertTrue(recovered.missingRequired(profile, false).isEmpty())
+        assertNull(recovered.action(profile, key(KeyEvent.KEYCODE_DPAD_RIGHT).binding))
+        assertTrue(recovered.hotkeyDisabled(profile, chord))
+        assertEquals(old.overrides(other), recovered.overrides(other))
+        val keyboard = old.recoverRequired(other, true)
+        assertEquals(InputAction.OPEN,
+            keyboard.action(other, key(KeyEvent.KEYCODE_ENTER).binding, keyboard = true))
+    }
+
+    @Test
+    fun unifiedResetRestoresAllElevenActionsAndHotkeysOnlyForTheCurrentProfile() {
+        val other = ControllerProfile("other", 2, 3)
+        val rename = Hotkey(HotkeyModifier.L2, HotkeyButton.UP)
+        val reserve = Hotkey(HotkeyModifier.R2, HotkeyButton.SELECT)
+        var customized = InputLayout()
+            .assignHotkey(profile, rename, null).assignHotkey(profile, reserve, HotkeyAction.SEARCH)
+            .assignHotkey(other, rename, HotkeyAction.FAVORITES)
+            .assign(other, InputAction.SELECT, r2.binding)
+        assertEquals(defaultBindings.keys, standardControlActions.toSet())
+        standardControlActions.forEachIndexed { index, action ->
+            val binding = InputBinding(1, key = KeyEvent.KEYCODE_F1 + index)
+            customized = customized.assign(profile, action, binding)
+            assertEquals(binding, customized.bindingFor(profile, false, action))
+        }
+        assertTrue(customized.hotkeyDisabled(profile, rename))
+        assertTrue(customized.hotkeyBlocked(other, HotkeyModifier.R2))
+        val reset = customized.resetController(profile)
+        standardControlActions.forEach { assertEquals(defaultBindings[it], reset.bindingFor(profile, false, it)) }
+        assertEquals(HotkeyAction.RENAME, reset.hotkeyAction(profile, rename))
+        assertFalse(reset.hotkeyDisabled(profile, reserve))
+        assertNull(reset.hotkeyAction(profile, reserve))
+        assertEquals(customized.overrides(other), reset.overrides(other))
+        assertEquals(customized.hotkeyOverrides(other), reset.hotkeyOverrides(other))
+    }
+
+    @Test
+    fun diagnosticsNeverDispatchCommandsAndHeldInputsAreDrainedOnExit() {
+        val actions = mutableListOf<InputAction>()
+        val shortcuts = mutableListOf<HotkeyAction>()
+        val router = InputRouter(InputLayout()) { actions.add(it) }
+        router.settingsNavigation = true
+        router.onHotkey = { shortcuts.add(it) }
+        router.mode = InputMode.DIAGNOSTICS
+        val buttons = listOf(key(KeyEvent.KEYCODE_BUTTON_B), key(KeyEvent.KEYCODE_BUTTON_START),
+            key(KeyEvent.KEYCODE_BUTTON_SELECT), l2, a, axis(MotionEvent.AXIS_HAT_Y, -1))
+        buttons.forEach { assertTrue(router.handle(it, true, 0, 0).consumed) }
+        router.repeat(500)
+        router.disarmHeldInputs()
+        router.mode = InputMode.BROWSER
+        buttons.forEach {
+            assertTrue(router.handle(it, true, 1, 510).consumed)
+            assertTrue(router.handle(it, false, 0, 520).consumed)
+        }
+        assertTrue(actions.isEmpty())
+        assertTrue(shortcuts.isEmpty())
+        router.handle(a, true, 0, 550)
+        assertEquals(listOf(InputAction.OPEN), actions)
+    }
+
+    @Test
+    fun diagnosticExitRequiresSameDeviceAndWaitsForBothReleases() {
+        val chord = DiagnosticExitChord()
+        val start = KeyEvent.KEYCODE_BUTTON_START
+        val select = KeyEvent.KEYCODE_BUTTON_SELECT
+        assertFalse(chord.handle(1, start, true, false))
+        assertFalse(chord.handle(2, select, true, false))
+        assertFalse(chord.handle(2, select, false, false))
+        assertFalse(chord.handle(1, select, true, true))
+        assertFalse(chord.handle(1, select, true, false))
+        assertFalse(chord.handle(1, start, false, false))
+        assertTrue(chord.handle(1, select, false, false))
+        chord.handle(1, select, true, false)
+        chord.handle(1, start, true, false)
+        chord.reset(1)
+        assertFalse(chord.handle(1, start, false, false))
+        assertFalse(chord.handle(1, select, false, false))
+    }
 
     @Test
     fun migrationRestoresRenameOnlyForTheStaleToolbarAssignment() {
@@ -158,7 +314,9 @@ class HotkeyTest {
         router.reset()
         router.mode = InputMode.DIAGNOSTICS
         router.handle(l2, true, 0, 10)
-        assertTrue(router.handle(a, true, 0, 11).reason.contains("PASTE (diagnostics)"))
+        val reported = router.handle(a, true, 0, 11)
+        assertTrue(reported.reason.contains("PASTE (diagnostics)"))
+        assertEquals(HotkeyAction.PASTE, reported.hotkey)
         assertTrue(hotkeys.isEmpty())
         assertEquals(listOf(InputAction.OPEN, InputAction.OPEN), actions)
     }

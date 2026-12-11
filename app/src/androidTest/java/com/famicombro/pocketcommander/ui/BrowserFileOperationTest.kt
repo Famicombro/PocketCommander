@@ -119,6 +119,7 @@ class BrowserFileOperationTest {
         press(KeyEvent.KEYCODE_BUTTON_R1)
         openDestinationItem()
         choose(ContextCommand.DELETE)
+        press(KeyEvent.KEYCODE_DPAD_UP)
         press(KeyEvent.KEYCODE_BUTTON_A)
         awaitSuccess()
         press(KeyEvent.KEYCODE_BUTTON_L1)
@@ -180,6 +181,7 @@ class BrowserFileOperationTest {
         compose.runOnIdle { browser.setCursor(PanelId.SECOND, "file:${copied.canonicalPath}") }
         pressChord(KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_DPAD_DOWN)
         waitForText("Объекты будут удалены безвозвратно.")
+        press(KeyEvent.KEYCODE_DPAD_UP)
         press(KeyEvent.KEYCODE_BUTTON_A)
         compose.waitUntil(5_000) { !copied.exists() && browser.state.value.first.status == ReadStatus.READY }
 
@@ -198,6 +200,19 @@ class BrowserFileOperationTest {
         pressChord(KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_B)
         enterName("new-folder")
         compose.waitUntil(5_000) { File(source.parentFile, "new-folder").isDirectory }
+    }
+
+    @Test
+    fun switchingFromTouchToGamepadOpensPropertiesForTheCurrentRow() {
+        showBrowser {
+            File(source.parentFile, "Game").mkdir()
+            File(source.parentFile, "Game/inside.txt").writeText("fixture")
+        }
+        compose.onNodeWithText("Game").performClick()
+        waitForText("inside.txt")
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        pressChord(KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.KEYCODE_DPAD_DOWN)
+        waitForText("Имя: inside.txt")
     }
 
     @Test
@@ -245,6 +260,7 @@ class BrowserFileOperationTest {
 
         compose.onNodeWithText(source.name).performTouchInput { longClick() }
         choose(ContextCommand.DELETE)
+        press(KeyEvent.KEYCODE_DPAD_UP)
         press(KeyEvent.KEYCODE_BUTTON_A)
         awaitSuccess()
         assertFalse(source.exists())
@@ -323,6 +339,7 @@ class BrowserFileOperationTest {
         openContext()
         choose(ContextCommand.DELETE)
         source.appendText(" changed")
+        press(KeyEvent.KEYCODE_DPAD_UP)
         press(KeyEvent.KEYCODE_BUTTON_A)
         waitForText("Не выполнено: 1 из 1")
         val notice = compose.runOnIdle { requireNotNull(browser.operations.notice) }
@@ -443,6 +460,7 @@ class BrowserFileOperationTest {
         }
         openContext()
         choose(ContextCommand.DELETE)
+        press(KeyEvent.KEYCODE_DPAD_UP)
         press(KeyEvent.KEYCODE_BUTTON_A)
         awaitSuccess()
         val expected = "file:${next.canonicalPath}"
@@ -586,8 +604,12 @@ class BrowserFileOperationTest {
         assertEquals("preserve", File(source.parentFile, "existing.txt").readText())
         assertTrue(source.exists())
         enterName("Sample.md")
-        waitForText("Расширение файла изменится. Подтвердите новое имя ещё раз.")
+        waitForText("Расширение файла изменится.")
+        press(KeyEvent.KEYCODE_BUTTON_A)
         assertTrue(source.exists())
+        enterName("Sample.md")
+        waitForText("Расширение файла изменится.")
+        press(KeyEvent.KEYCODE_DPAD_UP)
         press(KeyEvent.KEYCODE_BUTTON_A, heldRepeat = true)
         waitForText("Новое имя: Sample.md")
         val renamed = File(source.parentFile, "Sample.md")

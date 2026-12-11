@@ -125,6 +125,7 @@ internal sealed interface FileOperationDialog {
             TextRange(0, if (source?.item?.isDirectory == false) extensionStart(initial) else initial.length)))
         var error by mutableStateOf<String?>(null)
         var confirmedExtension by mutableStateOf<String?>(null)
+        var pendingExtension by mutableStateOf<String?>(null)
         var submitting by mutableStateOf(false)
     }
 }
@@ -174,13 +175,16 @@ internal class BrowserOperations {
     var confirmFocused by mutableStateOf(true)
     private var focusDialog: FileOperationDialog? = null
     private var focusConflict: FileConflict? = null
+    private var focusInstallStage: ApkInstallStage? = null
     private var running: Job? = null
 
     fun updateFocusContext() {
-        if (focusDialog !== dialog || focusConflict !== conflict) {
-            confirmFocused = true
+        val stage = (dialog as? FileOperationDialog.InstallApk)?.stage
+        if (focusDialog !== dialog || focusConflict !== conflict || focusInstallStage != stage) {
+            confirmFocused = dialog !is FileOperationDialog.Confirm && dialog !is FileOperationDialog.InstallApk
             focusDialog = dialog
             focusConflict = conflict
+            focusInstallStage = stage
         }
     }
 
@@ -209,7 +213,10 @@ internal class BrowserOperations {
     }
 
     fun requestApkInstall(source: OperationSource, allowed: Boolean) {
-        if (dialog == null) dialog = FileOperationDialog.InstallApk(source, allowed)
+        if (dialog == null) {
+            confirmFocused = false
+            dialog = FileOperationDialog.InstallApk(source, allowed)
+        }
     }
 
     fun submitName(scope: CoroutineScope, storage: OperationStorage, browser: BrowserViewModel, edit: FileOperationDialog.Name) {
@@ -239,8 +246,9 @@ internal class BrowserOperations {
             name.substring(extensionStart(name)) != source.item.name.substring(extensionStart(source.item.name)) &&
             edit.confirmedExtension != name
         ) {
-            edit.confirmedExtension = name
-            edit.error = "Расширение файла изменится. Подтвердите новое имя ещё раз."
+            edit.pendingExtension = name
+            edit.error = null
+            confirmFocused = false
             return
         }
         if (!mutation.tryLock()) {
@@ -292,7 +300,10 @@ internal class BrowserOperations {
     }
 
     fun confirm(items: List<OperationSource>) {
-        if (items.isNotEmpty()) dialog = FileOperationDialog.Confirm(items)
+        if (items.isNotEmpty()) {
+            confirmFocused = false
+            dialog = FileOperationDialog.Confirm(items)
+        }
     }
 
     fun message(title: String, line: String) {

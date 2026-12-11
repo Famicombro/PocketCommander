@@ -39,6 +39,10 @@ internal data class InputBinding(
     fun matchesDefault(other: InputBinding): Boolean =
         equivalent(other) || (axis == -1 && other.axis == -1 && key == other.key)
 
+    // A moved factory key has no source or scan code. Keep matching it across events from this profile.
+    fun matchesAssignment(press: InputBinding): Boolean =
+        equivalent(press) || (source == 0 && scan == 0 && axis == -1 && matchesDefault(press))
+
     fun label(): String = if (axis >= 0) {
         "${MotionEvent.axisToString(axis)} ${if (direction < 0) "−" else "+"} · source 0x${source.toString(16)}"
     } else {
@@ -89,6 +93,18 @@ internal val keyboardBindings = mapOf(
     InputAction.OPEN_APP_MENU to KeyEvent.KEYCODE_F10
 ).mapValues { InputBinding(0, key = it.value) }
 
+internal val requiredInputActions = setOf(InputAction.MOVE_UP, InputAction.MOVE_DOWN, InputAction.OPEN, InputAction.BACK)
+
+internal enum class AssignmentIssue { NO_OLD_BUTTON, DUPLICATE, MODIFIER, REQUIRED }
+
+internal sealed interface AssignmentPlan {
+    data object Unchanged : AssignmentPlan
+    data class Rejected(val issue: AssignmentIssue, val required: Set<InputAction> = emptySet()) : AssignmentPlan
+    data class Ready(
+        val layout: InputLayout, val displaced: InputAction? = null, val previous: InputBinding? = null
+    ) : AssignmentPlan
+}
+
 internal fun migrateLegacyStart(overrides: Map<InputAction, InputBinding?>): Map<InputAction, InputBinding?> {
     val oldMenu = InputAction.OPEN_APP_MENU
     val toolbar = InputAction.FOCUS_TOOLBAR
@@ -106,7 +122,7 @@ internal class InputLayout(
 
     fun action(profile: ControllerProfile?, binding: InputBinding, keyboard: Boolean = false): InputAction? {
         val custom = profiles[profile].orEmpty()
-        return custom.entries.firstOrNull { it.value?.equivalent(binding) == true }?.key
+        return custom.entries.firstOrNull { it.value?.matchesAssignment(binding) == true }?.key
             ?: (if (keyboard) keyboardBindings else defaultBindings).entries.firstOrNull { it.key !in custom && binding.matchesDefault(it.value) }?.key
     }
 
@@ -154,4 +170,68 @@ internal class InputLayout(
         InputLayout(profiles, hotkeys + (profile to (hotkeyOverrides(profile) + (hotkey to action))))
 
     fun resetHotkeys(profile: ControllerProfile): InputLayout = InputLayout(profiles, hotkeys - profile)
+
+    fun resetController(profile: ControllerProfile): InputLayout = InputLayout(profiles - profile, hotkeys - profile)
+
+    fun hotkeyBlocked(profile: ControllerProfile?, modifier: HotkeyModifier): Boolean =
+        profiles[profile]?.get(InputAction.SELECT)?.modifier() == modifier
+
+    fun hotkeyDisabled(profile: ControllerProfile?, hotkey: Hotkey): Boolean =
+        hotkeys[profile]?.let { hotkey in it && it[hotkey] == null } == true
+
+    fun missingRequired(profile: ControllerProfile, keyboard: Boolean): Set<InputAction> {
+        val custom = overrides(profile)
+        val defaults = if (keyboard) keyboardBindings else defaultBindings
+        return requiredInputActions.filterTo(mutableSetOf()) { action ->
+            if (action in custom) custom[action]?.let { this.action(profile, it, keyboard) } != action
+            else defaults[action] == null || restoreConflict(profile, action, keyboard) != null
+        }
+    }
+
+    fun recoverRequired(profile: ControllerProfile, keyboard: Boolean): InputLayout {
+        var result = this
+        for (action in missingRequired(profile, keyboard)) {
+            if (result.restoreConflict(profile, action, keyboard) == null) {
+                result = result.restore(profile, action, keyboard)
+            }
+        }
+        return result
+    }
+
+    fun lostRequired(next: InputLayout, profile: ControllerProfile, keyboard: Boolean): Set<InputAction> =
+        next.missingRequired(profile, keyboard) - missingRequired(profile, keyboard)
+
+    fun bindingFor(profile: ControllerProfile?, keyboard: Boolean, action: InputAction): InputBinding? {
+        val custom = profiles[profile].orEmpty()
+        return if (action in custom) custom[action] else (if (keyboard) keyboardBindings else defaultBindings)[action]
+    }
+
+    fun planAssignment(
+        profile: ControllerProfile, target: InputAction, binding: InputBinding, keyboard: Boolean
+    ): AssignmentPlan {
+        val occupied = action(profile, binding, keyboard)
+        if (occupied == target) return AssignmentPlan.Unchanged
+        val previous = bindingFor(profile, keyboard, target)
+        val next = if (occupied == null) {
+            assign(profile, target, binding, keyboard)
+        } else {
+            if (previous == null || action(profile, previous, keyboard) != target) {
+                return AssignmentPlan.Rejected(AssignmentIssue.NO_OLD_BUTTON)
+            }
+            val changes = overrides(profile) + mapOf(target to binding, occupied to previous)
+            InputLayout(profiles + (profile to changes), hotkeys)
+        }
+        val assigned = next.overrides(profile).values.filterNotNull()
+        if (assigned.indices.any { i ->
+                assigned.take(i).any { it.matchesAssignment(assigned[i]) || assigned[i].matchesAssignment(it) }
+            }) return AssignmentPlan.Rejected(AssignmentIssue.DUPLICATE)
+        val missing = if (occupied == null) lostRequired(next, profile, keyboard)
+            else next.missingRequired(profile, keyboard)
+        if (missing.isNotEmpty()) return AssignmentPlan.Rejected(AssignmentIssue.REQUIRED, missing)
+        if (!keyboard && HotkeyModifier.entries.any { modifier ->
+                hotkeyBlocked(profile, modifier) != next.hotkeyBlocked(profile, modifier) &&
+                    Hotkey.all.any { it.modifier == modifier && hotkeyAction(profile, it) != null }
+            }) return AssignmentPlan.Rejected(AssignmentIssue.MODIFIER)
+        return AssignmentPlan.Ready(next, occupied, previous.takeIf { occupied != null })
+    }
 }

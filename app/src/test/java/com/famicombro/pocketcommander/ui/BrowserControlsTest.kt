@@ -19,6 +19,64 @@ import org.junit.Test
 
 class BrowserControlsTest {
     @Test
+    fun dangerousFileConfirmationsStartOnCancelAndBackIgnoresTheCursor() {
+        val source = com.famicombro.pocketcommander.filesystem.OperationSource(
+            BrowserLocation.Private(), FileItem(LocalResource("test", "test", false, null, null, null))
+        )
+        val operations = BrowserOperations()
+        operations.confirm(listOf(source))
+        operations.updateFocusContext()
+        assertFalse(operations.confirmFocused)
+        handleConfirmationAction(InputAction.MOVE_UP, operations.confirmFocused, { operations.confirmFocused = it },
+            { fail("Unexpected confirmation") }, operations::close)
+        assertTrue(operations.confirmFocused)
+        handleConfirmationAction(InputAction.BACK, operations.confirmFocused, { operations.confirmFocused = it },
+            { fail("Unexpected confirmation") }, operations::close)
+        assertNull(operations.dialog)
+        operations.requestApkInstall(source, allowed = false)
+        operations.updateFocusContext()
+        assertFalse(operations.confirmFocused)
+    }
+    @Test
+    fun confirmationUsesTheCurrentButtonsAndDefaultsToCancel() {
+        val profile = ControllerProfile("controller", 1, 2)
+        val a = InputBinding(1, KeyEvent.KEYCODE_BUTTON_A)
+        val b = InputBinding(1, KeyEvent.KEYCODE_BUTTON_B)
+        val standard = InputLayout()
+        val swapped = standard.assign(profile, InputAction.OPEN, b).assign(profile, InputAction.BACK, a)
+        assertEquals("Отмена (B)", confirmationButtonLabel("Отмена", standard.bindingFor(profile, false, InputAction.BACK)))
+        assertEquals("Отмена (A)", confirmationButtonLabel("Отмена", swapped.bindingFor(profile, false, InputAction.BACK)))
+        assertEquals("Отмена (↓)", confirmationButtonLabel("Отмена", InputBinding(1, axis = MotionEvent.AXIS_HAT_Y, direction = 1)))
+
+        var focused = false
+        val calls = mutableListOf<String>()
+        val router = InputRouter(standard) { action ->
+            handleConfirmationAction(action, focused, { focused = it }, { calls += "confirm" }, { calls += "cancel" })
+            true
+        }
+        fun press(binding: InputBinding, at: Long) {
+            val press = InputPress(1, profile, binding)
+            router.handle(press, true, 0, at)
+            router.handle(press, true, 1, at + 1)
+            router.handle(press, false, 0, at + 2)
+        }
+        press(a, 0)
+        press(b, 10)
+        press(InputBinding(1, KeyEvent.KEYCODE_DPAD_UP), 20)
+        press(a, 30)
+        router.layout = swapped
+        press(a, 40)
+        press(b, 50)
+        assertEquals(listOf("cancel", "cancel", "confirm", "cancel", "confirm"), calls)
+    }
+    @Test
+    fun cursorActionWaitsUntilTheLogicalTargetIsPresented() {
+        assertFalse(cursorAcceptsAction("file:target", "file:previous"))
+        assertFalse(cursorAcceptsAction("file:target", null))
+        assertTrue(cursorAcceptsAction("file:target", "file:target"))
+        assertTrue(cursorAcceptsAction(null, null))
+    }
+    @Test
     fun cursorKeepsItsVisibleHighlightUntilTheTargetIsLaidOut() {
         assertEquals("old", cursorHighlight("next", "old", requestedFits = false, previousVisible = true))
         assertEquals("next", cursorHighlight("next", "old", requestedFits = true, previousVisible = true))

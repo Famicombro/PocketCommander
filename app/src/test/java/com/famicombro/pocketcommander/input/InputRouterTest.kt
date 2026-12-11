@@ -7,6 +7,70 @@ import org.junit.Test
 
 class InputRouterTest {
     @Test
+    fun openingPressAndOtherHeldButtonsCannotBecomeTheAssignment() {
+        val profile = ControllerProfile("test", 1, 2)
+        fun press(key: Int) = InputPress(1, profile, InputBinding(1, key))
+        val opener = press(KeyEvent.KEYCODE_BUTTON_A)
+        val next = press(KeyEvent.KEYCODE_BUTTON_B)
+        lateinit var router: InputRouter
+        router = InputRouter(InputLayout()) {
+            router.mode = InputMode.LEARNING
+            true
+        }
+        router.mode = InputMode.SETTINGS
+        router.settingsNavigation = true
+        assertNull(router.handle(opener, true, 0, 0).candidate)
+        assertFalse(router.captureIdle())
+        assertNull(router.handle(opener, true, 1, 1).candidate)
+        assertNull(router.handle(next, true, 0, 2).candidate)
+        assertNull(router.handle(opener, false, 0, 3).candidate)
+        assertFalse(router.captureIdle())
+        assertNull(router.handle(next, false, 0, 4).candidate)
+        assertTrue(router.captureIdle())
+        assertEquals(next, router.handle(next, true, 0, 5).candidate)
+    }
+
+    @Test
+    fun captureExitDrainsHeldAxisAndItsLateDigitalAlias() {
+        val profile = ControllerProfile("test", 1, 2)
+        val hat = InputPress(1, profile, InputBinding(1, axis = MotionEvent.AXIS_HAT_Y, direction = -1))
+        val digital = hat.copy(binding = InputBinding(1, KeyEvent.KEYCODE_DPAD_UP))
+        val actions = mutableListOf<InputAction>()
+        val router = InputRouter(InputLayout()) { actions.add(it) }
+        router.mode = InputMode.LEARNING
+        assertNull(router.handle(hat, true, 0, 0, allowCapture = false).candidate)
+        router.disarmHeldInputs()
+        router.mode = InputMode.SETTINGS
+        router.settingsNavigation = true
+        assertTrue(router.handle(hat, false, 0, 1).consumed)
+        assertTrue(router.handle(digital, true, 0, 2).consumed)
+        router.handle(digital, false, 0, 3)
+        assertTrue(actions.isEmpty())
+        router.handle(digital, true, 0, 50)
+        assertEquals(listOf(InputAction.MOVE_UP), actions)
+    }
+    @Test
+    fun unassignedNavigationCannotReachNativeFocusOrExecuteAgain() {
+        val profile = ControllerProfile("controller", 1, 2)
+        val cursorActions = mutableListOf<InputAction>()
+        val router = InputRouter(InputLayout().remove(profile, InputAction.MOVE_UP)) {
+            cursorActions.add(it)
+        }
+        val up = InputPress(1, profile, InputBinding(0, key = KeyEvent.KEYCODE_DPAD_UP))
+        val hat = InputPress(1, profile, InputBinding(0, axis = MotionEvent.AXIS_HAT_Y, direction = -1))
+        assertTrue(router.handle(up, true, 0, 0).consumed)
+        assertTrue(router.handle(hat, true, 0, 1).consumed)
+        assertTrue(router.handle(up, true, 1, 2).consumed)
+        assertTrue(router.handle(up, false, 0, 3).consumed)
+        assertTrue(router.handle(hat, false, 0, 4).consumed)
+        router.repeat(500)
+        assertTrue(cursorActions.isEmpty())
+        val letter = InputPress(1, profile, InputBinding(0, key = KeyEvent.KEYCODE_A), keyboard = true)
+        assertFalse(router.handle(letter, true, 0, 501).consumed)
+        val shiftedTab = letter.copy(binding = InputBinding(0, key = KeyEvent.KEYCODE_TAB), allowSystemShortcut = true)
+        assertFalse(router.handle(shiftedTab, true, 0, 502).consumed)
+    }
+    @Test
     fun remappedSelectionHoldFiresOnceAndAnyOtherPressCancelsIt() {
         val device = ControllerProfile("custom", 1, 2)
         val custom = InputBinding(1, key = KeyEvent.KEYCODE_BUTTON_SELECT)

@@ -19,6 +19,14 @@ internal class InputBindingStore(context: Context) {
         prefs.edit { putString("layout", encode(layout)) }
     }
 
+    fun saveConfirmed(layout: InputLayout): Boolean {
+        val previous = prefs.getString("layout", null)
+        if (prefs.edit().putString("layout", encode(layout)).commit()) return true
+        // A failed commit may still have updated the in-process preference value.
+        prefs.edit { putString("layout", previous) }
+        return false
+    }
+
     companion object {
         fun encode(layout: InputLayout): String {
             val profiles = JSONArray()
@@ -67,7 +75,9 @@ internal class InputBindingStore(context: Context) {
                         }
                         val assigned = decoded.values.filterNotNull()
                         require(assigned.indices.none { index ->
-                            assigned.take(index).any { it.equivalent(assigned[index]) }
+                            assigned.take(index).any {
+                                it.matchesAssignment(assigned[index]) || assigned[index].matchesAssignment(it)
+                            }
                         })
                         require(profile !in this)
                         put(profile, if (version == 1) migrateLegacyStart(decoded) else decoded)
