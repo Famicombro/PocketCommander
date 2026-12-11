@@ -641,7 +641,43 @@ private fun FileExplorerContent(
 
     fun quickTransfer(id: PanelId, sources: List<OperationSource>, move: Boolean) {
         val other = if (id == PanelId.FIRST) PanelId.SECOND else PanelId.FIRST
-        browser.transfer(operationStorage, sources, browser.operationDestination(other), move, sourcePanel = id)
+        val destination = browser.operationDestination(other)
+        if ((destination as? BrowserLocation.Shared)?.volume?.readOnly == true) {
+            operations.notifyFailure(resources.getString(if (move) R.string.hotkey_quick_move else R.string.hotkey_quick_copy),
+                "Каталог соседней панели доступен только для чтения.")
+            return
+        }
+        browser.transfer(operationStorage, sources, destination, move, sourcePanel = id)
+    }
+
+    fun performFileCommand(command: ContextCommand, id: PanelId, directory: BrowserLocation?, items: List<OperationSource>) {
+        val label = resources.getString(command.label)
+        when (command) {
+            ContextCommand.PASTE -> {
+                val buffer = operations.buffer
+                if (buffer == null) operations.notifyFailure(label, "Файловый буфер пуст.")
+                else browser.transfer(operationStorage, buffer.items, directory,
+                    move = buffer.move, useBuffer = true, sourcePanel = buffer.sourcePanel)
+            }
+            ContextCommand.CREATE_FOLDER -> {
+                if (directory == null) operations.notifyFailure(label, "Каталог недоступен для записи.")
+                else operations.editName(id, directory)
+            }
+            ContextCommand.RENAME -> {
+                val source = items.singleOrNull()
+                if (source == null) operations.notifyFailure(label, "Выберите один файл или папку.")
+                else operations.editName(id, source.parent, source)
+            }
+            ContextCommand.DELETE -> {
+                if (items.isEmpty()) operations.notifyFailure(label, "Выберите файл или папку.")
+                else operations.confirm(items)
+            }
+            ContextCommand.PROPERTIES -> {
+                if (items.isEmpty()) operations.message(label, "Выберите файл или папку.")
+                else browser.properties(operationStorage, items)
+            }
+            else -> Unit
+        }
     }
 
     fun applyContext(result: ContextMenuResult) {
@@ -716,7 +752,7 @@ private fun FileExplorerContent(
                 return
             }
             if (choice.command == ContextCommand.CREATE_FOLDER) {
-                contextDirectory?.let { operations.editName(contextPanel, it) }
+                performFileCommand(choice.command, contextPanel, contextDirectory, emptyList())
                 return
             }
             val group = if (search == null) contextItems else contextItems.withoutSelectedDescendants()
@@ -736,18 +772,14 @@ private fun FileExplorerContent(
                         Toast.makeText(context, "В буфере: ${group.size}", Toast.LENGTH_SHORT).show()
                     }
                 }
-                ContextCommand.PASTE -> {
-                    val buffer = operations.buffer
-                    if (buffer == null) operations.notifyFailure(label, "Файловый буфер пуст.")
-                    else browser.transfer(operationStorage, buffer.items, contextDirectory,
-                        move = buffer.move, useBuffer = true, sourcePanel = buffer.sourcePanel)
-                }
+                ContextCommand.PASTE, ContextCommand.PROPERTIES ->
+                    performFileCommand(choice.command, contextPanel, contextDirectory, group)
+                ContextCommand.RENAME ->
+                    performFileCommand(choice.command, contextPanel, contextDirectory, contextItems)
                 ContextCommand.DELETE -> {
                     contextMenu = previous
-                    operations.confirm(group)
+                    performFileCommand(choice.command, contextPanel, contextDirectory, group)
                 }
-                ContextCommand.PROPERTIES -> browser.properties(operationStorage, group)
-                ContextCommand.RENAME -> contextItems.singleOrNull()?.let { operations.editName(contextPanel, it.parent, it) }
                 ContextCommand.OPEN_WITH -> contextItems.singleOrNull()?.let { openExternal(it, chooser = true) }
                 else -> Unit
             }
@@ -1248,6 +1280,31 @@ private fun FileExplorerContent(
             HotkeyAction.REFRESH -> browser.refresh(id)
             HotkeyAction.SEARCH -> activateToolbar(ToolbarItem.SEARCH)
             HotkeyAction.FOCUS_TOOLBAR -> toggleToolbarFocus()
+            HotkeyAction.APP_MENU -> show(MenuPage.MAIN)
+            HotkeyAction.SELECT_ALL, HotkeyAction.CLEAR_SELECTION -> {
+                browser.endSelectionHold()
+                if (action == HotkeyAction.SELECT_ALL) browser.selectAll(id) else browser.clearSelection(id)
+            }
+            HotkeyAction.PASTE, HotkeyAction.CREATE_FOLDER, HotkeyAction.RENAME, HotkeyAction.DELETE, HotkeyAction.PROPERTIES -> {
+                val directory = panel.location.takeIf { panel.status == ReadStatus.READY }
+                val command = when (action) {
+                    HotkeyAction.PASTE -> ContextCommand.PASTE
+                    HotkeyAction.CREATE_FOLDER -> ContextCommand.CREATE_FOLDER
+                    HotkeyAction.RENAME -> ContextCommand.RENAME
+                    HotkeyAction.DELETE -> ContextCommand.DELETE
+                    else -> ContextCommand.PROPERTIES
+                }
+                val realDirectory = directory?.zipWritableLocation()
+                val source = if (command == ContextCommand.PROPERTIES) directory else realDirectory
+                val items = if (source == null || command == ContextCommand.PASTE || command == ContextCommand.CREATE_FOLDER) emptyList()
+                    else if (command == ContextCommand.PROPERTIES) listOfNotNull(cursorItem)
+                    else if (panel.selectedIds.isEmpty()) listOfNotNull(cursorItem)
+                    else panel.files.filter { it.resource.id in panel.selectedIds }
+                browser.endSelectionHold()
+                performFileCommand(command, id, realDirectory, source?.let { parent ->
+                    items.map { OperationSource(parent, it) }
+                }.orEmpty())
+            }
             HotkeyAction.HISTORY_BACK, HotkeyAction.HISTORY_FORWARD -> {
                 if (browser.moveHistory(id, forward = action == HotkeyAction.HISTORY_FORWARD)) focusToolbar(null)
             }

@@ -88,11 +88,12 @@ internal class InputRouter(
             val modifier = press.binding.modifier().takeUnless { action == InputAction.SELECT }
             if (modifier != null) {
                 val alreadyHeld = held.filter { it.press.device == press.device && it.modifier != null }
+                val buttonHeld = held.any { it.press.device == press.device && it.press.binding.hotkeyButton() != null }
                 alreadyHeld.forEach { it.modifierTapContext = null }
                 stopRepeating()
                 val route = "modifier $modifier" + (action?.let { " · tap: $it" } ?: "")
                 held.add(Held(press, mutableSetOf(press.binding), action, true, null,
-                    modifier = modifier, modifierTapContext = repeatContext.takeIf { alreadyHeld.isEmpty() },
+                    modifier = modifier, modifierTapContext = repeatContext.takeIf { alreadyHeld.isEmpty() && !buttonHeld },
                     route = route))
                 return InputResult(true, action, reason = route)
             }

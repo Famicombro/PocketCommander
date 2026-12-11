@@ -195,7 +195,7 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
             add(ControlOption(controller?.name ?: if (profile == null) stringResource(R.string.input_no_device)
                 else stringResource(R.string.hotkey_offline_profile)))
             for (modifier in HotkeyModifier.entries) {
-                add(ControlOption(modifier.name))
+                add(ControlOption(if (modifier == HotkeyModifier.L2) "L2 · Fn1" else "R2 · Fn2"))
                 val selectionUsesTrigger = profile != null &&
                     input.layout.overrides(profile)[InputAction.SELECT]?.modifier() == modifier
                 if (selectionUsesTrigger) {
@@ -283,6 +283,14 @@ private fun HotkeyAction?.hotkeySettingsIcon(): Int = when (this) {
     HotkeyAction.QUICK_COPY -> R.drawable.ic_context_copy
     HotkeyAction.QUICK_MOVE -> R.drawable.ic_context_cut
     HotkeyAction.SELECT_EXTENSION -> R.drawable.ic_context_select_extension
+    HotkeyAction.PASTE -> R.drawable.ic_context_paste
+    HotkeyAction.CREATE_FOLDER -> R.drawable.ic_context_new_folder
+    HotkeyAction.RENAME -> R.drawable.ic_context_rename
+    HotkeyAction.DELETE -> R.drawable.ic_context_delete
+    HotkeyAction.APP_MENU -> R.drawable.ic_toolbar_settings
+    HotkeyAction.CLEAR_SELECTION -> R.drawable.ic_context_clear_selection
+    HotkeyAction.SELECT_ALL -> R.drawable.ic_context_select_all
+    HotkeyAction.PROPERTIES -> R.drawable.ic_context_info
     null -> R.drawable.ic_context_clear_selection
 }
 

@@ -149,6 +149,58 @@ class BrowserFileOperationTest {
     }
 
     @Test
+    fun factoryHotkeysUseTheRealBrowserOperationsAndKeepTheClipboardIndependent() {
+        showBrowser()
+        pressChord(KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.KEYCODE_BUTTON_X)
+        compose.runOnIdle { assertEquals(1, browser.state.value.first.selectedIds.size) }
+        pressChord(KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.KEYCODE_BUTTON_B)
+        compose.runOnIdle { assertTrue(browser.state.value.first.selectedIds.isEmpty()) }
+        pressChord(KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.KEYCODE_DPAD_DOWN)
+        waitForText("Имя: sample.txt")
+        press(KeyEvent.KEYCODE_BUTTON_B)
+
+        pressChord(KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_DPAD_UP)
+        enterName("renamed.txt")
+        waitForText("Новое имя: renamed.txt")
+        val renamed = File(source.parentFile, "renamed.txt")
+        compose.waitUntil(5_000) { renamed.exists() && browser.state.value.first.status == ReadStatus.READY }
+        pressChord(KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_DPAD_DOWN)
+        waitForText("Объекты будут удалены безвозвратно.")
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        assertTrue(renamed.exists())
+
+        pressChord(KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_Y)
+        awaitSuccess()
+        val copied = File(destination.parentFile, renamed.name)
+        assertEquals("synthetic", copied.readText())
+        compose.runOnIdle { assertNull(browser.operations.buffer) }
+
+        press(KeyEvent.KEYCODE_BUTTON_R1)
+        compose.waitUntil(5_000) { browser.state.value.second.status == ReadStatus.READY }
+        compose.runOnIdle { browser.setCursor(PanelId.SECOND, "file:${copied.canonicalPath}") }
+        pressChord(KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_DPAD_DOWN)
+        waitForText("Объекты будут удалены безвозвратно.")
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        compose.waitUntil(5_000) { !copied.exists() && browser.state.value.first.status == ReadStatus.READY }
+
+        press(KeyEvent.KEYCODE_BUTTON_L1)
+        compose.runOnIdle { browser.setCursor(PanelId.FIRST, "file:${renamed.canonicalPath}") }
+        pressChord(KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_X)
+        compose.waitUntil(5_000) { copied.exists() && !renamed.exists() && browser.state.value.second.status == ReadStatus.READY }
+        compose.runOnIdle { assertNull(browser.operations.buffer) }
+        press(KeyEvent.KEYCODE_BUTTON_R1)
+        compose.runOnIdle { browser.setCursor(PanelId.SECOND, "file:${copied.canonicalPath}") }
+        openContext()
+        choose(ContextCommand.MOVE)
+        press(KeyEvent.KEYCODE_BUTTON_L1)
+        pressChord(KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_A)
+        compose.waitUntil(5_000) { renamed.exists() && !copied.exists() && browser.state.value.first.status == ReadStatus.READY }
+        pressChord(KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_B)
+        enterName("new-folder")
+        compose.waitUntil(5_000) { File(source.parentFile, "new-folder").isDirectory }
+    }
+
+    @Test
     fun practiceCommandsCannotMutateEvenExistingFixturePaths() {
         val simulated = mutableListOf<ContextCommand>()
         showBrowser(BrowserPracticeMode(report = { _, _, _ -> }, onCommand = { simulated.add(it) }))
@@ -716,6 +768,17 @@ class BrowserFileOperationTest {
             assertTrue("Gamepad key ${KeyEvent.keyCodeToString(code)} was not routed", dispatchKey(code, KeyEvent.ACTION_DOWN, now))
             if (heldRepeat) assertTrue(dispatchKey(code, KeyEvent.ACTION_DOWN, now, repeat = 1))
             dispatchKey(code, KeyEvent.ACTION_UP, now)
+        }
+    }
+
+    private fun pressChord(modifier: Int, button: Int) {
+        compose.runOnIdle {
+            val now = SystemClock.uptimeMillis()
+            assertTrue(dispatchKey(modifier, KeyEvent.ACTION_DOWN, now))
+            assertTrue(dispatchKey(button, KeyEvent.ACTION_DOWN, now))
+            assertTrue(dispatchKey(button, KeyEvent.ACTION_DOWN, now, repeat = 1))
+            dispatchKey(button, KeyEvent.ACTION_UP, now)
+            dispatchKey(modifier, KeyEvent.ACTION_UP, now)
         }
     }
 

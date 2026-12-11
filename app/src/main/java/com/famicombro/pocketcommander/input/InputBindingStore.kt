@@ -40,7 +40,7 @@ internal class InputBindingStore(context: Context) {
                         .put("product", profile.product).put("actions", actions).put("hotkeys", hotkeys)
                 )
             }
-            return JSONObject().put("version", 2).put("profiles", profiles).toString()
+            return JSONObject().put("version", 3).put("profiles", profiles).toString()
         }
 
         fun decode(json: String?): InputLayout {
@@ -48,7 +48,7 @@ internal class InputBindingStore(context: Context) {
             return try {
                 val root = JSONObject(json)
                 val version = root.getInt("version")
-                require(version == 1 || version == 2)
+                require(version in 1..3)
                 val entries = root.getJSONArray("profiles")
                 val hotkeys = mutableMapOf<ControllerProfile, Map<Hotkey, HotkeyAction?>>()
                 val profiles = buildMap {
@@ -73,9 +73,10 @@ internal class InputBindingStore(context: Context) {
                         put(profile, if (version == 1) migrateLegacyStart(decoded) else decoded)
                         val chords = data.optJSONObject("hotkeys")
                         if (chords != null) {
-                            hotkeys[profile] = decodeHotkeys(chords.keys().asSequence().associateWith { key ->
+                            val stored = decodeHotkeys(chords.keys().asSequence().associateWith { key ->
                                 if (chords.isNull(key)) null else chords.optString(key)
                             })
+                            hotkeys[profile] = migrateFactoryHotkeys(version, stored)
                         }
                     }
                 }

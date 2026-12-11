@@ -14,6 +14,36 @@ class HotkeyTest {
     private val a = key(KeyEvent.KEYCODE_BUTTON_A)
 
     @Test
+    fun migrationRestoresRenameOnlyForTheStaleToolbarAssignment() {
+        val rename = Hotkey(HotkeyModifier.L2, HotkeyButton.UP)
+        val other = Hotkey(HotkeyModifier.L2, HotkeyButton.LEFT)
+        val disabled = Hotkey(HotkeyModifier.R2, HotkeyButton.LEFT)
+        val old = mapOf(rename to HotkeyAction.FOCUS_TOOLBAR, other to HotkeyAction.FOCUS_TOOLBAR, disabled to null)
+        val migrated = migrateFactoryHotkeys(2, old)
+        assertEquals(old - rename, migrated)
+        assertEquals(HotkeyAction.RENAME, InputLayout(hotkeys = mapOf(profile to migrated)).hotkeyAction(profile, rename))
+        assertEquals(old, migrateFactoryHotkeys(3, old))
+        assertEquals(mapOf(rename to null), migrateFactoryHotkeys(2, mapOf(rename to null)))
+        assertEquals(mapOf(rename to HotkeyAction.SEARCH),
+            migrateFactoryHotkeys(2, mapOf(rename to HotkeyAction.SEARCH)))
+    }
+
+    @Test
+    fun factoryPrimaryButtonsKeepTheirExistingActions() {
+        val expected = mapOf(
+            KeyEvent.KEYCODE_DPAD_UP to InputAction.MOVE_UP, KeyEvent.KEYCODE_DPAD_DOWN to InputAction.MOVE_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT to InputAction.PAGE_UP, KeyEvent.KEYCODE_DPAD_RIGHT to InputAction.PAGE_DOWN,
+            KeyEvent.KEYCODE_BUTTON_A to InputAction.OPEN, KeyEvent.KEYCODE_BUTTON_B to InputAction.BACK,
+            KeyEvent.KEYCODE_BUTTON_X to InputAction.CONTEXT_MENU, KeyEvent.KEYCODE_BUTTON_Y to InputAction.SELECT,
+            KeyEvent.KEYCODE_BUTTON_L1 to InputAction.PANEL_ONE, KeyEvent.KEYCODE_BUTTON_R1 to InputAction.PANEL_TWO,
+            KeyEvent.KEYCODE_BUTTON_START to InputAction.FOCUS_TOOLBAR
+        )
+        val layout = InputLayout()
+        assertEquals(expected, defaultBindings.entries.associate { it.value.key to it.key })
+        expected.forEach { (code, action) -> assertEquals(action, layout.action(profile, key(code).binding)) }
+    }
+
+    @Test
     fun historyHotkeysRoundTripWithoutChangingOtherProfilesOrDefaults() {
         val back = Hotkey(HotkeyModifier.L2, HotkeyButton.LEFT)
         val forward = Hotkey(HotkeyModifier.L2, HotkeyButton.RIGHT)
@@ -36,7 +66,7 @@ class HotkeyTest {
         val other = ControllerProfile("other", 3, 4)
         assertNull(restored.hotkeyAction(other, back))
         assertNull(restored.hotkeyAction(other, forward))
-        assertEquals(HotkeyAction.HOME, restored.hotkeyAction(profile, Hotkey(HotkeyModifier.L2, HotkeyButton.DOWN)))
+        assertEquals(HotkeyAction.DELETE, restored.hotkeyAction(profile, Hotkey(HotkeyModifier.L2, HotkeyButton.DOWN)))
     }
 
     @Test
@@ -53,19 +83,19 @@ class HotkeyTest {
         router.handle(left, true, 1, 600)
         router.handle(left, false, 0, 700)
         assertEquals(listOf(HotkeyAction.FOCUS_TOOLBAR), calls)
-        assertEquals(HotkeyAction.HOME, restored.hotkeyAction(profile, Hotkey(HotkeyModifier.L2, HotkeyButton.DOWN)))
+        assertEquals(HotkeyAction.DELETE, restored.hotkeyAction(profile, Hotkey(HotkeyModifier.L2, HotkeyButton.DOWN)))
     }
 
     @Test
-    fun allSixteenDefaultsConsumeTheButtonAndNeverRepeat() {
+    fun allEighteenSlotsConsumeTheButtonAndNeverRepeat() {
         val expected = listOf(
-            null, HotkeyAction.HOME, null, null, HotkeyAction.FAVORITES, HotkeyAction.REFRESH,
-            HotkeyAction.SEARCH, HotkeyAction.TOGGLE_PANELS,
-            null, null, HotkeyAction.QUICK_COPY, HotkeyAction.QUICK_MOVE, null, null, null,
-            HotkeyAction.SELECT_EXTENSION
+            HotkeyAction.RENAME, HotkeyAction.DELETE, null, null, HotkeyAction.PASTE, HotkeyAction.CREATE_FOLDER,
+            HotkeyAction.QUICK_MOVE, HotkeyAction.QUICK_COPY, null,
+            HotkeyAction.REFRESH, HotkeyAction.PROPERTIES, HotkeyAction.HISTORY_BACK, HotkeyAction.HISTORY_FORWARD,
+            HotkeyAction.APP_MENU, HotkeyAction.CLEAR_SELECTION, HotkeyAction.SELECT_ALL, HotkeyAction.SELECT_EXTENSION, null
         )
-        assertEquals(16, Hotkey.all.size)
-        assertEquals(16, Hotkey.all.map { it.storageKey }.toSet().size)
+        assertEquals(18, Hotkey.all.size)
+        assertEquals(18, Hotkey.all.map { it.storageKey }.toSet().size)
         for ((chord, action) in Hotkey.all.zip(expected)) {
             val executed = mutableListOf<HotkeyAction>()
             val router = InputRouter(InputLayout()) { fail("Ordinary action leaked: $it"); false }
@@ -102,7 +132,7 @@ class HotkeyTest {
         router.handle(left, false, 0, 22)
         router.handle(l2, false, 0, 23)
         router.handle(analogR2, false, 0, 24)
-        assertEquals(listOf(HotkeyAction.QUICK_COPY), calls)
+        assertEquals(listOf(HotkeyAction.HISTORY_BACK), calls)
     }
 
     @Test
@@ -128,7 +158,7 @@ class HotkeyTest {
         router.reset()
         router.mode = InputMode.DIAGNOSTICS
         router.handle(l2, true, 0, 10)
-        assertTrue(router.handle(a, true, 0, 11).reason.contains("FAVORITES (diagnostics)"))
+        assertTrue(router.handle(a, true, 0, 11).reason.contains("PASTE (diagnostics)"))
         assertTrue(hotkeys.isEmpty())
         assertEquals(listOf(InputAction.OPEN, InputAction.OPEN), actions)
     }
@@ -171,8 +201,8 @@ class HotkeyTest {
         val restored = InputLayout(hotkeys = mapOf(profile to decoded))
         assertNull(restored.hotkeyAction(profile, chord))
         assertEquals(HotkeyAction.REFRESH, restored.hotkeyAction(profile, custom))
-        assertEquals(HotkeyAction.QUICK_MOVE, restored.hotkeyAction(profile, normal))
-        assertEquals(HotkeyAction.FAVORITES, InputLayout(hotkeys = mapOf(profile to decodeHotkeys(emptyMap())))
+        assertEquals(HotkeyAction.HISTORY_FORWARD, restored.hotkeyAction(profile, normal))
+        assertEquals(HotkeyAction.PASTE, InputLayout(hotkeys = mapOf(profile to decodeHotkeys(emptyMap())))
             .hotkeyAction(profile, chord))
     }
 
@@ -187,8 +217,8 @@ class HotkeyTest {
         assertNull(layout.hotkeyAction(profile, chord))
         assertEquals(HotkeyAction.HOME, layout.reset(profile).hotkeyAction(profile, another))
         val reset = layout.resetHotkeys(profile)
-        assertEquals(HotkeyAction.FAVORITES, reset.hotkeyAction(profile, chord))
-        assertNull(reset.hotkeyAction(profile, another))
+        assertEquals(HotkeyAction.PASTE, reset.hotkeyAction(profile, chord))
+        assertEquals(HotkeyAction.REFRESH, reset.hotkeyAction(profile, another))
         assertEquals(HotkeyAction.SEARCH, reset.hotkeyAction(otherProfile, chord))
         assertEquals(InputAction.OPEN_APP_MENU, reset.action(profile, l2.binding))
         val actions = mutableListOf<InputAction>()
@@ -202,5 +232,48 @@ class HotkeyTest {
         assertTrue(actions.isEmpty())
         router.handle(l2, false, 0, 11)
         assertEquals(listOf(InputAction.OPEN_APP_MENU), actions)
+    }
+
+    @Test
+    fun selectSlotsAreReservedAndExplicitAssignmentsSurviveRoundTrip() {
+        val select = key(KeyEvent.KEYCODE_BUTTON_SELECT)
+        val left = Hotkey(HotkeyModifier.L2, HotkeyButton.SELECT)
+        val right = Hotkey(HotkeyModifier.R2, HotkeyButton.SELECT)
+        val factory = InputLayout()
+        assertNull(factory.action(profile, select.binding))
+        assertNull(factory.hotkeyAction(profile, left))
+        assertNull(factory.hotkeyAction(profile, right))
+        val chosen = factory.assignHotkey(profile, left, HotkeyAction.FAVORITES)
+            .assignHotkey(profile, right, null)
+        val stored = decodeHotkeys(encodeHotkeys(chosen.hotkeyOverrides(profile)))
+        assertEquals(mapOf(left to HotkeyAction.FAVORITES, right to null), stored)
+        val actions = mutableListOf<InputAction>()
+        val calls = mutableListOf<HotkeyAction>()
+        val layout = InputLayout(hotkeys = mapOf(profile to stored))
+            .assign(profile, InputAction.OPEN_APP_MENU, select.binding)
+        val router = InputRouter(layout) { actions.add(it) }
+        router.onHotkey = { calls.add(it) }
+        router.handle(l2, true, 0, 0)
+        router.handle(select, true, 0, 1)
+        router.handle(select, false, 0, 2)
+        router.handle(l2, false, 0, 3)
+        router.handle(select, true, 0, 4)
+        assertEquals(listOf(HotkeyAction.FAVORITES), calls)
+        assertEquals(listOf(InputAction.OPEN_APP_MENU), actions)
+    }
+
+    @Test
+    fun buttonPressedFirstDoesNotRetroactivelyFireChordOrTriggerTap() {
+        val actions = mutableListOf<InputAction>()
+        val calls = mutableListOf<HotkeyAction>()
+        val layout = InputLayout().assign(profile, InputAction.OPEN_APP_MENU, l2.binding)
+        val router = InputRouter(layout) { actions.add(it) }
+        router.onHotkey = { calls.add(it) }
+        router.handle(a, true, 0, 0)
+        router.handle(l2, true, 0, 1)
+        router.handle(a, false, 0, 2)
+        router.handle(l2, false, 0, 3)
+        assertEquals(listOf(InputAction.OPEN), actions)
+        assertTrue(calls.isEmpty())
     }
 }
