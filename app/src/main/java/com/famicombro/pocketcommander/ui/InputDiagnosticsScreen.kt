@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,7 +39,7 @@ internal fun InputDiagnosticsScreen(input: AndroidInputAdapter, modifier: Modifi
         input.observeSystemBack()
         input.closeDiagnostics()
     }
-    Column(modifier.fillMaxSize().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier.fillMaxSize().padding(horizontal = 8.dp).pocketEnter(PocketMotion.Screen), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(stringResource(R.string.input_diagnostic_exit_hint), style = MaterialTheme.typography.titleLarge)
         DiagnosticDevice(input)
         DiagnosticLastPress(input)
@@ -85,7 +86,9 @@ private fun DiagnosticLastPress(input: AndroidInputAdapter) {
 @Composable
 private fun DiagnosticJournal(input: AndroidInputAdapter, modifier: Modifier) {
     val log = input.diagnostics
-    LazyColumn(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val list = rememberLazyListState()
+    LazyColumn(modifier.fillMaxWidth().pocketScrollIndicator(list, sideGutter = 4.dp), state = list,
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
         item(key = "journal-head") { Spacer(Modifier.height(1.dp)) }
         if (log.isEmpty()) item {
             Text(stringResource(R.string.input_diagnostic_hint), style = MaterialTheme.typography.bodySmall)

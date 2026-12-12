@@ -2,12 +2,10 @@ package com.famicombro.pocketcommander.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -156,9 +154,9 @@ internal fun AdaptiveInputScreen(
     val content: @Composable () -> Unit = {
         PocketCommanderTheme(darkTheme = true) {
             Surface(
-                modifier = if (fullscreen) Modifier.fillMaxSize()
+                modifier = (if (fullscreen) Modifier.fillMaxSize()
                 else Modifier.widthIn(max = if (presentation == InputMode.EXPANDED) 560.dp else 400.dp)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()).pocketEnter(if (fullscreen) PocketMotion.Screen else PocketMotion.Dialog),
                 shape = if (fullscreen) MaterialTheme.shapes.extraSmall else MaterialTheme.shapes.extraLarge,
                 color = if (fullscreen) MaterialTheme.colorScheme.surface else AlertDialogDefaults.containerColor
             ) {
@@ -179,7 +177,7 @@ internal fun AdaptiveInputScreen(
                 }
                 Column(
                     (if (fullscreen) Modifier.safeDrawingPadding() else Modifier)
-                        .verticalScroll(rememberScrollState()).padding(
+                        .pocketVerticalScroll(edgeInset = if (fullscreen) 0.dp else 22.dp).padding(
                         horizontal = if (fullscreen) 12.dp else 20.dp,
                         vertical = if (fullscreen) 4.dp else 16.dp
                     )
@@ -211,12 +209,15 @@ internal fun AdaptiveInputScreen(
                     )
                     options?.invoke()
                     if (submitting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    val buttons = rememberPocketCursorGroup(confirmFocused, listOf(false, true))
+                    Row(Modifier.fillMaxWidth().pocketCursorGroup(buttons, MaterialTheme.colorScheme.secondaryContainer, 50.dp),
+                        horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = onCancel, enabled = !submitting,
-                            colors = inputButtonColors(confirmFocused == false)) {
+                            modifier = Modifier.pocketCursorTarget(buttons, false), colors = inputButtonColors(confirmFocused == false)) {
                             Text(cancelLabel)
                         }
-                        TextButton(onClick = onConfirm, enabled = canEdit, colors = inputButtonColors(confirmFocused == true)) {
+                        TextButton(onClick = onConfirm, enabled = canEdit,
+                            modifier = Modifier.pocketCursorTarget(buttons, true), colors = inputButtonColors(confirmFocused == true)) {
                             Text(confirmLabel)
                         }
                     }
@@ -257,6 +258,5 @@ internal fun AdaptiveInputScreen(
 @Composable
 private fun inputButtonColors(highlighted: Boolean): ButtonColors =
     if (highlighted) ButtonDefaults.textButtonColors(
-        containerColor = MaterialTheme.colorScheme.secondaryContainer,
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer
     ) else ButtonDefaults.textButtonColors()

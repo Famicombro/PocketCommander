@@ -11,7 +11,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -24,15 +23,14 @@ import com.famicombro.pocketcommander.R
 @Composable
 internal fun ZipDestinationScreen(
     request: ZipDestinationRequest,
-    onChoose: (ZipDestinationChoice) -> Unit, onBack: () -> Unit
+    onChoose: (ZipDestinationChoice) -> Unit, onBack: () -> Unit,
+    onNavigation: (PocketListCursor?) -> Unit
 ) {
     val rows = ZipDestinationChoice.entries
     val list = rememberLazyListState()
-    LaunchedEffect(request.cursor) {
-        val index = request.cursor
-        if (index in rows.indices && list.layoutInfo.visibleItemsInfo.none { it.index == index }) list.scrollToItem(index)
-    }
-    Surface(Modifier.fillMaxSize()) {
+    val navigation = rememberPocketListCursor(list, request.cursor)
+    ReportPocketListCursor(navigation, onNavigation)
+    Surface(Modifier.fillMaxSize().pocketEnter(PocketMotion.Screen)) {
         Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onBack) { Text(stringResource(R.string.browser_menu_back)) }
@@ -45,14 +43,13 @@ internal fun ZipDestinationScreen(
                 request.selected.size == 1 -> request.selected.single().item.name
                 else -> pluralStringResource(R.plurals.context_selected_count, request.selected.size, request.selected.size)
             }, style = MaterialTheme.typography.bodyMedium)
-            LazyColumn(Modifier.weight(1f), state = list) {
-                itemsIndexed(rows) { index, row ->
+            LazyColumn(Modifier.weight(1f).pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(list, sideGutter = 4.dp), state = list) {
+                itemsIndexed(rows, key = { _, row -> row.name }) { index, row ->
                     val enabled = request.enabled(row)
-                    val focused = index == request.cursor
+                    val focused = navigation.accepts(index)
                     val scheme = MaterialTheme.colorScheme
-                    val background = if (focused) scheme.secondaryContainer else scheme.surface
                     val ink = if (focused) scheme.onSecondaryContainer else scheme.onSurface
-                    Surface(color = background) {
+                    Surface(color = androidx.compose.ui.graphics.Color.Transparent) {
                         Column(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                 .selectable(selected = focused, enabled = enabled, role = Role.Button) { onChoose(row) }

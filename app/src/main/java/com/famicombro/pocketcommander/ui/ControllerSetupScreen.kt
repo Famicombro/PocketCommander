@@ -14,8 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -167,6 +165,7 @@ internal fun ControllerSetupScreen(
         }
     }
 
+    val indicators = rememberPocketCursorGroup(focused, actions.map { it.label })
     val body: @Composable (Boolean) -> Unit = { compact ->
         Column(
             Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(vertical = 8.dp),
@@ -220,7 +219,8 @@ internal fun ControllerSetupScreen(
                         stringResource(if (candidate.binding.axis < 0) R.string.setup_release_button else R.string.setup_release_axis),
                         textAlign = TextAlign.Center
                     )
-                    if (replace != null) SetupAction(replace, replace.label == focused)
+                    if (replace != null) SetupAction(replace, replace.label == focused,
+                        Modifier.pocketCursorTarget(indicators, replace.label))
                 }
                 candidate != null -> SetupFeedback(
                     SetupSignal.DETECTED, "●",
@@ -236,7 +236,7 @@ internal fun ControllerSetupScreen(
         }
     }
 
-    SetupLayout(modifier, header, body, footer, focused)
+    SetupLayout(modifier, header, body, footer, focused, indicators)
 }
 
 private data class SetupButton(val label: String, val enabled: Boolean = true, val onClick: () -> Unit)
@@ -276,15 +276,18 @@ private fun SetupLayout(
     header: @Composable () -> Unit,
     body: @Composable (Boolean) -> Unit,
     footer: List<SetupButton>,
-    focused: String?
+    focused: String?,
+    indicators: PocketCursorGroup
 ) {
-    BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)) {
+    BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)
+        .pocketEnter(PocketMotion.Screen)
+        .pocketCursorGroup(indicators, MaterialTheme.colorScheme.secondaryContainer, 50.dp)) {
         val fontScale = LocalDensity.current.fontScale
         val compact = maxHeight < (350 * fontScale).dp || maxWidth < 360.dp
         val scrollWholeScreen = maxHeight < (275 * fontScale).dp
         val height = maxHeight
         Column(
-            if (scrollWholeScreen) Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = height)
+            if (scrollWholeScreen) Modifier.fillMaxWidth().pocketVerticalScroll(sideGutter = 4.dp).heightIn(min = height)
             else Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -295,7 +298,7 @@ private fun SetupLayout(
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     val bodyHeight = maxHeight
                     Column(
-                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = bodyHeight),
+                        Modifier.fillMaxWidth().pocketVerticalScroll(sideGutter = 4.dp).heightIn(min = bodyHeight),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) { body(compact) }
@@ -305,7 +308,8 @@ private fun SetupLayout(
                 Modifier.fillMaxWidth().padding(top = 4.dp),
                 horizontalArrangement = Arrangement.Center
             ) {
-                footer.forEach { button -> SetupAction(button, button.label == focused) }
+                footer.forEach { button -> SetupAction(button, button.label == focused,
+                    Modifier.pocketCursorTarget(indicators, button.label)) }
             }
         }
     }
@@ -313,15 +317,14 @@ private fun SetupLayout(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SetupAction(button: SetupButton, focused: Boolean) {
+private fun SetupAction(button: SetupButton, focused: Boolean, modifier: Modifier) {
     val requester = remember { BringIntoViewRequester() }
     LaunchedEffect(focused) { if (focused) requester.bringIntoView() }
     TextButton(
         onClick = button.onClick,
         enabled = button.enabled,
-        modifier = Modifier.bringIntoViewRequester(requester),
+        modifier = modifier.bringIntoViewRequester(requester),
         colors = if (focused) ButtonDefaults.textButtonColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
         ) else ButtonDefaults.textButtonColors()
     ) {

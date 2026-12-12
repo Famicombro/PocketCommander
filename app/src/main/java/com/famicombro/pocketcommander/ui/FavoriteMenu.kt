@@ -1,9 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
@@ -22,7 +20,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -34,7 +31,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.SharedVolume
-import kotlinx.coroutines.flow.first
 
 internal sealed interface FavoriteSystemRow {
     data object DEVICE : FavoriteSystemRow
@@ -160,47 +156,38 @@ internal fun favoriteUsbRows(volumes: List<SharedVolume>, detected: List<Favorit
 
 @Composable
 internal fun FavoriteMenuContent(
-    state: FavoriteMenuState, rows: List<FavoriteRow>, editable: Boolean,
+    state: FavoriteMenuState, rows: List<FavoriteRow>, editable: Boolean, interactive: Boolean,
     onOpen: (FavoriteRow) -> Unit, onToggle: (FavoriteRow) -> Unit,
-    onContext: (FavoriteRow) -> Unit, onCommand: (FavoriteCommand) -> Unit
+    onContext: (FavoriteRow) -> Unit, onCommand: (FavoriteCommand) -> Unit,
+    onNavigation: (PocketListCursor?) -> Unit
 ) {
     val commands = state.commands
     val focused = if (commands.isEmpty()) state.index(rows) else state.commandIndex
     val foldersList = rememberLazyListState()
     val commandsList = rememberLazyListState()
     val list = if (commands.isEmpty()) foldersList else commandsList
-    LaunchedEffect(commands, focused, rows.size) {
-        val info = snapshotFlow { list.layoutInfo }.first { it.viewportSize.height > 0 }
-        val row = info.visibleItemsInfo.firstOrNull { it.index == focused }
-        if (row == null) list.scrollToItem(focused)
-        else {
-            val delta = when {
-                row.offset < info.viewportStartOffset -> row.offset - info.viewportStartOffset
-                row.offset + row.size > info.viewportEndOffset -> row.offset + row.size - info.viewportEndOffset
-                else -> 0
-            }
-            if (delta != 0) list.scrollBy(delta.toFloat())
-        }
-    }
-    Column(Modifier.fillMaxWidth()) {
+    val navigation = rememberPocketListCursor(list, focused.takeIf { interactive }, interactive)
+    ReportPocketListCursor(navigation, onNavigation)
+    Column(Modifier.fillMaxWidth().pocketEnter(PocketMotion.Screen, commands.isNotEmpty())) {
         Text(stringResource(R.string.favorite_menu), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             style = MaterialTheme.typography.titleLarge)
-        LazyColumn(state = list, modifier = Modifier.weight(1f, fill = false)) {
+        LazyColumn(state = list, userScrollEnabled = interactive, modifier = Modifier.weight(1f, fill = false)
+            .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(list, sideGutter = 4.dp)) {
             if (commands.isEmpty()) {
-                itemsIndexed(rows, key = { _, row -> row.key.toString() }) { index, row ->
+                itemsIndexed(rows, key = { _, row -> row.key.toString() }) { _, row ->
                     val target = row.target
                     val selected = target != null && target in state.selected
                     val canSelect = editable && target != null
                     FavoriteLine(
-                        row.label, row.icon, index == focused, row.unavailable, { onOpen(row) },
+                        row.label, row.icon, row.unavailable, { onOpen(row) },
                         folder = target != null, selected = selected,
                         toggle = if (canSelect) ({ onToggle(row) }) else null,
                         context = if (canSelect) ({ onContext(row) }) else null
                     )
                 }
             } else {
-                itemsIndexed(commands) { index, command ->
-                    FavoriteLine(stringResource(command.title), command.icon, index == focused, false, { onCommand(command) })
+                itemsIndexed(commands) { _, command ->
+                    FavoriteLine(stringResource(command.title), command.icon, false, { onCommand(command) })
                 }
             }
         }
@@ -209,11 +196,11 @@ internal fun FavoriteMenuContent(
 
 @Composable
 private fun FavoriteLine(
-    label: String, icon: Int, focused: Boolean, unavailable: Boolean, open: () -> Unit,
+    label: String, icon: Int, unavailable: Boolean, open: () -> Unit,
     folder: Boolean = false, selected: Boolean = false, toggle: (() -> Unit)? = null, context: (() -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().background(if (focused) colors.secondaryContainer else colors.surface),
+    Row(Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Start) {
         val selectLabel = stringResource(R.string.browser_select_item, label)
         val iconModifier = if (toggle == null) Modifier else Modifier

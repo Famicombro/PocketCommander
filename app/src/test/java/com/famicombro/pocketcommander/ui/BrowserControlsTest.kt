@@ -85,6 +85,23 @@ class BrowserControlsTest {
     }
 
     @Test
+    fun cursorSlidesBetweenVisibleRowsButSnapsAcrossCyclicEnds() {
+        assertTrue(cursorSlidesBetween(1, 2, 7))
+        assertTrue(cursorSlidesBetween(2, 1, 7))
+        assertFalse(cursorSlidesBetween(0, 6, 7))
+        assertFalse(cursorSlidesBetween(6, 0, 7))
+        assertFalse(cursorSlidesBetween(-1, 2, 7))
+    }
+
+    @Test
+    fun adjacentCursorEstimatesUseOnlyTheNearestViewportEdge() {
+        assertEquals(48, adjacentCursorOffset(6, 5, 192, 48, 0, 0, 240))
+        assertEquals(-48, adjacentCursorOffset(4, 5, 0, 48, 0, 0, 240))
+        assertEquals(30, adjacentCursorOffset(6, 5, 170, 48, 4, 0, 240))
+        assertNull(adjacentCursorOffset(50_000, 5, 192, 48, 0, 0, 240))
+    }
+
+    @Test
     fun cursorScrollFitsBothEdgesAndHandlesLargeRows() {
         assertEquals(-8, cursorScrollAdjustment(-8, 48, 0, 240))
         assertEquals(20, cursorScrollAdjustment(212, 48, 0, 240))

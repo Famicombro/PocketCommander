@@ -2,11 +2,10 @@ package com.famicombro.pocketcommander.ui
 
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -42,6 +41,8 @@ internal class FileConflict(
             else -> true
         }
     }
+    val displayedChoices = ConflictChoice.entries.filter { it != ConflictChoice.MERGE || details.canMerge }
+    fun displayedIndex() = displayedChoices.indexOf(selected) + 1
     var selected by mutableStateOf(if (details.sameObject) ConflictChoice.KEEP_BOTH else ConflictChoice.SKIP)
         private set
     var applyToAll by mutableStateOf(false)
@@ -59,9 +60,12 @@ internal class FileConflict(
 }
 
 @Composable
-internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapter, onCancel: () -> Unit) {
+internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapter, onCancel: () -> Unit,
+    onNavigation: (PocketListCursor?) -> Unit) {
     val focus = remember { FocusRequester() }
-    val scroll = rememberScrollState()
+    val list = rememberLazyListState()
+    val navigation = rememberPocketListCursor(list, conflict.displayedIndex(), automatic = conflict.navigated, firstRow = 1)
+    ReportPocketListCursor(navigation, onNavigation)
     LaunchedEffect(focus) { focus.requestFocus() }
     val active = input.activeInput
     val up = bindingName(input.layout, active?.profile, active?.keyboard == true, InputAction.MOVE_UP)
@@ -70,11 +74,13 @@ internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapt
     val back = bindingName(input.layout, active?.profile, active?.keyboard == true, InputAction.BACK)
     val select = bindingName(input.layout, active?.profile, active?.keyboard == true, InputAction.SELECT)
     Surface(
-        Modifier.fillMaxSize().focusRequester(focus)
+        Modifier.fillMaxSize().pocketEnter(PocketMotion.Dialog).focusRequester(focus)
             .onPreviewKeyEvent { isBindableKey(it.nativeKeyEvent.keyCode) }
             .focusable()
     ) {
-        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)
+            .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer, radius = 50.dp).pocketScrollIndicator(list, sideGutter = 4.dp), state = list) {
+            item("details") {
             Text("Конфликт имён", style = MaterialTheme.typography.titleLarge)
             ConflictDetails("Исходный объект", conflict.details.source, conflict.source, conflict.details.sourceFolders)
             ConflictDetails("В каталоге назначения", conflict.details.existing, conflict.destination, conflict.details.destinationFolders)
@@ -89,17 +95,14 @@ internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapt
                 Spacer(Modifier.width(8.dp))
                 Text("Применить ко всем ($select)", modifier = Modifier.weight(1f))
             }
-            ConflictChoice.entries.filter { it != ConflictChoice.MERGE || conflict.details.canMerge }.forEach { choice ->
-                val relocation = remember { BringIntoViewRequester() }
-                LaunchedEffect(conflict.selected, conflict.navigated) {
-                    if (conflict.navigated && conflict.selected == choice) relocation.bringIntoView()
-                }
+            }
+            itemsIndexed(conflict.displayedChoices, key = { _, choice -> choice.name }) { index, choice ->
+                val focused = navigation.accepts(index + 1)
                 TextButton(
                     onClick = { if (choice == ConflictChoice.CANCEL) onCancel() else conflict.choose(choice) },
                     enabled = choice in conflict.choices,
-                    modifier = Modifier.fillMaxWidth().bringIntoViewRequester(relocation),
-                    colors = if (choice == conflict.selected) ButtonDefaults.textButtonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = if (focused) ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                     ) else ButtonDefaults.textButtonColors()
                 ) {

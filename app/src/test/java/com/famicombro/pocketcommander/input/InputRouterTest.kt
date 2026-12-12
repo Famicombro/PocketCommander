@@ -130,6 +130,30 @@ class InputRouterTest {
     }
 
     @Test
+    fun changingVerticalDirectionReplacesThePreviousRepeat() {
+        val actions = mutableListOf<InputAction>()
+        val router = InputRouter(InputLayout()) { actions.add(it); true }
+        val down = InputPress(1, null, InputBinding(1, KeyEvent.KEYCODE_DPAD_DOWN))
+        val up = InputPress(1, null, InputBinding(1, KeyEvent.KEYCODE_DPAD_UP))
+        router.handle(down, true, 0, 0)
+        assertNull(router.verticalRepeatDeadline())
+        router.repeat(350)
+        assertEquals(440L, router.verticalRepeatDeadline())
+        router.handle(up, true, 0, 400)
+        assertEquals(490L, router.nextRepeatAt())
+        router.repeat(440)
+        router.repeat(490)
+        router.handle(up, false, 0, 491)
+        assertNull(router.nextRepeatAt())
+        assertNull(router.verticalRepeatDeadline())
+        router.handle(down, true, 1, 770)
+        router.repeat(1000)
+        router.handle(down, false, 0, 1001)
+        assertEquals(listOf(InputAction.MOVE_DOWN, InputAction.MOVE_DOWN, InputAction.MOVE_UP, InputAction.MOVE_UP), actions)
+        assertFalse(router.hasRepeat())
+    }
+
+    @Test
     fun startNeverRepeatsAndADeviceResetEndsDirectionalRepeat() {
         val actions = mutableListOf<InputAction>()
         val router = InputRouter(InputLayout()) { actions.add(it) }

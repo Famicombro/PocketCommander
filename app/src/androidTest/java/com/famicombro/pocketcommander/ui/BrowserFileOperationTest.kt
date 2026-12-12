@@ -15,7 +15,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -110,10 +110,12 @@ class BrowserFileOperationTest {
     fun physicalOpenCutsAndPastesWhileContextActionTransfersToTheOtherPanel() {
         showBrowser()
         openContext()
+        awaitCommand(ContextCommand.MOVE)
         press(KeyEvent.KEYCODE_BUTTON_X, heldRepeat = true)
         awaitSuccess()
         assertTrue(source.exists())
         assertEquals("synthetic", destination.readText())
+        compose.runOnIdle { assertNull(browser.operations.buffer) }
 
         // Use the real delete command to free the destination for the following moves.
         press(KeyEvent.KEYCODE_BUTTON_R1)
@@ -125,7 +127,8 @@ class BrowserFileOperationTest {
         press(KeyEvent.KEYCODE_BUTTON_L1)
 
         openContext()
-        repeat(ContextCommand.MOVE.ordinal) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        awaitCommand(ContextCommand.MOVE)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         press(KeyEvent.KEYCODE_BUTTON_X)
         awaitSuccess()
         assertFalse(source.exists())
@@ -134,14 +137,17 @@ class BrowserFileOperationTest {
 
         press(KeyEvent.KEYCODE_BUTTON_R1)
         openDestinationItem()
-        repeat(ContextCommand.MOVE.ordinal) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        awaitCommand(ContextCommand.MOVE)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         press(KeyEvent.KEYCODE_BUTTON_A, heldRepeat = true)
+        compose.waitUntil(8_000) { browser.operations.buffer?.move == true }
         assertTrue(destination.exists())
         assertFalse(source.exists())
 
         press(KeyEvent.KEYCODE_BUTTON_L1)
         openContext()
-        repeat(ContextCommand.PASTE.ordinal) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        awaitCommand(ContextCommand.PASTE)
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
         press(KeyEvent.KEYCODE_BUTTON_A)
         awaitSuccess()
         assertFalse(destination.exists())
@@ -299,6 +305,7 @@ class BrowserFileOperationTest {
         val selectFolder = compose.activity.getString(R.string.browser_select_item, folder.name)
         compose.onNodeWithContentDescription(selectFolder).performClick()
         openContext()
+        awaitCommand(ContextCommand.MOVE)
         val bounds = compose.onNodeWithTag("file-context-menu").getUnclippedBoundsInRoot()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         assertEquals(bounds, compose.onNodeWithTag("file-context-menu").getUnclippedBoundsInRoot())
@@ -317,7 +324,8 @@ class BrowserFileOperationTest {
         assertEquals("inside", File(source.parentFile, "Games (1)/nested.bin").readText())
 
         openContext()
-        compose.onNodeWithTag("quick-COPY").performClick()
+        awaitCommand(ContextCommand.MOVE)
+        compose.onNodeWithTag("context-row-COPY").performTouchInput { longClick() }
         waitForText("Конфликт имён")
         press(KeyEvent.KEYCODE_BUTTON_Y)
         press(KeyEvent.KEYCODE_BUTTON_A)
@@ -326,9 +334,10 @@ class BrowserFileOperationTest {
         assertEquals("inside", File(source.parentFile, "Games (2)/nested.bin").readText())
 
         openContext()
-        repeat(ContextCommand.MOVE.ordinal) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        awaitCommand(ContextCommand.MOVE)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         press(KeyEvent.KEYCODE_BUTTON_X)
-        waitForText("Не выполнено: 2 из 2")
+        compose.onNodeWithTag("file-context-menu").assertExists()
         assertTrue(source.exists())
         assertFalse(File(source.parentFile, "sample (4).txt").exists())
     }
@@ -355,16 +364,19 @@ class BrowserFileOperationTest {
     fun physicalNavigationWrapsInRealMenuAndDeleteNoticeLeavesBrowserInteractive() {
         showBrowser()
         openContext()
-        press(KeyEvent.KEYCODE_DPAD_UP)
+        awaitCommand(ContextCommand.DELETE)
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_LEFT) }
         press(KeyEvent.KEYCODE_BUTTON_A)
         waitForText("Объекты будут удалены безвозвратно.")
         press(KeyEvent.KEYCODE_BUTTON_B)
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
         press(KeyEvent.KEYCODE_BUTTON_A)
+        compose.waitUntil(8_000) { browser.operations.buffer != null }
         assertFalse(requireNotNull(compose.runOnIdle { browser.operations.buffer }).move)
 
         openContext()
-        press(KeyEvent.KEYCODE_DPAD_UP)
+        awaitCommand(ContextCommand.DELETE)
+        repeat(2) { press(KeyEvent.KEYCODE_DPAD_LEFT) }
         press(KeyEvent.KEYCODE_BUTTON_A)
         waitForText("Объекты будут удалены безвозвратно.")
         press(KeyEvent.KEYCODE_BUTTON_A)
@@ -418,13 +430,18 @@ class BrowserFileOperationTest {
             File(destination.parentFile, extra).writeText("old extra")
         }
         openContext()
+        choose(ContextCommand.COPY)
+        val buffer = compose.runOnIdle { requireNotNull(browser.operations.buffer) }
+        openContext()
         choose(ContextCommand.SELECT_ALL)
         openContext()
-        compose.onNodeWithTag("quick-COPY").performClick()
+        awaitCommand(ContextCommand.MOVE)
+        compose.onNodeWithTag("context-row-COPY").performTouchInput { longClick() }
         waitForText("Конфликт имён")
         press(KeyEvent.KEYCODE_BUTTON_Y)
         compose.onNodeWithText("Сохранить оба").performScrollTo().performClick()
         awaitSuccess(count = 2)
+        compose.runOnIdle { assertEquals(buffer, browser.operations.buffer) }
         assertEquals("old", destination.readText())
         assertEquals("synthetic", File(destination.parentFile, "sample (1).txt").readText())
         assertEquals("old extra", File(destination.parentFile, extra).readText())
@@ -441,7 +458,8 @@ class BrowserFileOperationTest {
         openContext()
         choose(ContextCommand.SELECT_ALL)
         openContext()
-        compose.onNodeWithTag("quick-MOVE").performClick()
+        awaitCommand(ContextCommand.MOVE)
+        compose.onNodeWithTag("context-row-MOVE").performTouchInput { longClick() }
         waitForText("Конфликт имён")
         press(KeyEvent.KEYCODE_BUTTON_B)
         waitForText("Успешно: 1 из 2")
@@ -520,7 +538,10 @@ class BrowserFileOperationTest {
         showBrowser(windowHeight = 250.dp)
         press(KeyEvent.KEYCODE_BUTTON_Y)
         openContext()
-        val commands = ContextMenuState(ContextSubject.Selection(1)).commands
+        awaitCommand(ContextCommand.MOVE)
+        val commands = listOf(ContextCommand.CREATE_FOLDER, ContextCommand.RENAME, ContextCommand.SELECT_ALL,
+            ContextCommand.SELECT_EXTENSION, ContextCommand.CLEAR_SELECTION, ContextCommand.OPEN_WITH,
+            ContextCommand.ADD_FAVORITE, ContextCommand.ARCHIVER)
         val initial = compose.onNodeWithTag("file-context-menu").getUnclippedBoundsInRoot()
         val viewport = compose.onNodeWithTag("file-context-commands")
         val last = commands.last()
@@ -542,13 +563,11 @@ class BrowserFileOperationTest {
             assertEquals(initial.bottom - initial.top, bounds.bottom - bounds.top)
         }
 
-        for (command in commands.drop(1)) {
+        for (command in commands) {
             press(KeyEvent.KEYCODE_DPAD_DOWN)
             assertFullyVisible(command)
         }
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        assertFullyVisible(commands.first())
-        press(KeyEvent.KEYCODE_DPAD_UP)
         assertFullyVisible(last)
 
         viewport.performTouchInput { swipeDown() }
@@ -767,9 +786,77 @@ class BrowserFileOperationTest {
     }
 
     private fun choose(command: ContextCommand) {
-        val text = compose.activity.getString(command.label)
-        compose.onNodeWithTag("file-context-commands").performScrollToNode(hasText(text))
-        compose.onNode(hasText(text) and hasClickAction()).performClick()
+        if (command !in ContextMenuState.topCommands) {
+            val text = compose.activity.getString(command.label)
+            compose.waitUntil(8_000) {
+                try {
+                    compose.onNodeWithTag("file-context-commands").performScrollToNode(hasText(text))
+                    true
+                } catch (_: AssertionError) {
+                    false
+                }
+            }
+        }
+        awaitCommand(command)
+        compose.onNodeWithTag("context-row-${command.name}").performClick()
+    }
+
+    @Test
+    fun menuCanReopenBeforeExitFinishesAndKeepsSingleActiveCursor() {
+        showBrowser(windowHeight = 250.dp)
+        openContext()
+        awaitCommand(ContextCommand.MOVE)
+        val viewport = compose.onNodeWithTag("file-context-commands")
+        val first = compose.onNodeWithTag("context-row-CREATE_FOLDER")
+        val archiver = compose.activity.getString(ContextCommand.ARCHIVER.label)
+        viewport.performScrollToNode(hasText(archiver))
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.mainClock.advanceTimeBy(150)
+            press(KeyEvent.KEYCODE_BUTTON_B)
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithTag("file-context-menu").assertDoesNotExist()
+            openContext()
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithTag("file-context-menu").assertExists()
+            compose.onNodeWithTag("context-row-COPY").assertIsSelected()
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithTag("context-row-PROPERTIES").assertIsSelected()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        awaitCommand(ContextCommand.MOVE)
+        val top = viewport.getUnclippedBoundsInRoot().top
+        assertEquals(top, first.getUnclippedBoundsInRoot().top)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        first.assertIsSelected()
+        assertEquals(top, first.getUnclippedBoundsInRoot().top)
+    }
+
+    @Test
+    fun toolbarHintWaitsForDwellAndClearsOnNavigation() {
+        showBrowser()
+        openContext()
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.mainClock.advanceTimeBy(2_900)
+            compose.onNodeWithTag("context-tooltip").assertDoesNotExist()
+            compose.mainClock.advanceTimeBy(200)
+            compose.onNodeWithTag("context-tooltip").assertExists()
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithTag("context-tooltip").assertDoesNotExist()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    private fun awaitCommand(command: ContextCommand) {
+        compose.waitUntil(8_000) {
+            compose.onAllNodesWithTag("context-row-${command.name}").fetchSemanticsNodes()
+                .any { !it.config.contains(SemanticsProperties.Disabled) }
+        }
     }
 
     private fun awaitSuccess(count: Int = 1) {

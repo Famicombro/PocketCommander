@@ -10,6 +10,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Window
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
@@ -43,8 +44,13 @@ internal class AndroidInputAdapter(
     private var diagnosticsReturn = InputMode.SETTINGS
     private val diagnosticExit = DiagnosticExitChord()
 
+    private var cursorAction by mutableLongStateOf(0L)
+    fun cursorActionVersion(): Long = cursorAction
+
     private val router = InputRouter(store.load()) { action ->
         val origin = mode
+        if (action == InputAction.OPEN || action == InputAction.SELECT || action == InputAction.CONTEXT_MENU ||
+            action == InputAction.BACK) cursorAction++
         val executed = when (origin) {
             InputMode.BROWSER, InputMode.PRACTICE -> browserHandler?.invoke(action) == true
             InputMode.SETTINGS, InputMode.REVIEW -> if (settingsHandler?.invoke(action) == true) true else if (action == InputAction.BACK) {
@@ -59,7 +65,7 @@ internal class AndroidInputAdapter(
     }
     init {
         router.settingsNavigation = true
-        router.onHotkey = { browserHotkeyHandler?.invoke(it) == true }
+        router.onHotkey = { cursorAction++; browserHotkeyHandler?.invoke(it) == true }
         router.onPhysicalReleased = { press ->
             if (candidate == press) {
                 candidateReleased = true
@@ -105,13 +111,15 @@ internal class AndroidInputAdapter(
     var ambiguous by mutableStateOf(false)
         private set
 
-    private var repeatScheduled = false
+    fun verticalRepeatDeadline(): Long? = router.verticalRepeatDeadline()
+
+    private var repeatScheduledAt: Long? = null
     private val selectionTick = Runnable { router.fireSelectionTimer(SystemClock.uptimeMillis()) }
 
     private val repeatTick = object : Runnable {
         override fun run() {
+            repeatScheduledAt = null
             router.repeat(SystemClock.uptimeMillis())
-            repeatScheduled = false
             scheduleRepeat()
         }
     }
@@ -134,6 +142,11 @@ internal class AndroidInputAdapter(
                 handleKey(event, window) || callback.dispatchKeyEvent(event).also { handled ->
                     traceEvent { "KeyEvent delegated; platform handled=$handled" }
                 }
+
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                if (event.actionMasked == MotionEvent.ACTION_UP) cursorAction++
+                return callback.dispatchTouchEvent(event)
+            }
 
             override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
                 handleMotion(event) || callback.dispatchGenericMotionEvent(event).also { handled ->
@@ -476,15 +489,17 @@ internal class AndroidInputAdapter(
     private fun scheduleRepeat() {
         handler.removeCallbacks(selectionTick)
         router.selectionAt?.let { handler.postAtTime(selectionTick, it) }
-        if (router.hasRepeat() && !repeatScheduled) {
-            repeatScheduled = true
-            handler.postDelayed(repeatTick, 30)
+        val deadline = router.nextRepeatAt()
+        if (deadline != repeatScheduledAt) {
+            handler.removeCallbacks(repeatTick)
+            repeatScheduledAt = deadline
+            if (deadline != null) handler.postAtTime(repeatTick, deadline)
         }
     }
 
     private fun stopRepeat() {
         handler.removeCallbacks(repeatTick)
-        repeatScheduled = false
+        repeatScheduledAt = null
         handler.removeCallbacks(selectionTick)
     }
 
@@ -498,7 +513,7 @@ internal class AndroidInputAdapter(
         axes.keys.removeAll { device == null || it.device == device }
         consumedAxes.removeAll { device == null || it.device == device }
         updateCaptureReady()
-        if (!router.hasRepeat()) stopRepeat()
+        scheduleRepeat()
     }
 
     override fun onInputDeviceAdded(deviceId: Int) {

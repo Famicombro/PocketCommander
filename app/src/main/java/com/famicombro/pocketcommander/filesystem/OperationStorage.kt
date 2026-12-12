@@ -239,6 +239,29 @@ internal class OperationStorage(private val context: Context) {
         return node
     }
 
+    internal fun canCreateIn(location: BrowserLocation): Boolean = when (val node = directory(location)) {
+        is LocalOperationNode -> node.canCreateChildren()
+        is SafNode -> node.canCreateChildren()
+        else -> false
+    }
+
+    internal suspend fun canRemoveSources(sources: List<OperationSource>): Boolean {
+        if (sources.isEmpty()) return false
+        val coroutine = currentCoroutineContext()
+        return sources.groupBy { it.parent }.all { (location, group) ->
+            coroutine.ensureActive()
+            when (val parent = directory(location)) {
+                is LocalOperationNode -> group.all {
+                    coroutine.ensureActive()
+                    val child = parent.child(it.item.name)
+                    child.path.toString() == it.item.resource.id && child.canRemove()
+                }
+                is SafNode -> parent.canRemoveChildren(group, coroutine::ensureActive)
+                else -> false
+            }
+        }
+    }
+
     fun directory(location: BrowserLocation): OperationNode {
         return when (location) {
             BrowserLocation.Home, BrowserLocation.Volumes -> throw IOException("Выберите каталог назначения")
@@ -392,6 +415,31 @@ internal class OperationStorage(private val context: Context) {
                     it.getLongOrNull(4)?.takeIf { value -> value > 0 }
                 )
             } ?: throw IOException("Документ недоступен")
+        }
+
+        fun canCreateChildren(): Boolean {
+            permission(true)
+            return metadata().flags and Document.FLAG_DIR_SUPPORTS_CREATE != 0
+        }
+
+        fun canRemoveChildren(sources: List<OperationSource>, checkCancellation: () -> Unit): Boolean {
+            permission(true)
+            val wanted = sources.associateBy {
+                (it.item.resource as? DocumentResource)?.documentId ?: return false
+            }.toMutableMap()
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+            val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_FLAGS)
+            return resolver.query(children, columns, null, null, null)?.use { cursor ->
+                while (wanted.isNotEmpty() && cursor.moveToNext()) {
+                    checkCancellation()
+                    val childId = cursor.getString(0)
+                    val expected = wanted.remove(childId) ?: continue
+                    if (childId == id || childId == DocumentsContract.getTreeDocumentId(tree) ||
+                        cursor.getString(1) != expected.item.name || cursor.getInt(2) and Document.FLAG_SUPPORTS_DELETE == 0
+                    ) return false
+                }
+                wanted.isEmpty() && !cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING, false)
+            } ?: false
         }
 
         fun requireDirectory() {
@@ -749,6 +797,13 @@ internal class LocalOperationNode(
     override fun openWrite(): java.io.OutputStream {
         checked(true)
         return Channels.newOutputStream(Files.newByteChannel(path, StandardOpenOption.WRITE, NOFOLLOW_LINKS))
+    }
+
+    fun canCreateChildren(): Boolean = checked(true).isDirectory && Files.isWritable(path)
+
+    fun canRemove(): Boolean {
+        checked(true)
+        return path != root && Files.isWritable(path.parent)
     }
 
     override fun create(name: String, directory: Boolean): OperationNode {

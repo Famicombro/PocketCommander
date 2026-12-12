@@ -113,9 +113,9 @@ internal fun cursorAfterTouchScroll(
     currentCursor == cursorAtStart && !cursorVisible
 }
 
-internal fun cursorHighlight(
-    requested: String?, previous: String?, requestedFits: Boolean, previousVisible: Boolean
-): String? = if (requested != null && !requestedFits && previousVisible) previous else requested
+internal fun <T> cursorHighlight(
+    requested: T?, previous: T?, requestedFits: Boolean, previousVisible: Boolean
+): T? = if (requested != null && !requestedFits && previousVisible) previous else requested
 
 internal fun cursorAcceptsAction(target: String?, presented: String?): Boolean =
     target == null || target == presented
@@ -128,6 +128,18 @@ internal fun cursorScrollAdjustment(rowTop: Int, rowSize: Int, viewportTop: Int,
         rowBottom > viewportBottom -> minOf(rowBottom - viewportBottom, rowTop - viewportTop)
         else -> 0
     }
+}
+
+internal fun adjacentCursorOffset(
+    targetIndex: Int, edgeIndex: Int, edgeTop: Int, edgeSize: Int, spacing: Int,
+    viewportTop: Int, viewportBottom: Int
+): Int? {
+    val estimate = when (targetIndex - edgeIndex) {
+        -1 -> edgeTop - edgeSize - spacing
+        1 -> edgeTop + edgeSize + spacing
+        else -> return null
+    }
+    return cursorScrollAdjustment(estimate, edgeSize, viewportTop, viewportBottom)
 }
 
 internal fun cursorArrivalOffset(above: Boolean, viewportSize: Int, estimatedRowSize: Int): Int =

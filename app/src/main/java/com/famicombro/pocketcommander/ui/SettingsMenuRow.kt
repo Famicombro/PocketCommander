@@ -1,6 +1,5 @@
 package com.famicombro.pocketcommander.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
@@ -29,7 +28,7 @@ internal fun SettingsMenuRow(
         else -> Modifier.clickable(role = Role.Button, onClick = onChoose)
     }
     Row(
-        modifier.fillMaxWidth().background(if (focused) colors.secondaryContainer else colors.surface)
+        modifier.fillMaxWidth()
             .then(action).heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

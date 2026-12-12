@@ -1,6 +1,5 @@
 package com.famicombro.pocketcommander.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,7 +19,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.Role
@@ -54,6 +52,7 @@ internal fun BrowserToolbar(
     favoriteFocus: FocusRequester? = null,
     onAction: (ToolbarItem) -> Unit
 ) {
+    val indicators = rememberPocketCursorGroup(focused, if (folderPicker) folderToolbarItems else ToolbarItem.entries)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = maxWidth
         val targetWidth = if (showLabels) (64 * LocalDensity.current.fontScale).coerceAtLeast(64f).dp else 48.dp
@@ -64,7 +63,7 @@ internal fun BrowserToolbar(
                     val button = if (action.item == ToolbarItem.FAVORITES && favoriteFocus != null) {
                         modifier.focusRequester(favoriteFocus)
                     } else modifier
-                    ToolbarIcon(action, button, focused == action.item, showLabels,
+                    ToolbarIcon(action, button.pocketCursorTarget(indicators, action.item), showLabels,
                         enabled = !folderPicker || action.item != ToolbarItem.SEARCH
                     ) { onAction(action.item) }
                 }
@@ -75,7 +74,6 @@ internal fun BrowserToolbar(
                 PanelId.entries.forEach { id ->
                     val label = stringResource(R.string.browser_panel_number, id.number)
                     val selected = active == id
-                    val routedFocus = focused == if (id == PanelId.FIRST) ToolbarItem.FIRST else ToolbarItem.SECOND
                     val shape = RoundedCornerShape(6.dp)
                     Box(
                         Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -83,9 +81,9 @@ internal fun BrowserToolbar(
                                 onAction(if (id == PanelId.FIRST) ToolbarItem.FIRST else ToolbarItem.SECOND)
                             })
                             .semantics { contentDescription = label }
-                            .toolbarFocus(routedFocus)
+                            .pocketCursorTarget(indicators, if (id == PanelId.FIRST) ToolbarItem.FIRST else ToolbarItem.SECOND)
                             .padding(3.dp)
-                            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, shape)
+                            .pocketCursor(selected, MaterialTheme.colorScheme.secondaryContainer, shape = shape)
                             .border(if (selected) 2.dp else 1.dp, panelColor(id), shape)
                             .padding(horizontal = 4.dp),
                         contentAlignment = Alignment.Center
@@ -96,7 +94,7 @@ internal fun BrowserToolbar(
             }
         }
 
-        Column {
+        Column(Modifier.pocketCursorGroup(indicators, MaterialTheme.colorScheme.primary, radius = 6.dp, stroke = 2.dp)) {
             if (width >= targetWidth * toolbarActions.size + 96.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     actions(toolbarActions, Modifier.weight(1f))
@@ -121,13 +119,12 @@ internal fun BrowserToolbar(
 }
 
 @Composable
-private fun ToolbarIcon(action: ToolbarAction, modifier: Modifier, focused: Boolean, showLabel: Boolean,
+private fun ToolbarIcon(action: ToolbarAction, modifier: Modifier, showLabel: Boolean,
     enabled: Boolean, onClick: () -> Unit
 ) {
     val label = stringResource(action.label)
     Column(
         modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .toolbarFocus(focused)
             .semantics { contentDescription = label }
             .padding(horizontal = 2.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -139,8 +136,3 @@ private fun ToolbarIcon(action: ToolbarAction, modifier: Modifier, focused: Bool
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
-
-@Composable
-private fun Modifier.toolbarFocus(focused: Boolean): Modifier =
-    if (focused) border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
-    else this

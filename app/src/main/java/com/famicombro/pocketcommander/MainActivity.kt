@@ -28,6 +28,9 @@ import com.famicombro.pocketcommander.ui.BrowserLocation
 import com.famicombro.pocketcommander.ui.BrowserStartupPreferences
 import com.famicombro.pocketcommander.ui.BrowserViewModel
 import com.famicombro.pocketcommander.ui.FileManagerScreen
+import com.famicombro.pocketcommander.ui.LocalPocketRepeatDeadline
+import com.famicombro.pocketcommander.ui.LocalPocketCursorAction
+import androidx.compose.runtime.CompositionLocalProvider
 import com.famicombro.pocketcommander.ui.PanelSortPreferences
 import com.famicombro.pocketcommander.model.FileItem
 import com.famicombro.pocketcommander.ui.theme.PocketCommanderTheme
@@ -76,16 +79,21 @@ class MainActivity : ComponentActivity() {
                 if (keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 onDispose { if (keepScreenOn) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
             }
-            PocketCommanderTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    val modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
-                    val screenState = rememberSaveableStateHolder()
-                    when (input.mode) {
-                        InputMode.BROWSER -> screenState.SaveableStateProvider("browser") {
-                            FileManagerScreen(browser, modifier, input, onExit = ::finish)
+            CompositionLocalProvider(
+                LocalPocketRepeatDeadline provides input::verticalRepeatDeadline,
+                LocalPocketCursorAction provides input::cursorActionVersion
+            ) {
+                PocketCommanderTheme {
+                    Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+                        val modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
+                        val screenState = rememberSaveableStateHolder()
+                        when (input.mode) {
+                            InputMode.BROWSER -> screenState.SaveableStateProvider("browser") {
+                                FileManagerScreen(browser, modifier, input, onExit = ::finish)
+                            }
+                            InputMode.SETTINGS, InputMode.LEARNING, InputMode.REVIEW, InputMode.PRACTICE, InputMode.DIAGNOSTICS ->
+                                InputSettingsScreen(input, modifier)
                         }
-                        InputMode.SETTINGS, InputMode.LEARNING, InputMode.REVIEW, InputMode.PRACTICE, InputMode.DIAGNOSTICS ->
-                            InputSettingsScreen(input, modifier)
                     }
                 }
             }

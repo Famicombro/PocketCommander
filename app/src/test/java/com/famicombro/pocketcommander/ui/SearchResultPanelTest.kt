@@ -64,7 +64,8 @@ class SearchResultPanelTest {
 
     @Test
     fun virtualMenuOffersGoToFolderOnlyForOneAndNeverOffersWriteIntoResults() {
-        val single = ContextMenuState(ContextSubject.Item("file"), searchResults = true, canGoToFolder = true)
+        val single = ContextMenuState(ContextSubject.Item("file"), searchResults = true, canGoToFolder = true,
+            access = ContextAccess(delete = true, quick = true))
         assertTrue(single.available(ContextCommand.GO_TO_FOLDER))
         assertFalse(single.copy(canGoToFolder = false).available(ContextCommand.GO_TO_FOLDER))
         assertFalse(ContextMenuState(ContextSubject.Item("file")).available(ContextCommand.GO_TO_FOLDER))

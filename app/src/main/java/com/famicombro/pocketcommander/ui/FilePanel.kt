@@ -11,7 +11,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +40,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
@@ -70,7 +70,7 @@ internal fun FilePanel(
     state: PanelState,
     active: Boolean,
     inputBlocked: Boolean,
-    marqueeEnabled: Boolean,
+    cursorVisible: Boolean,
     selectionEnabled: Boolean = true,
     showDates: Boolean,
     entries: List<PanelEntry>,
@@ -84,7 +84,7 @@ internal fun FilePanel(
     onKeepCursorVisible: (expected: String?, replacement: String, request: Long) -> Unit,
     onUserScroll: () -> Unit,
     onVisibleCount: (Long, Int) -> Unit,
-    onCursorPresentation: (Long, (() -> String?)?) -> Unit,
+    onCursorPresentation: (Long, ((String) -> Boolean)?) -> Unit,
     initialPosition: () -> ListPosition?,
     onPosition: (BrowserLocation, Long, ListPosition, Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -93,7 +93,7 @@ internal fun FilePanel(
     val isVolumes = location == BrowserLocation.Volumes
     val status = if (isVolumes) volumeStatus else state.status
     Column(
-        modifier.fillMaxHeight()
+        modifier.fillMaxHeight().pocketEnter(PocketMotion.Screen, location == BrowserLocation.Home, animateInitial = false)
             .border(if (active) 2.dp else 1.dp, panelColor(id))
             .padding(6.dp)
     ) {
@@ -131,7 +131,7 @@ internal fun FilePanel(
                 val reportCursorPresentation by rememberUpdatedState(onCursorPresentation)
                 val activeNow by rememberUpdatedState(active)
                 DisposableEffect(state.request) {
-                    reportCursorPresentation(state.request) { PanelEntry.Parent.id.takeIf { activeNow } }
+                    reportCursorPresentation(state.request) { key -> activeNow && key == PanelEntry.Parent.id }
                     onDispose { reportCursorPresentation(state.request, null) }
                 }
                 BrowserRow("..", true) { onOpen(PanelEntry.Parent) }
@@ -156,45 +156,15 @@ internal fun FilePanel(
             var touchAnchor by remember { mutableStateOf<String?>(null) }
             val index = entries.cursorIndex(state.cursorId)
             val renderedCursor = if (index >= 0) index else restoredIndex.coerceAtLeast(0)
-            val requestedHighlight by rememberUpdatedState(entries.getOrNull(renderedCursor)?.id.takeIf { active })
-            val followCursor by rememberUpdatedState(active && !inputBlocked && index >= 0)
-            var lastVisibleCursor by remember { mutableStateOf<String?>(null) }
-            val highlightedId = remember(listState) {
-                derivedStateOf {
-                    val target = requestedHighlight
-                    val previous = lastVisibleCursor
-                    if (!followCursor || target == null || target == previous || previous == null) {
-                        target
-                    } else {
-                        val layout = listState.layoutInfo
-                        val row = layout.visibleItemsInfo.firstOrNull { it.key == target }
-                        cursorHighlight(
-                            target, previous,
-                            requestedFits = row != null && cursorScrollAdjustment(
-                                row.offset, row.size, layout.viewportStartOffset, layout.viewportEndOffset
-                            ) == 0,
-                            previousVisible = layout.visibleItemsInfo.any { it.key == previous }
-                        )
-                    }
-                }
-            }
+            val navigation = rememberPocketListCursor(listState, renderedCursor.takeIf { active && cursorVisible && entries.isNotEmpty() },
+                automatic = active && !inputBlocked && index >= 0 && touchAnchor != state.cursorId)
             val reportCursorPresentation by rememberUpdatedState(onCursorPresentation)
-            DisposableEffect(highlightedId) {
-                reportCursorPresentation(state.request) { highlightedId.value }
+            DisposableEffect(navigation) {
+                reportCursorPresentation(state.request, navigation::canActivateKey)
                 onDispose { reportCursorPresentation(state.request, null) }
             }
-            LaunchedEffect(listState) {
-                snapshotFlow {
-                    val target = requestedHighlight ?: return@snapshotFlow null
-                    val layout = listState.layoutInfo
-                    val row = layout.visibleItemsInfo.firstOrNull { it.key == target } ?: return@snapshotFlow null
-                    target.takeIf {
-                        cursorScrollAdjustment(row.offset, row.size, layout.viewportStartOffset, layout.viewportEndOffset) == 0
-                    }
-                }.collect { if (it != null) lastVisibleCursor = it }
-            }
             val selectedIds = rememberUpdatedState(state.selectedIds)
-            val marqueeAllowed = rememberUpdatedState(marqueeEnabled)
+            val marqueeAllowed = rememberUpdatedState(cursorVisible)
             LaunchedEffect(listState, entries) {
                 snapshotFlow {
                     val position = entries.getOrNull(listState.firstVisibleItemIndex)?.let {
@@ -215,32 +185,9 @@ internal fun FilePanel(
             }
 
             LaunchedEffect(active, inputBlocked, entries, state.cursorId) {
-                if (!active || inputBlocked || entries.isEmpty()) return@LaunchedEffect
-                val anchoredByTouch = touchAnchor == state.cursorId && touchAnchor != null
-                touchAnchor = null
-                if (anchoredByTouch) return@LaunchedEffect
-                if (index < 0) {
+                if (touchAnchor != state.cursorId) touchAnchor = null
+                if (active && !inputBlocked && index < 0) {
                     entries.getOrNull(renderedCursor)?.let { keepCursorVisible(state.cursorId, it.id, state.request) }
-                } else {
-                    val target = entries[index].id
-                    var viewport = snapshotFlow { listState.layoutInfo }
-                        .first { it.visibleItemsInfo.isNotEmpty() }
-                    var row = viewport.visibleItemsInfo.firstOrNull { it.key == target }
-                    if (row == null) {
-                        // Anchor at the target itself so the first layout after the move contains it.
-                        val above = index < listState.firstVisibleItemIndex
-                        val offset = cursorArrivalOffset(above, viewport.viewportEndOffset - viewport.viewportStartOffset,
-                            viewport.visibleItemsInfo.last().size)
-                        listState.scrollToItem(index, offset)
-                        viewport = listState.layoutInfo
-                        row = viewport.visibleItemsInfo.firstOrNull { it.key == target }
-                    }
-                    if (row != null) {
-                        val adjustment = cursorScrollAdjustment(
-                            row.offset, row.size, viewport.viewportStartOffset, viewport.viewportEndOffset
-                        )
-                        if (adjustment != 0) listState.scrollBy(adjustment.toFloat())
-                    }
                 }
             }
 
@@ -270,16 +217,15 @@ internal fun FilePanel(
                 }
             }
 
-            LazyColumn(state = listState) {
+            LazyColumn(state = listState, modifier = Modifier.pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(listState, sideGutter = 4.dp)) {
                 items(entries, key = { it.id }, contentType = { it::class }) { entry ->
-                    val cursor by remember(entry.id) { derivedStateOf { highlightedId.value == entry.id } }
                     when (entry) {
-                        PanelEntry.Parent -> BrowserRow("..", true, cursor = cursor) { onOpen(entry) }
+                        PanelEntry.Parent -> BrowserRow("..", true) { onOpen(entry) }
                         is PanelEntry.Volume -> {
                             val volume = entry.volume
                             val label = if (volume.readOnly) stringResource(R.string.read_only_volume, volume.label)
                             else volume.label
-                            BrowserRow(label, true, cursor = cursor) { onOpen(entry) }
+                            BrowserRow(label, true) { onOpen(entry) }
                         }
                         is PanelEntry.HomeFolder -> {
                             Column {
@@ -294,7 +240,7 @@ internal fun FilePanel(
                                 }
                                 Row(
                                     Modifier.fillMaxWidth()
-                                        .background(if (cursor) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                                        .onSizeChanged { navigation.setHighlightHeight(entry.id, it.height) }
                                         .clickable { onOpen(entry) }.padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -308,13 +254,14 @@ internal fun FilePanel(
                             }
                         }
                         is PanelEntry.File -> {
+                            val cursor by remember(entry.id) { derivedStateOf { navigation.presentedKey == entry.id } }
                             val file = entry.item
                             val selected by remember(entry.id) { derivedStateOf { file.resource.id in selectedIds.value } }
                             val details = remember(file.size, file.lastModified, showDates) {
                                 fileRowDetails(file.size, file.lastModified, showDates)
                             }
                             BrowserRow(
-                                file.name, file.isDirectory, details, cursor,
+                                file.name, file.isDirectory, details,
                                 selected = selected,
                                 marquee = cursor && marqueeAllowed.value,
                                 showIcon = true,
@@ -377,7 +324,6 @@ private fun BrowserRow(
     title: String,
     directory: Boolean = false,
     details: String? = null,
-    cursor: Boolean = false,
     selected: Boolean = false,
     marquee: Boolean = false,
     showIcon: Boolean = false,
@@ -386,7 +332,6 @@ private fun BrowserRow(
     onClick: (() -> Unit)? = null
 ) {
     val row = Modifier.fillMaxWidth()
-        .then(if (cursor) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
     Row(row, verticalAlignment = Alignment.CenterVertically) {
         if (onToggleSelection != null) {
             val label = stringResource(R.string.browser_select_item, title)

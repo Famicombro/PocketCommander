@@ -1,6 +1,5 @@
 package com.famicombro.pocketcommander.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,6 +12,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -27,7 +27,8 @@ import com.famicombro.pocketcommander.R
 @Composable
 internal fun FileSearchResults(
     results: SearchSession.Results, blocked: Boolean, onOpen: (SearchMatch) -> Unit,
-    onContext: (SearchMatch) -> Unit, onClose: () -> Unit
+    onContext: (SearchMatch) -> Unit, onClose: () -> Unit,
+    onNavigation: (PocketListCursor?) -> Unit
 ) {
     val list = rememberLazyListState()
     LaunchedEffect(results, list) {
@@ -38,19 +39,10 @@ internal fun FileSearchResults(
             }.coerceAtLeast(1)
         }.collect { results.pageSize = it }
     }
-    LaunchedEffect(results.cursor, results.matches.getOrNull(results.cursor)?.id, blocked) {
-        if (blocked) return@LaunchedEffect
-        val layout = list.layoutInfo
-        val visible = layout.visibleItemsInfo.any {
-            it.index == results.cursor && it.offset >= layout.viewportStartOffset &&
-                it.offset + it.size <= layout.viewportEndOffset
-        }
-        if (results.matches.isNotEmpty() && !visible) {
-            list.scrollToItem(results.cursor)
-        }
-    }
+    val navigation = rememberPocketListCursor(list, results.cursor.takeIf { !blocked && results.matches.isNotEmpty() }, !blocked)
+    ReportPocketListCursor(navigation, onNavigation)
     val semantics = if (blocked) Modifier.clearAndSetSemantics { } else Modifier
-    Column(semantics.fillMaxSize().padding(horizontal = 8.dp)) {
+    Column(semantics.fillMaxSize().padding(horizontal = 8.dp).pocketEnter(PocketMotion.Screen)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.browser_search_results), Modifier.weight(1f),
                 style = MaterialTheme.typography.titleLarge)
@@ -65,15 +57,17 @@ internal fun FileSearchResults(
         if (!results.searching && results.matches.isEmpty() && results.visited > results.unreadable) {
             Text(stringResource(R.string.browser_search_empty))
         }
-        LazyColumn(Modifier.weight(1f), state = list, userScrollEnabled = !blocked) {
+        LazyColumn(Modifier.weight(1f).pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(list, sideGutter = 4.dp),
+            state = list, userScrollEnabled = !blocked) {
             itemsIndexed(results.matches, key = { _, match -> match.id }) { index, match ->
-                val focused = index == results.cursor
+                val focused by androidx.compose.runtime.remember(navigation, index) {
+                    androidx.compose.runtime.derivedStateOf { navigation.accepts(index) }
+                }
                 val checked = match.id in results.selectedIds
                 val colors = MaterialTheme.colorScheme
                 val label = stringResource(R.string.browser_select_item, match.item.name)
                 Row(
-                    Modifier.fillMaxWidth()
-                        .background(if (focused) colors.secondaryContainer else colors.surface),
+                    Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(

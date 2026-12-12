@@ -21,8 +21,8 @@ class BrowserContextMenuTest {
             archiveActions = listOf(ContextCommand.ZIP_OPEN, ContextCommand.ZIP_HERE))
         val submenu = menu.copy(archiveSubmenu = true)
         val last = requireNotNull(submenu.handle(InputAction.MOVE_UP).menu)
-        assertEquals(ContextCommand.ZIP_HERE, last.commands[last.index])
-        assertEquals(submenu, last.handle(InputAction.MOVE_DOWN).menu)
+        assertEquals(ContextCommand.ZIP_HERE, last.selected)
+        assertEquals(ContextCommand.ZIP_OPEN, last.handle(InputAction.MOVE_DOWN).menu!!.selected)
     }
 
     @Test
@@ -39,7 +39,7 @@ class BrowserContextMenuTest {
         assertEquals(listOf(ContextCommand.ZIP_SELECTED, ContextCommand.ZIP_ALL), submenu.commands)
         assertFalse(submenu.available(ContextCommand.CREATE_FOLDER))
         val back = requireNotNull(submenu.handle(InputAction.BACK).menu)
-        assertEquals(ContextCommand.ARCHIVER, back.commands[back.index])
+        assertEquals(ContextCommand.ARCHIVER, back.selected)
     }
 
     private val first = FileItem(LocalResource("one", "One", false, null, null, null))
@@ -65,62 +65,101 @@ class BrowserContextMenuTest {
     }
 
     @Test
-    fun navigationWrapsAndBackDismissesWithoutDispatch() {
-        val menu = ContextMenuState(ContextSubject.Directory)
-        val last = menu.copy(index = menu.commands.lastIndex)
-        assertEquals(last, menu.handle(InputAction.MOVE_UP).menu)
-        val moved = menu.handle(InputAction.MOVE_DOWN).menu!!
-        assertEquals(1, moved.index)
-        assertEquals(menu, last.handle(InputAction.MOVE_DOWN).menu)
-        assertEquals(ContextMenuResult(null), moved.handle(InputAction.BACK))
+    fun topSlotsRemainFixedAndSkipUnavailableOperations() {
+        val menu = ContextMenuState(ContextSubject.Item("One"))
+        assertEquals(listOf(ContextCommand.COPY, ContextCommand.MOVE, ContextCommand.PASTE,
+            ContextCommand.DELETE, ContextCommand.PROPERTIES), menu.top)
+        assertEquals(ContextCommand.COPY, menu.selected)
+        val right = menu.handle(InputAction.PAGE_DOWN).menu!!
+        assertEquals(ContextCommand.PROPERTIES, right.selected)
+        assertEquals(ContextCommand.COPY, right.handle(InputAction.PAGE_DOWN).menu!!.selected)
+        assertEquals(ContextCommand.PROPERTIES, menu.handle(InputAction.PAGE_UP).menu!!.selected)
     }
 
     @Test
-    fun backgroundActionsAreIgnoredAndUnavailableCommandsKeepMenuOpen() {
-        val menu = ContextMenuState(ContextSubject.Selection(2))
-        for (blocked in listOf(
-            InputAction.SELECT, InputAction.PANEL_ONE, InputAction.PANEL_TWO,
-            InputAction.OPEN_APP_MENU, InputAction.PAGE_DOWN
-        )) {
+    fun movingBetweenZonesRestoresTopCursorByCommand() {
+        val menu = ContextMenuState(ContextSubject.Selection(2), cursor = ContextCommand.DELETE,
+            access = ContextAccess(delete = true))
+        val lower = menu.handle(InputAction.MOVE_DOWN).menu!!
+        assertEquals(ContextCommand.SELECT_ALL, lower.selected)
+        assertEquals(lower, lower.handle(InputAction.PAGE_DOWN).menu)
+        assertEquals(ContextCommand.DELETE, lower.handle(InputAction.MOVE_UP).menu!!.selected)
+        assertEquals(ContextCommand.PROPERTIES,
+            lower.copy(access = ContextAccess()).handle(InputAction.MOVE_UP).menu!!.selected)
+        assertEquals(ContextMenuResult(null), lower.handle(InputAction.BACK))
+    }
+
+    @Test
+    fun asyncAvailabilityMaintainsSelectedCommandAndFallsForwardWhenItDisappears() {
+        val menu = ContextMenuState(ContextSubject.Item("One"), cursor = ContextCommand.OPEN_WITH)
+        val writable = menu.copy(access = ContextAccess(create = true, rename = true))
+        assertEquals(ContextCommand.OPEN_WITH, writable.selected)
+        assertEquals(ContextCommand.SELECT_ALL, writable.copy(canOpenWith = false).selected)
+    }
+
+    @Test
+    fun quickAndOrdinaryInvocationsAreExclusiveAndAvailabilityIsIndependent() {
+        for (command in listOf(ContextCommand.COPY, ContextCommand.MOVE)) {
+            val menu = ContextMenuState(ContextSubject.Item("One"), cursor = command,
+                access = ContextAccess(delete = true, quick = true))
+            assertEquals(ContextInvocation(command), menu.handle(InputAction.OPEN).invocation)
+            assertEquals(ContextInvocation(command, quick = true), menu.handle(InputAction.CONTEXT_MENU).invocation)
+            assertEquals(ContextInvocation(command, quick = true), menu.choose(command, quick = true).invocation)
+            val blocked = menu.copy(access = menu.access.copy(quick = false))
+            assertNull(blocked.choose(command, quick = true).invocation)
+            assertEquals(ContextInvocation(command), blocked.choose(command).invocation)
+            if (command == ContextCommand.MOVE) {
+                val sameDirectory = menu.copy(access = menu.access.copy(quickMove = false))
+                assertFalse(sameDirectory.quickAvailable(command))
+                assertEquals(ContextInvocation(command), sameDirectory.choose(command).invocation)
+            }
+        }
+    }
+
+    @Test
+    fun emptySearchAndReadOnlyContextsExposeOnlyApplicableCommands() {
+        val empty = ContextMenuState(ContextSubject.Directory, canSelectAll = false)
+        assertNull(empty.selected)
+        assertNull(empty.handle(InputAction.OPEN).invocation)
+        assertEquals(ContextMenuResult(null), empty.handle(InputAction.BACK))
+        assertEquals(ContextCommand.PASTE, empty.copy(access = ContextAccess(paste = true)).selected)
+        val search = ContextMenuState(ContextSubject.Selection(2), searchResults = true, canRename = false,
+            canOpenWith = false, access = ContextAccess(create = true, paste = true))
+        assertEquals(listOf(ContextCommand.SELECT_ALL, ContextCommand.CLEAR_SELECTION), search.commands)
+        assertFalse(search.available(ContextCommand.DELETE))
+        assertFalse(search.available(ContextCommand.PASTE))
+        assertTrue(search.available(ContextCommand.COPY))
+    }
+
+    @Test
+    fun pendingAndResolvedAccessReserveTheSameLowerViewport() {
+        val pending = ContextMenuState(ContextSubject.Item("sample.txt"), canAddFavorite = true,
+            archiveActions = listOf(ContextCommand.ZIP_CREATE))
+        val writable = pending.updateAccess(pending.session, ContextAccess(create = true, rename = true))
+        assertTrue(writable.commands.size > pending.commands.size)
+        assertEquals(pending.lowerSlots, writable.lowerSlots)
+        val archive = pending.copy(archiveSubmenu = true)
+        assertEquals(archive.lowerSlots, archive.updateAccess(archive.session, ContextAccess(create = true)).lowerSlots)
+    }
+
+    @Test
+    fun accessFromAClosedMenuCannotChangeTheNewMenu() {
+        val menu = ContextMenuState(ContextSubject.Item("One"), session = 2,
+            cursor = ContextCommand.DELETE, access = ContextAccess(delete = true))
+        assertEquals(menu, menu.updateAccess(1, ContextAccess()))
+        val readOnly = menu.updateAccess(2, ContextAccess())
+        assertEquals(ContextCommand.PROPERTIES, readOnly.selected)
+        assertEquals(ContextCommand.PROPERTIES,
+            readOnly.updateAccess(2, ContextAccess(delete = true)).selected)
+    }
+
+    @Test
+    fun backgroundActionsAreIgnored() {
+        val menu = ContextMenuState(ContextSubject.Selection(2), cursor = ContextCommand.CLEAR_SELECTION)
+        for (blocked in listOf(InputAction.SELECT, InputAction.PANEL_ONE, InputAction.PANEL_TWO,
+            InputAction.OPEN_APP_MENU, InputAction.CONTEXT_MENU)) {
             assertEquals(ContextMenuResult(menu), menu.handle(blocked))
         }
-        for (command in menu.commands) {
-            val expected = if (command.implemented) {
-                ContextMenuResult(null, ContextInvocation(command))
-            } else ContextMenuResult(menu)
-            assertEquals(expected, menu.choose(command))
-            assertEquals(ContextMenuResult(null, ContextInvocation(command)), menu.copy(practice = true).choose(command))
-        }
-    }
-
-    @Test
-    fun contextActionRequestsQuickTransferOnlyOnCopyAndCut() {
-        val initial = ContextMenuState(ContextSubject.Item("One"))
-        for ((index, command) in initial.commands.withIndex()) {
-            val menu = initial.copy(index = index)
-            val result = menu.handle(InputAction.CONTEXT_MENU)
-            if (command.canQuickTransfer) {
-                assertEquals(ContextInvocation(command, quick = true), result.invocation)
-            } else assertEquals(ContextMenuResult(menu), result)
-        }
-    }
-
-    @Test
-    fun clearSelectionOnlyAppearsForASelectionAndDeleteStillWraps() {
-        val empty = ContextMenuState(ContextSubject.Item("One"))
-        val selected = ContextMenuState(ContextSubject.Selection(2))
-        assertFalse(ContextCommand.CLEAR_SELECTION in empty.commands)
-        assertTrue(ContextCommand.CLEAR_SELECTION in selected.commands)
-        assertEquals(ContextCommand.DELETE, selected.commands[selected.handle(InputAction.MOVE_UP).menu!!.index])
-    }
-
-    @Test
-    fun namedCommandsRespectContextAndOpenWithRequiresOneFile() {
-        val group = ContextMenuState(ContextSubject.Selection(2), canRename = false, canOpenWith = false)
-        assertTrue(group.available(ContextCommand.CREATE_FOLDER))
-        assertFalse(group.available(ContextCommand.RENAME))
-        assertFalse(group.available(ContextCommand.OPEN_WITH))
-        assertEquals(ContextMenuResult(group), group.choose(ContextCommand.OPEN_WITH))
     }
 
     @Test

@@ -9,16 +9,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -152,18 +150,19 @@ internal fun FileOperationOverlay(
 
 @Composable
 internal fun ConfirmationOverlayFrame(content: @Composable () -> Unit) {
+    val interactive = LocalPocketInteractive.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
-            .clickable(onClick = {}).clearAndSetSemantics { })
+        Box(Modifier.fillMaxSize().pocketScrim().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
+            .then(if (interactive) Modifier.clickable(onClick = {}) else Modifier).clearAndSetSemantics { })
         ConfirmationSurface(content)
     }
 }
 
 @Composable
 private fun ConfirmationSurface(content: @Composable () -> Unit) {
-    Surface(Modifier.imePadding().padding(12.dp).widthIn(max = 420.dp).fillMaxWidth(),
-        shape = MaterialTheme.shapes.large) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) { content() }
+    Box(Modifier.imePadding().padding(12.dp).widthIn(max = 420.dp).fillMaxWidth().pocketOverlaySurface()
+        .clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.surface)) {
+        Column(Modifier.pocketVerticalScroll(enabled = LocalPocketInteractive.current, edgeInset = 14.dp).padding(16.dp)) { content() }
     }
 }
 
@@ -216,13 +215,21 @@ internal fun ConfirmationContent(
     } else {
         val confirm = remember { BringIntoViewRequester() }
         val cancel = remember { BringIntoViewRequester() }
-        LaunchedEffect(confirmFocused, revealFocused) {
-            if (revealFocused) (if (confirmFocused) confirm else cancel).bringIntoView()
+        val interactive = LocalPocketInteractive.current
+        LaunchedEffect(confirmFocused, revealFocused, interactive) {
+            if (interactive && revealFocused) (if (confirmFocused) confirm else cancel).bringIntoView()
         }
-        OperationButton(confirmLabel, confirmFocused,
-            if (revealFocused) Modifier.bringIntoViewRequester(confirm) else Modifier, onConfirm)
-        OperationButton(cancelLabel, !confirmFocused,
-            if (revealFocused) Modifier.bringIntoViewRequester(cancel) else Modifier, onCancel)
+        val indicators = rememberPocketCursorGroup(confirmFocused, listOf(true, false))
+        Column(Modifier.pocketCursorGroup(indicators, MaterialTheme.colorScheme.secondaryContainer, 50.dp)) {
+            OperationButton(confirmLabel, confirmFocused,
+                Modifier.pocketCursorTarget(indicators, true)
+                    .then(if (revealFocused) Modifier.bringIntoViewRequester(confirm) else Modifier),
+                showBackground = false, action = onConfirm)
+            OperationButton(cancelLabel, !confirmFocused,
+                Modifier.pocketCursorTarget(indicators, false)
+                    .then(if (revealFocused) Modifier.bringIntoViewRequester(cancel) else Modifier),
+                showBackground = false, action = onCancel)
+        }
     }
 }
 
@@ -281,10 +288,21 @@ private fun progressTime(millis: Long): String {
 }
 
 @Composable
-private fun OperationButton(label: String, focused: Boolean, modifier: Modifier = Modifier, action: () -> Unit) {
-    TextButton(onClick = action, modifier = modifier.fillMaxWidth(),
-        colors = if (focused) ButtonDefaults.textButtonColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-        ) else ButtonDefaults.textButtonColors()) { Text(label) }
+private fun OperationButton(label: String, focused: Boolean, modifier: Modifier = Modifier,
+    showBackground: Boolean = true, action: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val interactive = LocalPocketInteractive.current
+    val button = modifier.fillMaxWidth().pocketCursor(focused && showBackground, scheme.secondaryContainer,
+        shape = MaterialTheme.shapes.extraLarge)
+    if (interactive) {
+        TextButton(onClick = action, modifier = button,
+            colors = ButtonDefaults.textButtonColors(
+                contentColor = if (focused) scheme.onSecondaryContainer else scheme.primary
+            )) { Text(label) }
+    } else {
+        Box(button.heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+            Text(label, color = if (focused) scheme.onSecondaryContainer else scheme.primary,
+                style = MaterialTheme.typography.labelLarge)
+        }
+    }
 }
