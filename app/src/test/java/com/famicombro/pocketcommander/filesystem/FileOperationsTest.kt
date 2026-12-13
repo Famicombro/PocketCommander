@@ -23,6 +23,19 @@ class FileOperationsTest {
 
     private fun node(root: Path, name: String) = LocalOperationNode(root, root.resolve(name))
 
+    @Test fun directRenamePreservesExactRequestedName() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val original = "sample.pce · additional text"
+        val requested = "Тест_".repeat(12) + ".PcE"
+        Files.write(root.resolve(original), byteArrayOf(42))
+        val directory = LocalOperationNode(root, root)
+        val source = directory.children().single()
+        assertEquals(original, source.name)
+        FileOperations().copy(source, directory, move = true, targetName = requested)
+        assertEquals(requested, directory.children().single().name)
+        assertArrayEquals(byteArrayOf(42), Files.readAllBytes(root.resolve(requested)))
+    }
+
     @Test
     fun namedMoveRejectsConflictsAndFolderCreationHonorsWriteAccess() = runBlocking {
         val root = temporary.root.toPath().toRealPath()

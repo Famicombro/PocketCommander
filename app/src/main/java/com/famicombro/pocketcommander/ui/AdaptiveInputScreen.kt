@@ -11,8 +11,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
+import com.famicombro.pocketcommander.input.InputAction
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -29,6 +33,44 @@ import androidx.compose.ui.window.DialogWindowProvider
 import com.famicombro.pocketcommander.input.AndroidInputAdapter
 import com.famicombro.pocketcommander.ui.theme.PocketCommanderTheme
 import kotlinx.coroutines.flow.first
+
+internal class InputNavigation {
+    var editing by mutableStateOf(true)
+    var confirm by mutableStateOf(true)
+        private set
+    var showKeyboard: () -> Unit = {}
+    var hideKeyboard: () -> Boolean = { false }
+
+    fun handle(
+        action: InputAction, value: () -> TextFieldValue, update: (TextFieldValue) -> Unit,
+        accept: () -> Unit, cancel: () -> Unit
+    ) {
+        when (action) {
+            InputAction.MOVE_UP -> editing = true
+            InputAction.MOVE_DOWN -> editing = false
+            InputAction.PAGE_UP, InputAction.PAGE_DOWN -> {
+                val right = action == InputAction.PAGE_DOWN
+                if (!editing) {
+                    confirm = right
+                    return
+                }
+                val current = value()
+                val range = current.selection
+                val index = if (right) range.max else range.min
+                val next = when {
+                    !range.collapsed -> index
+                    right && index < current.text.length -> current.text.offsetByCodePoints(index, 1)
+                    !right && index > 0 -> current.text.offsetByCodePoints(index, -1)
+                    else -> return
+                }
+                update(current.copy(selection = TextRange(next)))
+            }
+            InputAction.OPEN -> if (editing) showKeyboard() else if (confirm) accept() else cancel()
+            InputAction.BACK -> if (!editing || !hideKeyboard()) cancel()
+            else -> Unit
+        }
+    }
+}
 
 enum class InputMode { AUTO, FULLSCREEN, DIALOG, EXPANDED }
 
@@ -138,7 +180,7 @@ internal fun AdaptiveInputScreen(
     mode: InputMode = InputMode.AUTO,
     enabled: Boolean = true,
     submitting: Boolean = false,
-    confirmFocused: Boolean? = null,
+    navigation: InputNavigation? = null,
     fieldLabel: String = "",
     input: AndroidInputAdapter? = null,
     options: (@Composable () -> Unit)? = null
@@ -165,15 +207,31 @@ internal fun AdaptiveInputScreen(
                 val keyboard = LocalSoftwareKeyboardController.current
                 val focusWindow = LocalWindowInfo.current
                 val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
-                LaunchedEffect(focusWindow, canEdit) {
-                    if (canEdit) {
+                val actions = remember { FocusRequester() }
+                val editing = navigation?.editing != false
+                DisposableEffect(navigation, keyboard, imeBottom) {
+                    navigation?.showKeyboard = { keyboard?.show() }
+                    navigation?.hideKeyboard = {
+                        if (imeBottom > 0) keyboard?.hide()
+                        imeBottom > 0
+                    }
+                    onDispose {
+                        navigation?.showKeyboard = {}
+                        navigation?.hideKeyboard = { false }
+                    }
+                }
+                LaunchedEffect(focusWindow, canEdit, editing) {
+                    if (canEdit && !editing) {
+                        keyboard?.hide()
+                        actions.requestFocus()
+                    } else if (canEdit) {
                         field.requestFocus()
                         snapshotFlow { focusWindow.isWindowFocused }.first { it }
                         keyboard?.show()
                     }
                 }
                 LaunchedEffect(imeBottom, canEdit) {
-                    if (imeBottom > 0 && canEdit) bringFieldIntoView.bringIntoView()
+                    if (imeBottom > 0 && canEdit && editing) bringFieldIntoView.bringIntoView()
                 }
                 Column(
                     (if (fullscreen) Modifier.safeDrawingPadding() else Modifier)
@@ -192,8 +250,12 @@ internal fun AdaptiveInputScreen(
                     }
                     OutlinedTextField(
                         value = value,
-                        onValueChange = onValueChange,
-                        modifier = Modifier.fillMaxWidth().bringIntoViewRequester(bringFieldIntoView).focusRequester(field),
+                        onValueChange = { updated ->
+                            // Ignore selection collapse sent by the editor when it loses focus.
+                            if (navigation?.editing != false || updated.text != value.text) onValueChange(updated)
+                        },
+                        modifier = Modifier.fillMaxWidth().bringIntoViewRequester(bringFieldIntoView)
+                            .focusRequester(field).onFocusChanged { if (it.isFocused) navigation?.editing = true },
                         label = if (fieldLabel.isEmpty()) null else ({ Text(fieldLabel) }),
                         placeholder = if (placeholder.isEmpty()) null else ({ Text(placeholder) }),
                         enabled = canEdit,
@@ -209,18 +271,7 @@ internal fun AdaptiveInputScreen(
                     )
                     options?.invoke()
                     if (submitting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
-                    val buttons = rememberPocketCursorGroup(confirmFocused, listOf(false, true))
-                    Row(Modifier.fillMaxWidth().pocketCursorGroup(buttons, MaterialTheme.colorScheme.secondaryContainer, 50.dp),
-                        horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = onCancel, enabled = !submitting,
-                            modifier = Modifier.pocketCursorTarget(buttons, false), colors = inputButtonColors(confirmFocused == false)) {
-                            Text(cancelLabel)
-                        }
-                        TextButton(onClick = onConfirm, enabled = canEdit,
-                            modifier = Modifier.pocketCursorTarget(buttons, true), colors = inputButtonColors(confirmFocused == true)) {
-                            Text(confirmLabel)
-                        }
-                    }
+                    InputActions(navigation, actions, submitting, canEdit, cancelLabel, confirmLabel, onCancel, onConfirm)
                 }
             }
         }
@@ -251,6 +302,28 @@ internal fun AdaptiveInputScreen(
                 contentAlignment = Alignment.Center) {
                 content()
             }
+        }
+    }
+}
+
+@Composable
+private fun InputActions(
+    navigation: InputNavigation?, actions: FocusRequester, submitting: Boolean, canEdit: Boolean,
+    cancelLabel: String, confirmLabel: String, onCancel: () -> Unit, onConfirm: () -> Unit
+) {
+    // Keep gamepad selection reads and cursor animation outside the editable text's scope.
+    val selected = navigation?.takeUnless { it.editing }?.confirm
+    val buttons = rememberPocketCursorGroup(selected, listOf(false, true))
+    Row(Modifier.fillMaxWidth().graphicsLayer {}.focusRequester(actions).focusable(navigation != null)
+        .pocketCursorGroup(buttons, MaterialTheme.colorScheme.secondaryContainer, 50.dp),
+        horizontalArrangement = Arrangement.End) {
+        TextButton(onClick = onCancel, enabled = !submitting,
+            modifier = Modifier.pocketCursorTarget(buttons, false), colors = inputButtonColors(selected == false)) {
+            Text(cancelLabel)
+        }
+        TextButton(onClick = onConfirm, enabled = canEdit,
+            modifier = Modifier.pocketCursorTarget(buttons, true), colors = inputButtonColors(selected == true)) {
+            Text(confirmLabel)
         }
     }
 }

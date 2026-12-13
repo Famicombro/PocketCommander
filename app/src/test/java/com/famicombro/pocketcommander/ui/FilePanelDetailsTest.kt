@@ -1,6 +1,8 @@
 package com.famicombro.pocketcommander.ui
 
 import com.famicombro.pocketcommander.filesystem.ZipArchive
+import com.famicombro.pocketcommander.filesystem.OperationSource
+import com.famicombro.pocketcommander.input.InputAction
 import com.famicombro.pocketcommander.model.DocumentResource
 import com.famicombro.pocketcommander.model.FileItem
 import com.famicombro.pocketcommander.model.LocalResource
@@ -46,17 +48,83 @@ class FilePanelDetailsTest {
         assertEquals(SelectionSummary(1, 0, 0, 1), summarizeSelection(entries, setOf("unknown")))
     }
 
+    @Test fun exactNamesSurviveMenuAndRenameButtonNavigation() {
+        val directory = BrowserLocation.Private()
+        val long = "пример_".repeat(16) + ".PcE"
+        for (name in listOf(long, "example.pce at main · sample", ".hidden", "no extension")) {
+            val saf = FileItem(DocumentResource("content://example/42", name, false, null, 1, null, "42"))
+            for (item in listOf(file(name, 1), saf)) {
+                val panel = PanelState(files = listOf(item), status = ReadStatus.READY)
+                val subject = ContextSubject.from(panel, PanelEntry.File(item)) as ContextSubject.Item
+                assertEquals(name, subject.name)
+                if (name == long) assertEquals("PcE", subject.extension)
+                val operations = BrowserOperations()
+                operations.editName(PanelId.FIRST, directory, OperationSource(directory, item))
+                val dialog = operations.dialog as FileOperationDialog.Name
+                val original = dialog.value
+                assertEquals(name, original.text)
+                if (name == long) assertEquals(name.length - 4, original.selection.end)
+                var accepted = false
+                val nav = dialog.navigation
+                fun press(action: InputAction) = nav.handle(action, { dialog.value },
+                    { dialog.value = it }, { accepted = true }, operations::close)
+                press(InputAction.MOVE_UP)
+                press(InputAction.OPEN)
+                assertFalse(accepted)
+                assertTrue(nav.editing)
+                press(InputAction.MOVE_DOWN)
+                repeat(20) {
+                    press(InputAction.PAGE_UP)
+                    press(InputAction.PAGE_UP)
+                    assertFalse(nav.confirm)
+                    press(InputAction.MOVE_UP)
+                    assertTrue(nav.editing)
+                    press(InputAction.MOVE_DOWN)
+                    press(InputAction.MOVE_DOWN)
+                    assertFalse(nav.editing)
+                    assertFalse(nav.confirm)
+                    press(InputAction.PAGE_DOWN)
+                    press(InputAction.PAGE_DOWN)
+                    assertTrue(nav.confirm)
+                }
+                assertSame(original, dialog.value)
+                press(InputAction.MOVE_UP)
+                press(InputAction.PAGE_UP)
+                assertEquals(0, dialog.value.selection.start)
+                press(InputAction.PAGE_DOWN)
+                assertEquals(1, dialog.value.selection.start)
+                assertEquals(name, dialog.value.text)
+                press(InputAction.MOVE_DOWN)
+                press(InputAction.OPEN)
+                assertTrue(accepted)
+                press(InputAction.BACK)
+                assertNull(operations.dialog)
+            }
+        }
+    }
+
     @Test
     fun datesUseModificationMetadataOnlyWhenEnabledAndPresent() {
         val timestamp = Instant.parse("2026-12-10T12:00:00Z").toEpochMilli()
         val local = FileItem(LocalResource("one", "one", false, null, 256, timestamp))
         val saf = FileItem(DocumentResource("two", "two", true, null, null, timestamp))
-        assertEquals("256 B · 10.12.2026", fileRowDetails(local.size, local.lastModified, true, ZoneOffset.UTC))
-        assertEquals("256 B", fileRowDetails(local.size, local.lastModified, false, ZoneOffset.UTC))
-        assertEquals("10.12.2026", fileRowDetails(saf.size, saf.lastModified, true, ZoneOffset.UTC))
-        assertNull(fileRowDetails(saf.size, saf.lastModified, false, ZoneOffset.UTC))
-        assertEquals("256 B", fileRowDetails(256, null, true, ZoneOffset.UTC))
-        assertNull(fileRowDetails(null, 0, true, ZoneOffset.UTC))
+        assertEquals("256 B · 12.00 10.12.26", fileRowDetails(local, true, ZoneOffset.UTC))
+        assertEquals("256 B", fileRowDetails(local, false, ZoneOffset.UTC))
+        assertEquals("15.00 10.12.26", fileRowDetails(saf, true, ZoneOffset.ofHours(3)))
+        assertEquals("—", fileRowDetails(saf, false, ZoneOffset.UTC))
+        assertEquals("256 B · —", fileRowDetails(file("a", 256), true, ZoneOffset.UTC))
+        assertEquals("— · —", fileRowDetails(file("b", null), true, ZoneOffset.UTC))
+        val early = Instant.parse("2026-01-03T22:04:00Z").toEpochMilli()
+        val entry = FileItem(LocalResource("three", "three", false, null, null, early))
+        assertEquals("— · 01.04 04.01.26", fileRowDetails(entry, true, ZoneOffset.ofHours(3)))
+    }
+
+    @Test
+    fun rowExtensionPreservesCaseAndRespectsDotfilesAndFolders() {
+        assertEquals("SAV", file("game.slot.SAV", 1).fileExtension())
+        assertEquals("cfg", file(".game.cfg", 1).fileExtension())
+        for (name in listOf(".hidden", "plain", "trailing.")) assertNull(file(name, 0).fileExtension())
+        assertNull(file("game.dir", null, true).fileExtension())
     }
 
     @Test
@@ -73,9 +141,9 @@ class FilePanelDetailsTest {
             val explicit = root.children.getValue("explicit").item()
             val implicit = root.children.getValue("implicit").item()
             val file = root.children.getValue("implicit").children.getValue("file.txt").item()
-            assertEquals("10.12.2026", fileRowDetails(explicit.size, explicit.lastModified, true, ZoneOffset.UTC))
-            assertNull(fileRowDetails(implicit.size, implicit.lastModified, true, ZoneOffset.UTC))
-            assertEquals("0 B · 10.12.2026", fileRowDetails(file.size, file.lastModified, true, ZoneOffset.UTC))
+            assertEquals("12.00 10.12.26", fileRowDetails(explicit, true, ZoneOffset.UTC))
+            assertEquals("—", fileRowDetails(implicit, true, ZoneOffset.UTC))
+            assertEquals("0 B · 12.00 10.12.26", fileRowDetails(file, true, ZoneOffset.UTC))
         }
     }
 }

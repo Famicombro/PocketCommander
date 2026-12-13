@@ -117,6 +117,7 @@ internal sealed interface FileOperationDialog {
         val source: OperationSource?,
         val archiveItems: List<OperationSource>? = null
     ) : FileOperationDialog {
+        val navigation = InputNavigation()
         val title = when {
             archiveItems != null -> "Создать ZIP-архив"
             source == null -> "Создать папку"

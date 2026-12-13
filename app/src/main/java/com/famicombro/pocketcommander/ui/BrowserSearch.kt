@@ -102,7 +102,7 @@ internal sealed interface SearchSession {
         var value by mutableStateOf(TextFieldValue())
         var recursive by mutableStateOf(false)
         var invalid by mutableStateOf(false)
-        var confirmFocused by mutableStateOf(true)
+        val navigation = InputNavigation()
     }
 
     class Results(

@@ -41,7 +41,7 @@ class AdbStorageTest {
         assertEquals(BrowserLocation.Home, nested.parent()?.parent())
     }
 
-    private class Reader : AdbReader {
+    private class Reader(private val filename: String = "slot") : AdbReader {
         var connected = true
         var truncated = false
         override fun checkSession() {
@@ -52,7 +52,7 @@ class AdbStorageTest {
             DataOutputStream(bytes).use {
                 val dir = parts.size == 1
                 it.writeBoolean(true)
-                it.writeUTF(if (dir) "game" else "slot")
+                it.writeUTF(if (dir) "game" else filename)
                 it.writeBoolean(dir)
                 it.writeLong(4)
                 it.writeLong(0)
@@ -65,6 +65,15 @@ class AdbStorageTest {
         override fun read(parts: List<String>, device: Long, inode: Long): InputStream {
             assertEquals(listOf("data", "game", "slot"), parts)
             return "save".byteInputStream()
+        }
+    }
+
+    @Test fun privilegedListingPreservesTheDirectoryEntry() {
+        for (mode in ReadMode.entries) {
+            for (name in listOf("sample.PcE", "sample.pce · additional text")) {
+                val directory = AdbNode.directory(listOf("data", "sample"), Reader(name), mode)
+                assertEquals(name, directory.children().single().name)
+            }
         }
     }
 

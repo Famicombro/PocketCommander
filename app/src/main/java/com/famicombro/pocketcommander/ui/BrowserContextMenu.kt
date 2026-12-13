@@ -104,7 +104,7 @@ internal enum class ContextCommand(val label: Int) {
 }
 
 internal sealed interface ContextSubject {
-    data class Item(val name: String) : ContextSubject
+    data class Item(val name: String, val extension: String? = null) : ContextSubject
     data class Selection(val count: Int) : ContextSubject
     data object Directory : ContextSubject
     data object Volumes : ContextSubject
@@ -119,7 +119,7 @@ internal sealed interface ContextSubject {
             }
             val item = (entry as? PanelEntry.File)?.item
             return if (item != null && panel.files.any { it.resource.id == item.resource.id }) {
-                Item(item.name)
+                Item(item.name, item.fileExtension())
             } else Directory
         }
     }
@@ -330,7 +330,10 @@ internal fun BrowserContextMenu(
                     ContextSubject.Directory -> stringResource(R.string.context_directory)
                     ContextSubject.Volumes -> stringResource(R.string.shared_storage)
                 }
-                Text(
+                if (!menu.archiveSubmenu && menu.subject is ContextSubject.Item) {
+                    FileNameText(title, menu.subject.extension, interactive,
+                        MaterialTheme.typography.titleMedium, Modifier.padding(horizontal = 8.dp))
+                } else Text(
                     title, Modifier.padding(horizontal = 8.dp),
                     style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )

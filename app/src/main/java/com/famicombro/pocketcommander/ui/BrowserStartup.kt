@@ -30,7 +30,7 @@ internal class BrowserStartupPreferences(context: Context) : BrowserStartup {
         set(value) { preferences.edit { putBoolean("show_hidden_files", value) } }
 
     override var showDates: Boolean
-        get() = preferences.getBoolean("show_dates", false)
+        get() = preferences.getBoolean("show_dates", true)
         set(value) { preferences.edit { putBoolean("show_dates", value) } }
 
     override fun lastDirectory(panel: PanelId): FavoriteTarget? =

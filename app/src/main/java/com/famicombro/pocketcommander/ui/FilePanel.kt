@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -40,6 +39,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -50,6 +50,9 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.R
@@ -225,7 +228,14 @@ internal fun FilePanel(
                 }
             }
 
-            LazyColumn(state = listState, modifier = Modifier.pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(listState, sideGutter = 4.dp)) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    // Keep the indicator in the gutter, but clip partially scrolled cursor rows.
+                    .pocketScrollIndicator(listState, sideGutter = 4.dp)
+                    .clipToBounds()
+                    .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer)
+            ) {
                 items(entries, key = { it.id }, contentType = { it::class }) { entry ->
                     when (entry) {
                         PanelEntry.Parent -> BrowserRow("..", true) { onOpen(entry) }
@@ -262,14 +272,17 @@ internal fun FilePanel(
                             }
                         }
                         is PanelEntry.File -> {
-                            val cursor by remember(entry.id) { derivedStateOf { navigation.presentedKey == entry.id } }
+                            val cursor by remember(entry.id, navigation) {
+                                derivedStateOf { navigation.presentedKey == entry.id && !listState.isScrollInProgress }
+                            }
                             val file = entry.item
                             val selected by remember(entry.id) { derivedStateOf { file.resource.id in selectedIds.value } }
-                            val details = remember(file.size, file.lastModified, showDates) {
-                                fileRowDetails(file.size, file.lastModified, showDates)
+                            val details = remember(file.isDirectory, file.size, file.lastModified, showDates) {
+                                fileRowDetails(file, showDates)
                             }
                             BrowserRow(
                                 file.name, file.isDirectory, details,
+                                extension = remember(file.name, file.isDirectory) { file.fileExtension() },
                                 selected = selected,
                                 marquee = cursor && marqueeAllowed.value,
                                 showIcon = true,
@@ -337,6 +350,7 @@ private fun BrowserRow(
     title: String,
     directory: Boolean = false,
     details: String? = null,
+    extension: String? = null,
     selected: Boolean = false,
     marquee: Boolean = false,
     showIcon: Boolean = false,
@@ -365,33 +379,47 @@ private fun BrowserRow(
             }
         }
         val content = Modifier.weight(1f)
-        Row(
+        Column(
             (if (onClick == null) content else content.combinedClickable(
                 onClick = onClick, onLongClick = onLongPress
-            )).padding(horizontal = 4.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
+            )).padding(horizontal = 4.dp, vertical = if (details == null) 7.dp else 6.dp)
         ) {
-            Text(
-                text = title,
-                modifier = Modifier.weight(1f).then(
-                    if (marquee && LocalWindowInfo.current.isWindowFocused) {
-                        Modifier.basicMarquee(
-                            iterations = Int.MAX_VALUE,
-                            initialDelayMillis = 2_000,
-                            repeatDelayMillis = 2_000,
-                            velocity = 24.dp
-                        )
-                    } else Modifier
-                ),
-                style = if (directory) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            FileNameText(title, extension, marquee,
+                if (directory) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
             if (details != null) {
-                Text(details, Modifier.widthIn(max = 160.dp).padding(start = 4.dp),
-                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(details, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+    }
+}
+
+@Composable
+internal fun FileNameText(
+    title: String, extension: String?, marquee: Boolean, style: androidx.compose.ui.text.TextStyle,
+    modifier: Modifier = Modifier
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val pinned = extension != null && extension.length <= 8
+    val name = remember(title, extension, accent) {
+        buildAnnotatedString {
+            if (extension == null) append(title)
+            else {
+                append(title.dropLast(extension.length + 1))
+                if (!pinned) withStyle(SpanStyle(color = accent)) { append(".$extension") }
+            }
+        }
+    }
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val animate = marquee && LocalWindowInfo.current.isWindowFocused
+        val motion = if (animate) Modifier.basicMarquee(
+            iterations = Int.MAX_VALUE, initialDelayMillis = 1_200,
+            repeatDelayMillis = 1_800, velocity = 24.dp
+        ) else Modifier
+        Text(name, Modifier.weight(1f, fill = false).clipToBounds().then(motion),
+            style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        if (pinned) Text(".$extension", style = style, color = accent, maxLines = 1, softWrap = false)
     }
 }
 

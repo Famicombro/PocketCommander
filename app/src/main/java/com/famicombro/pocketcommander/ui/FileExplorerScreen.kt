@@ -610,7 +610,7 @@ private fun FileExplorerContent(
         contextMenu = ContextMenuState(
             session = ++nextContextSession,
             subject = if (results.selectedIds.isNotEmpty()) ContextSubject.Selection(matches.size)
-                else ContextSubject.Item(matches.first().item.name),
+                else matches.first().item.let { ContextSubject.Item(it.name, it.fileExtension()) },
             practice = practice,
             canRename = single != null,
             canOpenWith = single?.item?.isDirectory == false,
@@ -1394,13 +1394,8 @@ private fun FileExplorerContent(
             return@handler true
         }
         favoriteEdit?.let { edit ->
-            when (action) {
-                InputAction.MOVE_UP, InputAction.PAGE_UP -> edit.confirmFocused = true
-                InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> edit.confirmFocused = false
-                InputAction.OPEN -> if (edit.confirmFocused) submitFavoriteName(edit) else favoriteEdit = null
-                InputAction.BACK -> favoriteEdit = null
-                else -> Unit
-            }
+            edit.navigation.handle(action, { edit.value }, { edit.value = it },
+                { submitFavoriteName(edit) }, { favoriteEdit = null })
             return@handler true
         }
         if (favoritePanel != null) {
@@ -1466,6 +1461,11 @@ private fun FileExplorerContent(
                     { advanceApkInstall(dialog) }, operations::close, input::stopRepeating)
                 return@handler true
             }
+            if (dialog is FileOperationDialog.Name) {
+                if (!dialog.submitting) dialog.navigation.handle(action, { dialog.value }, { dialog.value = it },
+                    { browser.submitName(operationStorage, dialog) }, operations::close)
+                return@handler true
+            }
             if (dialog is FileOperationDialog.Confirm) {
                 handleConfirmationAction(action, operations.confirmFocused, { operations.confirmFocused = it },
                     { confirmDelete(dialog.items) }, operations::close, input::stopRepeating)
@@ -1475,10 +1475,7 @@ private fun FileExplorerContent(
                 InputAction.MOVE_UP, InputAction.PAGE_UP -> operations.confirmFocused = true
                 InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> operations.confirmFocused = false
                 InputAction.OPEN -> when (dialog) {
-                    is FileOperationDialog.Name -> if (operations.confirmFocused) {
-                        browser.submitName(operationStorage, dialog)
-                    } else operations.close()
-                    is FileOperationDialog.Confirm -> Unit // Handled above with the shared confirmation controls.
+                    is FileOperationDialog.Name, is FileOperationDialog.Confirm -> Unit // Handled above.
                     is FileOperationDialog.InstallApk -> if (operations.confirmFocused) advanceApkInstall(dialog) else operations.close()
                     is FileOperationDialog.Message, is FileOperationDialog.Running -> operations.close()
                 }
@@ -1534,17 +1531,11 @@ private fun FileExplorerContent(
                 return@handler true
             }
             is SearchSession.Draft -> {
-                when (action) {
-                    InputAction.OPEN -> if (search.confirmFocused) browser.submitSearch(search) else closeSearch()
-                    InputAction.BACK -> closeSearch()
-                    InputAction.MOVE_UP, InputAction.PAGE_UP -> search.confirmFocused = true
-                    InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> search.confirmFocused = false
-                    InputAction.SELECT -> {
-                        input.stopRepeating()
-                        search.recursive = !search.recursive
-                    }
-                    else -> Unit
-                }
+                if (action == InputAction.SELECT) {
+                    input.stopRepeating()
+                    search.recursive = !search.recursive
+                } else search.navigation.handle(action, { search.value }, { search.value = it },
+                    { browser.submitSearch(search) }, ::closeSearch)
                 return@handler true
             }
             is SearchSession.Results -> {
@@ -2000,7 +1991,7 @@ private fun FileExplorerContent(
                 fieldLabel = stringResource(R.string.favorite_name),
                 confirmLabel = stringResource(android.R.string.ok),
                 cancelLabel = input.cancelLabel(),
-                confirmFocused = edit.confirmFocused,
+                navigation = edit.navigation,
                 onConfirm = { submitFavoriteName(edit) },
                 onCancel = { favoriteEdit = null },
                 input = input
@@ -2014,7 +2005,7 @@ private fun FileExplorerContent(
                 fieldLabel = stringResource(R.string.browser_search_query),
                 confirmLabel = stringResource(R.string.browser_search_submit),
                 cancelLabel = input.cancelLabel(),
-                confirmFocused = searchSession.confirmFocused,
+                navigation = searchSession.navigation,
                 onConfirm = { browser.submitSearch(searchSession) },
                 onCancel = ::closeSearch,
                 input = input
@@ -2057,7 +2048,7 @@ private fun FileExplorerContent(
                 onConfirm = { browser.submitName(operationStorage, operationDialog) },
                 onCancel = operations::close,
                 submitting = operationDialog.submitting,
-                confirmFocused = operations.confirmFocused,
+                navigation = operationDialog.navigation,
                 fieldLabel = "Имя",
                 input = input
             )
@@ -2154,7 +2145,7 @@ private const val VERIFY_EXTRACTED_FILES = "verify_extracted_files"
 private class FavoriteNameDraft(val target: FavoriteTarget, name: String) {
     var value by mutableStateOf(TextFieldValue(name, TextRange(0, name.length)))
     var invalid by mutableStateOf(false)
-    var confirmFocused by mutableStateOf(true)
+    val navigation = InputNavigation()
 }
 
 private enum class BrowserList { CONFLICT, FAVORITES, ZIP_DESTINATION, CONTEXT, SEARCH_SCOPE, SEARCH_RESULTS, MAIN_MENU }
