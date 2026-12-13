@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.remember
@@ -39,6 +40,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material3.HorizontalDivider
@@ -260,6 +262,26 @@ private class ContextOpeningAnchor(var firstCommand: ContextCommand?) {
 }
 
 @Composable
+private fun rememberContextList(menu: ContextMenuState, opening: ContextOpeningAnchor,
+    firstCommand: ContextCommand?): LazyListState {
+    // Before interaction, a newly prepended command must be at offset zero on
+    // its first measure. Never let LazyColumn anchor to the old first key.
+    val initial = opening.active && menu.cursor == null && !menu.archiveSubmenu
+    val anchor = if (initial) firstCommand else opening.firstCommand
+    val main = remember(anchor) { LazyListState() }
+    SideEffect {
+        opening.firstCommand = anchor
+        if (!initial) opening.active = false
+    }
+    LaunchedEffect(main) {
+        snapshotFlow { main.isScrollInProgress }.first { it }
+        opening.active = false
+    }
+    // Keep the parent's exact index and pixel offset while browsing archive actions.
+    return if (menu.archiveSubmenu) remember { LazyListState() } else main
+}
+
+@Composable
 internal fun BrowserContextMenu(
     menu: ContextMenuState,
     bufferLabel: String?,
@@ -268,10 +290,9 @@ internal fun BrowserContextMenu(
     onDismiss: () -> Unit,
     onNavigation: (PocketListCursor?) -> Unit,
     onChoose: (ContextCommand, Boolean) -> Unit
-) {
+) = key(menu.session) {
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
-    val list = remember(menu.session, menu.archiveSubmenu) { LazyListState() }
     LaunchedEffect(interactive, menu.session) {
         if (!interactive) return@LaunchedEffect
         focusManager.clearFocus(force = true)
@@ -280,19 +301,8 @@ internal fun BrowserContextMenu(
     val current = menu.selected
     val lower = menu.commands
     val firstCommand = lower.firstOrNull()
-    val opening = remember(list) { ContextOpeningAnchor(firstCommand) }
-    SideEffect {
-        if (menu.cursor in lower || list.isScrollInProgress) opening.active = false
-        if (interactive && opening.active && opening.firstCommand != firstCommand && firstCommand != null) {
-            // Preserve the opening position when a permission check prepends commands.
-            list.requestScrollToItem(0)
-        }
-        opening.firstCommand = firstCommand
-    }
-    LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress }.first { it }
-        opening.active = false
-    }
+    val opening = remember { ContextOpeningAnchor(firstCommand) }
+    val list = rememberContextList(menu, opening, firstCommand)
     val rowIndex = lower.indexOf(current)
     val focusedIcon = current?.takeIf { it in menu.top }
     val icons = rememberPocketCursorGroup(focusedIcon, menu.top.filter(menu::available))
@@ -319,7 +329,12 @@ internal fun BrowserContextMenu(
                 .then(if (interactive) Modifier.focusRequester(focus)
                     .onPreviewKeyEvent { isBindableKey(it.nativeKeyEvent.keyCode) }
                     .focusable().pointerInput(Unit) {
-                        awaitPointerEventScope { while (true) awaitPointerEvent() }
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.any { it.pressed }) opening.active = false
+                            }
+                        }
                     } else Modifier)
         ) {
             Column(Modifier.padding(8.dp).pocketEnter(PocketMotion.Screen, menu.archiveSubmenu, animateInitial = false)) {

@@ -11,6 +11,7 @@ import com.famicombro.pocketcommander.filesystem.OperationSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -113,6 +114,8 @@ internal sealed interface SearchSession {
             this(panel, listOf(root), query, recursive)
 
         val matches = mutableStateListOf<SearchMatch>()
+        var groups by mutableStateOf<GroupIndex?>(null)
+            private set
         var visited by mutableIntStateOf(0)
         var unreadable by mutableIntStateOf(0)
         var searching by mutableStateOf(true)
@@ -178,7 +181,9 @@ internal sealed interface SearchSession {
 
         fun replaceMatches(
             updated: List<SearchMatch>, renamed: Pair<String, String>?,
-            relocated: Map<BrowserLocation, BrowserLocation> = emptyMap()
+            relocated: Map<BrowserLocation, BrowserLocation> = emptyMap(),
+            headings: GroupIndex? = null,
+            indexes: Map<String, Int> = updated.mapIndexed { index, match -> match.id to index }.toMap()
         ) {
             endSelectionHold()
             val relocatedIds = if (relocated.isEmpty()) emptyMap() else {
@@ -189,7 +194,7 @@ internal sealed interface SearchSession {
                 }.toMap()
             }
             fun remap(id: String) = renamed?.takeIf { it.first == id }?.second ?: relocatedIds[id] ?: id
-            val indexes = updated.mapIndexed { index, match -> match.id to index }.toMap()
+            groups = headings
             val oldIndex = cursor.coerceIn(0, matches.lastIndex.coerceAtLeast(0))
             val next = (oldIndex until matches.size).asSequence() + (oldIndex - 1 downTo 0).asSequence()
             cursor = next.firstNotNullOfOrNull { indexes[remap(matches[it].id)] }
@@ -201,7 +206,10 @@ internal sealed interface SearchSession {
     }
 }
 
-internal class BrowserSearch(private val readDirectory: suspend (BrowserLocation) -> Result<List<FileItem>>) {
+internal class BrowserSearch(
+    private val readDirectory: suspend (BrowserLocation) -> Result<List<FileItem>>,
+    private val sortFor: (PanelId) -> PanelSort
+) {
     var session by mutableStateOf<SearchSession?>(null)
         private set
     private var job: Job? = null
@@ -254,7 +262,20 @@ internal class BrowserSearch(private val readDirectory: suspend (BrowserLocation
                 results.visited = batch.visited
                 results.unreadable = batch.unreadable
             }
-            if (refresh) results.replaceMatches(refreshed, renamed, relocated)
+            val source = if (refresh) refreshed else results.matches.toList()
+            val sort = sortFor(results.panel)
+            // Keep streaming order across volumes and avoid rebuilding the default list.
+            if (!refresh && sort == PanelSort()) {
+                results.searching = false
+                return@launch
+            }
+            val (order, indexes) = withContext(Dispatchers.Default) {
+                val ordered = if (sort == PanelSort()) FileOrder(source) else sort.arrange(source) { it.item }
+                ordered to buildMap(ordered.items.size) {
+                    ordered.items.forEachIndexed { index, match -> put(match.id, index) }
+                }
+            }
+            results.replaceMatches(order.items, renamed, relocated, order.groups, indexes)
             results.searching = false
         }
     }

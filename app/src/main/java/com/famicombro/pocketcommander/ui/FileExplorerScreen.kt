@@ -74,6 +74,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import androidx.core.content.ContextCompat
@@ -1258,7 +1260,12 @@ private fun FileExplorerContent(
             }
             MenuPage.DISPLAY -> listOf(
                 MenuChoice(R.string.browser_display_panels) { show(MenuPage.PANELS, nested = true) },
-                MenuChoice(R.string.browser_display_sort) { show(MenuPage.SORT, nested = true) }
+                MenuChoice(R.string.browser_display_sort) { show(MenuPage.SORT, nested = true) },
+                MenuChoice(R.string.browser_display_group) { show(MenuPage.GROUP, nested = true) },
+                MenuChoice(R.string.browser_sort_folders_first, selected = snapshot.panel(active).sort.foldersFirst, toggle = true) {
+                    val current = browser.state.value.panel(active).sort
+                    browser.setSort(active, current.copy(foldersFirst = !current.foldersFirst))
+                }
             ) + if (choosingFolder) emptyList() else listOf(
                 MenuChoice(R.string.browser_toolbar_labels, selected = showIconLabels, toggle = true) {
                     showIconLabels = !showIconLabels
@@ -1282,6 +1289,12 @@ private fun FileExplorerContent(
                     closeOrBack()
                 }
             }
+            MenuPage.GROUP -> FileGrouping.entries.map { mode ->
+                MenuChoice(mode.title, selected = snapshot.panel(active).sort.grouping == mode) {
+                    val current = browser.state.value.panel(active).sort
+                    browser.setSort(active, current.copy(grouping = mode))
+                }
+            }
             MenuPage.SORT -> {
                 val sort = snapshot.panel(active).sort
                 listOf(
@@ -1299,10 +1312,6 @@ private fun FileExplorerContent(
                     },
                     MenuChoice(R.string.browser_sort_descending, selected = !sort.ascending) {
                         browser.setSort(active, browser.state.value.panel(active).sort.copy(ascending = false))
-                    },
-                    MenuChoice(R.string.browser_sort_folders_first, selected = sort.foldersFirst, toggle = true) {
-                        val current = browser.state.value.panel(active).sort
-                        browser.setSort(active, current.copy(foldersFirst = !current.foldersFirst))
                     }
                 )
             }
@@ -1745,7 +1754,7 @@ private fun FileExplorerContent(
                 contextMenu != null -> "context"
                 else -> menu?.name ?: toolbarFocus?.let { "toolbar:$it" } ?: "list"
             }
-            "panel=${browser.state.value.active.number} overlay=$overlay"
+            "panel=${resources.getString(browser.state.value.active.shortName)} overlay=$overlay"
         }
         onDispose {
             browser.endSelectionHold()
@@ -1876,7 +1885,14 @@ private fun FileExplorerContent(
                 val navigation = rememberPocketListCursor(menuList,
                     cursor.takeIf { it in options.indices && !promptVisible && operationDialog == null })
                 ReportPocketListCursor(navigation) { reportList(BrowserList.MAIN_MENU, it) }
-                Text(stringResource(page.title), style = MaterialTheme.typography.titleLarge)
+                val title = stringResource(page.title)
+                if (page == MenuPage.DISPLAY || page == MenuPage.SORT || page == MenuPage.GROUP) {
+                    val code = stringResource(state.active.shortName)
+                    val heading = stringResource(R.string.panel_menu_title, title, code)
+                    Text(panelHeading(heading, code, state.active), style = MaterialTheme.typography.titleLarge)
+                } else {
+                    Text(title, style = MaterialTheme.typography.titleLarge)
+                }
                 LazyColumn(state = menuList, modifier = Modifier.weight(1f, fill = false)
                     .pocketEnter(PocketMotion.Screen, page)
                     .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(menuList, sideGutter = 4.dp)) {
@@ -1891,7 +1907,7 @@ private fun FileExplorerContent(
                             modifier = if (favorite) Modifier.focusRequester(favoriteFocus) else Modifier,
                             detail = item.detail?.let { stringResource(it) },
                             trailing = if (item.title == R.string.language) stringResource(AppLanguageSettings.current.title) else null,
-                            singleChoice = page == MenuPage.LANGUAGE,
+                            singleChoice = page == MenuPage.LANGUAGE || page == MenuPage.GROUP,
                             checked = item.selected.takeIf { item.toggle }, selected = item.selected,
                             onChoose = { cursor = index; item.choose() }
                         )
@@ -2148,13 +2164,19 @@ private fun browserMenuIcon(title: Int): Int = when (title) {
     R.string.input_settings, R.string.browser_mode_auto -> R.drawable.ic_context_open_with
     R.string.browser_display, R.string.browser_display_panels, R.string.browser_mode_dual -> R.drawable.ic_toolbar_display
     R.string.browser_mode_single, R.string.browser_toolbar_labels, R.string.browser_sort_name -> R.drawable.ic_home_document
-    R.string.browser_display_sort, R.string.browser_sort_ascending -> R.drawable.ic_favorite_up
+    R.string.browser_display_sort -> R.drawable.ic_sort
+    R.string.browser_display_group -> R.drawable.ic_group_files
+    R.string.group_none -> R.drawable.ic_group_none
+    R.string.group_type -> R.drawable.ic_context_select_extension
+    R.string.group_date, R.string.browser_sort_modified -> R.drawable.ic_settings_date
+    R.string.group_size -> R.drawable.ic_toolbar_sources
+    R.string.browser_sort_ascending -> R.drawable.ic_favorite_up
     R.string.browser_sort_descending -> R.drawable.ic_favorite_down
     R.string.browser_sort_extension -> R.drawable.ic_context_select_extension
     R.string.browser_show_hidden -> R.drawable.ic_toolbar_search
     R.string.browser_show_dates -> R.drawable.ic_settings_date
     R.string.browser_sort_size, R.string.browser_private -> R.drawable.ic_toolbar_sources
-    R.string.browser_sort_modified, R.string.home_last_directories -> R.drawable.ic_context_info
+    R.string.home_last_directories -> R.drawable.ic_context_info
     R.string.browser_sort_folders_first, R.string.browser_saf_advanced, R.string.zip_extract_choose_current ->
         R.drawable.ic_context_open_folder
     R.string.home_startup, R.string.home_title -> R.drawable.ic_home
@@ -2178,6 +2200,12 @@ private enum class BrowserList { CONFLICT, FAVORITES, ZIP_DESTINATION, CONTEXT, 
 private val zipFileActions = listOf(ContextCommand.ZIP_OPEN, ContextCommand.ZIP_HERE, ContextCommand.ZIP_FOLDER, ContextCommand.ZIP_OTHER)
 internal val folderToolbarItems = listOf(ToolbarItem.HOME, ToolbarItem.FAVORITES, ToolbarItem.DISPLAY, ToolbarItem.SETTINGS, ToolbarItem.FIRST, ToolbarItem.SECOND)
 
+internal fun panelHeading(heading: String, code: String, panel: PanelId) = buildAnnotatedString {
+    append(heading)
+    val start = heading.lastIndexOf(code)
+    if (start >= 0) addStyle(SpanStyle(color = panelColor(panel)), start, start + code.length)
+}
+
 private enum class MenuPage(val title: Int) {
     MAIN(R.string.input_app_menu),
     DISPLAY(R.string.browser_display),
@@ -2186,6 +2214,7 @@ private enum class MenuPage(val title: Int) {
     STARTUP(R.string.home_startup),
     PANELS(R.string.browser_display_panels),
     SORT(R.string.browser_display_sort),
+    GROUP(R.string.browser_display_group),
     EXTENDED(R.string.extended_access),
     SHIZUKU(R.string.shizuku_title),
     ROOT(R.string.root_title),

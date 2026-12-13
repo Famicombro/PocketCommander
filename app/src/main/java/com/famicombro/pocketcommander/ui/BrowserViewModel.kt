@@ -139,7 +139,7 @@ internal class BrowserViewModel(
         extractZip(storage, request.archive, location, request.separateFolder, request.selected, verifyExtractedFiles)
     }
 
-    val search = BrowserSearch(readSearchDirectory)
+    val search = BrowserSearch(readSearchDirectory) { state.value.panel(it).sort }
 
     fun openSearch(): Boolean {
         val snapshot = state.value
@@ -216,12 +216,13 @@ internal class BrowserViewModel(
         if (panel.sort == sort) return
         sortPreferences?.write(id, sort)
         update(id, panel.copy(sort = sort))
-        if (panel.unfilteredFiles.size < 2) return
+        if (panel.unfilteredFiles.isEmpty()) return
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val ordered = orderFiles(panel.unfilteredFiles, sort)
             val current = state.value.panel(id)
             if (current.sort == sort && current.request == panel.request && current.unfilteredFiles === panel.unfilteredFiles) {
-                update(id, current.copy(files = ordered.visibleFiles(state.value.showHiddenFiles), unfilteredFiles = ordered))
+                update(id, current.copy(files = ordered.items.visibleFiles(state.value.showHiddenFiles),
+                    unfilteredFiles = ordered.items, groups = ordered.groups))
             }
         }
     }
@@ -586,7 +587,7 @@ internal class BrowserViewModel(
         val panel = withTrackedPosition(id, state.value.panel(id))
         trackedPositions.remove(id)
         update(id, panel.copy(request = panel.request + 1, status = status, files = emptyList(),
-            unfilteredFiles = emptyList(), selectedIds = if (status == ReadStatus.LOADING) panel.selectedIds else emptySet()))
+            unfilteredFiles = emptyList(), groups = null, selectedIds = if (status == ReadStatus.LOADING) panel.selectedIds else emptySet()))
     }
 
     private fun load(
@@ -643,7 +644,7 @@ internal class BrowserViewModel(
             } else panel
             if (routed != null) current = current.copy(visit = current.visit?.copy(location = routed.parent))
             val loaded = (if (matchNames) current.copy(selectedIds = previous.selectedIds) else current)
-                .complete(request, ordered, status, state.value.showHiddenFiles)
+                .complete(request, ordered.items, status, state.value.showHiddenFiles).copy(groups = ordered.groups)
             update(id, if (preserveOperationPosition && status == ReadStatus.READY) {
                 loaded.restoreOperationPosition(previous).let { restored ->
                     if (current.cursorId != panel.cursorId && loaded.files.any { "file:${it.resource.id}" == current.cursorId }) {
@@ -657,10 +658,9 @@ internal class BrowserViewModel(
         }
     }
 
-    private suspend fun orderFiles(items: List<FileItem>, sort: PanelSort): List<FileItem> = when {
-        items.size < 2 -> items
-        items.size < 256 -> sort.order(items)
-        else -> withContext(Dispatchers.Default) { sort.order(items) }
+    private suspend fun orderFiles(items: List<FileItem>, sort: PanelSort): FileOrder<FileItem> = when {
+        items.size < 256 -> sort.arrange(items) { it }
+        else -> withContext(Dispatchers.Default) { sort.arrange(items) { it } }
     }
 
     private fun remapChildren(panel: PanelState, items: List<FileItem>): PanelState {

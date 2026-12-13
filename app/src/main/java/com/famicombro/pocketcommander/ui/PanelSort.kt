@@ -9,11 +9,14 @@ internal enum class SortKey { NAME, EXTENSION, SIZE, MODIFIED }
 internal data class PanelSort(
     val key: SortKey = SortKey.NAME,
     val ascending: Boolean = true,
-    val foldersFirst: Boolean = true
+    val foldersFirst: Boolean = true,
+    val grouping: FileGrouping = FileGrouping.NONE
 ) {
-    fun order(items: List<FileItem>): List<FileItem> = items.sortedWith { first, second ->
+    fun order(items: List<FileItem>): List<FileItem> = arrange(items) { it }.items
+
+    internal fun compareFiles(first: FileItem, second: FileItem): Int {
         val group = if (foldersFirst) second.isDirectory.compareTo(first.isDirectory) else 0
-        if (group != 0) return@sortedWith group
+        if (group != 0) return group
 
         val primary = when (key) {
             SortKey.NAME -> directed(compareNatural(first.name, second.name))
@@ -21,7 +24,7 @@ internal data class PanelSort(
             SortKey.SIZE -> compareKnown(first.fileSize(), second.fileSize(), Long::compareTo)
             SortKey.MODIFIED -> compareKnown(first.lastModified, second.lastModified, Long::compareTo)
         }
-        when {
+        return when {
             primary != 0 -> primary
             key != SortKey.NAME -> compareByName(first, second)
             else -> compareStableId(first, second)
@@ -36,7 +39,7 @@ internal data class PanelSort(
         else -> directed(compare(first, second))
     }
 
-    fun encode(): String = "${key.name},$ascending,$foldersFirst"
+    fun encode(): String = "${key.name},$ascending,$foldersFirst,${grouping.name}"
 
     companion object {
         fun decode(value: String?): PanelSort {
@@ -44,7 +47,8 @@ internal data class PanelSort(
             return PanelSort(
                 key = SortKey.entries.firstOrNull { it.name == fields.firstOrNull() } ?: SortKey.NAME,
                 ascending = fields.getOrNull(1)?.toBooleanStrictOrNull() ?: true,
-                foldersFirst = fields.getOrNull(2)?.toBooleanStrictOrNull() ?: true
+                foldersFirst = fields.getOrNull(2)?.toBooleanStrictOrNull() ?: true,
+                grouping = FileGrouping.entries.firstOrNull { it.name == fields.getOrNull(3) } ?: FileGrouping.NONE
             )
         }
     }

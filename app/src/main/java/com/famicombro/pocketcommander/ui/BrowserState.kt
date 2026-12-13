@@ -105,6 +105,7 @@ internal data class PanelState(
     val cursorId: String? = null,
     val selectedIds: Set<String> = emptySet(),
     val sort: PanelSort = PanelSort(),
+    val groups: GroupIndex? = null,
     private val lastVisits: Map<BrowserLocation, BrowserVisit> = emptyMap(),
     val unfilteredFiles: List<FileItem> = files,
     val forwardHistory: List<BrowserVisit> = emptyList()

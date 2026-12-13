@@ -72,7 +72,8 @@ internal fun BrowserToolbar(
         val panels: @Composable () -> Unit = {
             Row {
                 PanelId.entries.forEach { id ->
-                    val label = stringResource(R.string.browser_panel_number, id.number)
+                    val code = stringResource(id.shortName)
+                    val label = stringResource(R.string.browser_panel_name, code)
                     val selected = active == id
                     val shape = RoundedCornerShape(6.dp)
                     Box(
@@ -88,7 +89,7 @@ internal fun BrowserToolbar(
                             .padding(horizontal = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(id.number.toString(), style = MaterialTheme.typography.labelLarge)
+                        Text(code, style = MaterialTheme.typography.labelLarge, color = panelColor(id))
                     }
                 }
             }

@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -23,6 +24,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.R
+import com.famicombro.pocketcommander.model.FileItem
 
 @Composable
 internal fun FileSearchResults(
@@ -44,8 +46,20 @@ internal fun FileSearchResults(
     val semantics = if (blocked) Modifier.clearAndSetSemantics { } else Modifier
     Column(semantics.fillMaxSize().padding(horizontal = 8.dp).pocketEnter(PocketMotion.Screen)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.browser_search_results), Modifier.weight(1f),
-                style = MaterialTheme.typography.titleLarge)
+            val heading = if (results.selectedIds.isEmpty()) {
+                stringResource(R.string.browser_search_results)
+            } else {
+                // Project the immutable snapshot lazily for the existing background summary.
+                val matches = results.matches.toList()
+                val items = remember(matches) {
+                    object : AbstractList<FileItem>() {
+                        override val size get() = matches.size
+                        override fun get(index: Int) = matches[index].item
+                    }
+                }
+                panelSelectionLabel(items, results.selectedIds)
+            }
+            PanelHeader(results.panel, heading, Modifier.weight(1f))
             TextButton(onClick = onClose, enabled = !blocked) {
                 Text(stringResource(if (results.searching) R.string.browser_search_cancel else R.string.browser_menu_back))
             }
@@ -66,32 +80,35 @@ internal fun FileSearchResults(
                 val checked = match.id in results.selectedIds
                 val colors = MaterialTheme.colorScheme
                 val label = stringResource(R.string.browser_select_item, match.item.name)
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        Modifier.size(48.dp).combinedClickable(
-                            enabled = !blocked, onLongClick = { onContext(match) },
-                            onClick = { results.endSelectionHold(); results.toggle(match) }
-                        ).semantics {
-                            contentDescription = label
-                            selected = checked
-                        },
-                        contentAlignment = Alignment.Center
+                val previous = if (results.groups == null) null else results.matches.getOrNull(index - 1)?.id
+                FileGroupRow(results.groups, match.id, previous, match.id, navigation) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        EntryIcon(match.item.isDirectory, checked)
-                    }
-                    Column(
-                        Modifier.weight(1f).heightIn(min = 48.dp).combinedClickable(
-                            enabled = !blocked, onLongClick = { onContext(match) }, onClick = { onOpen(match) }
-                        ).padding(horizontal = 4.dp, vertical = 4.dp)
-                    ) {
-                        Text(match.item.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            color = if (focused) colors.onSecondaryContainer else colors.onSurface)
-                        Text(locationLabel(match.parent), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (focused) colors.onSecondaryContainer else colors.onSurfaceVariant)
+                        Box(
+                            Modifier.size(48.dp).combinedClickable(
+                                enabled = !blocked, onLongClick = { onContext(match) },
+                                onClick = { results.endSelectionHold(); results.toggle(match) }
+                            ).semantics {
+                                contentDescription = label
+                                selected = checked
+                            },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            EntryIcon(match.item.isDirectory, checked)
+                        }
+                        Column(
+                            Modifier.weight(1f).heightIn(min = 48.dp).combinedClickable(
+                                enabled = !blocked, onLongClick = { onContext(match) }, onClick = { onOpen(match) }
+                            ).padding(horizontal = 4.dp, vertical = 4.dp)
+                        ) {
+                            Text(match.item.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                color = if (focused) colors.onSecondaryContainer else colors.onSurface)
+                            Text(locationLabel(match.parent), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (focused) colors.onSecondaryContainer else colors.onSurfaceVariant)
+                        }
                     }
                 }
             }

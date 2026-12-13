@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -65,6 +65,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 
+internal val PanelId.shortName: Int
+    get() = if (this == PanelId.FIRST) R.string.panel_blue else R.string.panel_red
+
 internal fun panelColor(id: PanelId): Color =
     if (id == PanelId.FIRST) Color(0xFF2979D1) else Color(0xFFD7474D)
 
@@ -108,14 +111,10 @@ internal fun FilePanel(
             .border(if (active) 2.dp else 1.dp, panelColor(id))
             .padding(6.dp)
     ) {
-        Row(Modifier.fillMaxWidth().clickable(onClick = onActivate).padding(vertical = 4.dp)) {
-            Text("№${id.number}  ", color = panelColor(id))
-            Text(locationLabel(displayLocation), style = MaterialTheme.typography.titleSmall, maxLines = 2,
-                overflow = TextOverflow.Ellipsis)
-        }
-        if (active && selectionEnabled && status == ReadStatus.READY && state.selectedIds.isNotEmpty()) {
-            PanelSelectionDetails(state.files, state.selectedIds)
-        }
+        val heading = if (selectionEnabled && status == ReadStatus.READY && state.selectedIds.isNotEmpty()) {
+            key(id, location) { panelSelectionLabel(state.files, state.selectedIds) }
+        } else locationLabel(displayLocation)
+        PanelHeader(id, heading, Modifier.fillMaxWidth().clickable(onClick = onActivate))
 
         when (status) {
             ReadStatus.LOADING -> LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -170,7 +169,8 @@ internal fun FilePanel(
             val userScroll by rememberUpdatedState(onUserScroll)
             val reportPosition by rememberUpdatedState(onPosition)
             val reportVisibleCount by rememberUpdatedState(onVisibleCount)
-            var touchAnchor by remember { mutableStateOf<String?>(null) }
+            val groups = state.groups
+            var touchAnchor by remember(groups) { mutableStateOf<String?>(null) }
             val index = entries.cursorIndex(state.cursorId)
             val renderedCursor = if (index >= 0) index else restoredIndex.coerceAtLeast(0)
             val navigation = rememberPocketListCursor(listState, renderedCursor.takeIf { active && cursorVisible && entries.isNotEmpty() },
@@ -208,7 +208,7 @@ internal fun FilePanel(
                 }
             }
 
-            LaunchedEffect(listState, entries) {
+            LaunchedEffect(listState, entries, groups) {
                 var cursorAtDragStart: String? = null
                 var trackingDrag = false
                 listState.interactionSource.interactions.collectLatest { interaction ->
@@ -226,7 +226,7 @@ internal fun FilePanel(
                         val firstVisible = entries.getOrNull(listState.firstVisibleItemIndex)?.id
                         val current = cursorNow
                         val anchor = cursorAfterTouchScroll(cursorAtDragStart, current, firstVisible,
-                            visible.any { it.key == current })
+                            visible.any { it.key == current && (groups == null || navigation.rowVisible(it)) })
                             ?: return@collectLatest
                         touchAnchor = anchor
                         keepCursorVisible(current, anchor, state.request)
@@ -242,7 +242,7 @@ internal fun FilePanel(
                     .clipToBounds()
                     .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer)
             ) {
-                items(entries, key = { it.id }, contentType = { it::class }) { entry ->
+                itemsIndexed(entries, key = { _, entry -> entry.id }, contentType = { _, entry -> entry::class }) { rowIndex, entry ->
                     when (entry) {
                         PanelEntry.Parent -> BrowserRow("..", true) { onOpen(entry) }
                         is PanelEntry.Volume -> {
@@ -286,15 +286,19 @@ internal fun FilePanel(
                             val details = remember(file.isDirectory, file.size, file.lastModified, showDates) {
                                 fileRowDetails(file, showDates)
                             }
-                            BrowserRow(
-                                file.name, file.isDirectory, details,
-                                extension = remember(file.name, file.isDirectory) { file.fileExtension() },
-                                selected = selected,
-                                marquee = cursor && marqueeAllowed.value,
-                                showIcon = true,
-                                onToggleSelection = if (selectionEnabled) ({ onToggleSelection(entry) }) else null,
-                                onLongPress = if (selectionEnabled) ({ onContext(entry) }) else null
-                            ) { onOpen(entry) }
+                            val previous = if (groups == null) null else
+                                (entries.getOrNull(rowIndex - 1) as? PanelEntry.File)?.item?.resource?.id
+                            FileGroupRow(groups, file.resource.id, previous, entry.id, navigation) {
+                                BrowserRow(
+                                    file.name, file.isDirectory, details,
+                                    extension = remember(file.name, file.isDirectory) { file.fileExtension() },
+                                    selected = selected,
+                                    marquee = cursor && marqueeAllowed.value,
+                                    showIcon = true,
+                                    onToggleSelection = if (selectionEnabled) ({ onToggleSelection(entry) }) else null,
+                                    onLongPress = if (selectionEnabled) ({ onContext(entry) }) else null
+                                ) { onOpen(entry) }
+                            }
                         }
                     }
                 }
@@ -309,14 +313,30 @@ internal fun FilePanel(
 }
 
 @Composable
-private fun PanelSelectionDetails(items: List<FileItem>, selectedIds: Set<String>) {
-    // Reset on a new selection so a completed calculation cannot label a newer selection.
-    val result = remember(items, selectedIds) { mutableStateOf<SelectionSummary?>(null) }
-    LaunchedEffect(result) {
+internal fun PanelHeader(id: PanelId, title: String, modifier: Modifier = Modifier) {
+    val style = MaterialTheme.typography.titleSmall
+    Row(modifier.padding(vertical = 4.dp)) {
+        Text(stringResource(id.shortName), Modifier.alignByBaseline().padding(end = 8.dp),
+            style = style, color = panelColor(id), maxLines = 1, softWrap = false)
+        val motion = if (LocalWindowInfo.current.isWindowFocused) Modifier.basicMarquee(
+            iterations = Int.MAX_VALUE, initialDelayMillis = 1_200,
+            repeatDelayMillis = 1_800, velocity = 24.dp
+        ) else Modifier
+        Text(title, Modifier.weight(1f).alignByBaseline().clipToBounds().then(motion),
+            style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+internal fun panelSelectionLabel(items: List<FileItem>, selectedIds: Set<String>): String {
+    // Keep the last complete label while the replacement is calculated. Leaving
+    // selection mode disposes this state, and a newer request cancels the old one.
+    val result = remember { mutableStateOf<SelectionSummary?>(null) }
+    LaunchedEffect(items, selectedIds) {
         result.value = withContext(Dispatchers.Default) { summarizeSelection(items, selectedIds) }
     }
     val summary = result.value
-    val label = if (summary == null) {
+    return if (summary == null) {
         stringResource(R.string.browser_selection_pending)
     } else {
         val files = pluralStringResource(R.plurals.browser_selected_files, summary.files, summary.files)
@@ -330,7 +350,6 @@ private fun PanelSelectionDetails(items: List<FileItem>, selectedIds: Set<String
         }
         stringResource(R.string.browser_selection_details, files, folders, size)
     }
-    Text(label, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable

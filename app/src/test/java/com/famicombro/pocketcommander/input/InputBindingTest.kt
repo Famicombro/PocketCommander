@@ -11,6 +11,15 @@ class InputBindingTest {
     private val left = InputBinding(4, key = KeyEvent.KEYCODE_DPAD_LEFT, scan = 10)
     private val hatLeft = InputBinding(8, axis = MotionEvent.AXIS_HAT_X, direction = -1)
 
+    @Test fun panelActionKeepsItsLabelAfterRemapping() {
+        val key = InputBinding(4, key = KeyEvent.KEYCODE_BUTTON_SELECT)
+        val layout = InputLayout().assign(first, InputAction.PANEL_ONE, key)
+        assertEquals(key, layout.bindingFor(first, false, InputAction.PANEL_ONE))
+        assertEquals(com.famicombro.pocketcommander.R.string.input_panel_one, layout.action(first, key)?.label)
+        assertNull(layout.action(first, InputBinding(4, key = KeyEvent.KEYCODE_BUTTON_L1)))
+        assertEquals(InputAction.PANEL_ONE, layout.action(second, InputBinding(4, key = KeyEvent.KEYCODE_BUTTON_L1)))
+    }
+
     @Test
     fun defaultPageAndMenuActionsAndFreeSelect() {
         val layout = InputLayout()

@@ -72,6 +72,12 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
     private val rowHeights = mutableStateMapOf<Any, Int>()
 
     fun setHighlightHeight(key: Any, pixels: Int) { rowHeights[key] = pixels }
+    fun clearHighlightHeight(key: Any) { rowHeights.remove(key) }
+
+    fun rowVisible(row: androidx.compose.foundation.lazy.LazyListItemInfo): Boolean {
+        val height = rowHeights[row.key] ?: return true
+        return list.layoutInfo.intersects(row.offset + row.size - height, height)
+    }
 
     private val highlightPlacement = derivedStateOf { calculatePlacement() }
     fun placement(): CursorPlacement? = highlightPlacement.value
@@ -145,7 +151,7 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
                 val direction = if (offset > 0) 1 else -1
                 val row = layout.visibleItemsInfo.firstOrNull { it.index == index }
                     ?: if (direction > 0) layout.visibleItemsInfo.last() else layout.visibleItemsInfo.first()
-                if (edge?.direction != direction) edge = EdgeHighlight(direction, row.size)
+                if (edge?.direction != direction) edge = EdgeHighlight(direction, rowHeights[row.key] ?: row.size)
                 val frame = withFrameNanos { it }
                 // A new target can be published while waiting for the frame.
                 if (target() != index || !automatic()) continue
