@@ -24,7 +24,7 @@ internal data class SearchMatch(val item: FileItem, val parent: BrowserLocation)
 }
 
 internal fun List<OperationSource>.withoutSelectedDescendants(): List<OperationSource> {
-    fun key(location: BrowserLocation): Any = if (location is BrowserLocation.Saf)
+    fun key(location: BrowserLocation): Any = location.sharedOrigin() ?: if (location is BrowserLocation.Saf)
         location.treeUri to location.documentId else location
     val directories = mapNotNull { it.parent.child(it.item)?.let(::key) }.toHashSet()
     return distinctBy { it.item.resource.id }.filter { source ->
@@ -76,15 +76,17 @@ internal fun searchFiles(
         val error = result.exceptionOrNull()
         if (error is CancellationException) throw error
         if (error != null) unreadable++
-        for (item in result.getOrDefault(emptyList())) {
+        val items = result.getOrDefault(emptyList())
+        val parent = (items as? RoutedFiles)?.parent ?: directory
+        for (item in items) {
             currentCoroutineContext().ensureActive()
             val matchesQuery = if (extension == null) item.name.contains(term, ignoreCase = true)
                 else !item.isDirectory && item.name.endsWith(extension, ignoreCase = true)
             if (matchesQuery && seenMatches.add(item.resource.id)) {
-                matches.add(SearchMatch(item, directory))
+                matches.add(SearchMatch(item, parent))
                 if (matches.size == 64) publish()
             }
-            if (recursive) directory.child(item)?.let(pending::addLast)
+            if (recursive) parent.child(item)?.let(pending::addLast)
         }
         if (visited % 16 == 0) publish()
     }

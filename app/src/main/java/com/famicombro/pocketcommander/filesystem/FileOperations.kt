@@ -14,6 +14,9 @@ import java.security.MessageDigest
 import java.util.UUID
 
 internal interface OperationNode {
+    val address: ObjectAddress
+    fun capabilities(): ProviderAccess? = null // Virtual archive entries are read-only.
+    fun prepareReplacement(source: OperationNode): SafeReplacement? = null
     val name: String
     val isDirectory: Boolean
     val identity: Any
@@ -140,8 +143,29 @@ internal class FileOperations {
         keepCompletedOnCancel: Boolean = false,
         onBytes: (Int) -> Unit = {}
     ) = withContext(Dispatchers.IO) {
+        if (destination is AdbNode) throw SecurityException("Только чтение")
+        if (move && source is AdbNode) source.requireRemovalPermit()
+        if (destination is ProtectedTarget) {
+            if (source is AdbNode) {
+                checkWriteDirectory(source.mode, source.parts.dropLast(1))
+                val origin = requireNotNull(source.address.external)
+                val folder = requireNotNull(destination.address.external)
+                val output = folder.copy(parts = folder.parts + (targetName ?: source.name).lowercase())
+                if (output.containsChild(origin) || output == origin && move)
+                    throw IOException("Назначение пересекается с источником")
+            } else if (source is ProtectedTarget || source.address.rootSource ||
+                source.address.protectedAdb || !source.address.appPrivate && source.address.external == null ||
+                source.address.external?.parts?.firstOrNull() == "android")
+                throw SecurityException("Разрешено только копирование из обычного каталога вне Android")
+            destination.checkLive()
+        }
         if (move && sameParent) throw IOException("Объект уже находится в каталоге назначения")
+        source.requireSeparate(destination)
         val snapshot = captureForOperation(source, observer.takeIf { reportTreeTotals })
+        val destinationDocument = destination.address.document
+        if (snapshot.directory && destinationDocument != null &&
+            destinationDocument in directoryIdentities(snapshot) { it.address.document ?: it.identity }
+        ) throw IOException("Назначение находится в исходном каталоге")
         val transfer = Transfer(move, onConflict, directoryIdentity, onMergedEntry, canReplaceTarget, observer, onBytes,
             verifyZipDestination, keepCompletedOnCancel)
         copyEntry(snapshot, destination, transfer, onCompleted, sameParent, targetName,
@@ -182,8 +206,7 @@ internal class FileOperations {
         val onConflict = transfer.onConflict
         val name = targetName ?: source.name
         val isDirectory = source.isDirectory
-        var replace: LocalOperationNode? = null
-        var replacementStamp: ReplacementStamp? = null
+        var replace: SafeReplacement? = null
         val target = when {
             sameParent -> {
                 if (onConflict == null) throw FileAlreadyExistsException(name)
@@ -203,8 +226,7 @@ internal class FileOperations {
                 val merge = if (isDirectory && existing.isDirectory) {
                     val parents = branch ?: MergeBranch(directoryIdentities(snapshot, transfer.directoryIdentity))
                     val identity = transfer.directoryIdentity(existing)
-                    val insideSource = source is LocalOperationNode && existing is LocalOperationNode &&
-                        existing.path.startsWith(source.path)
+                    val insideSource = source.address.relation(existing.address) != Relation.DISTINCT
                     if (insideSource || identity in parents.sourceDirectories || identity in parents.destinationAncestors) {
                         null
                     } else {
@@ -220,10 +242,10 @@ internal class FileOperations {
                         merge ?: throw IOException("Каталоги пересекаются"), onCompleted)
                 }
                 val details = conflictItem(existing)
-                val local = existing as? LocalOperationNode
-                val canReplace = !isDirectory && destination is LocalOperationNode && local?.canReplaceWith(source) == true &&
-                    transfer.canReplaceTarget(existing)
-                val stamp = if (canReplace) local?.replacementStamp() else null
+                val replacement = if (!isDirectory && (!source.address.rootSource || existing is ProtectedTarget) && transfer.canReplaceTarget(existing) &&
+                    source.address.relation(existing.address) == Relation.DISTINCT
+                ) existing.prepareReplacement(source) else null
+                val canReplace = replacement != null
                 when (onConflict(TransferConflict(
                     conflictItem(source, snapshot), details, canReplace, canMerge = merge != null,
                     sourceFolders = branch?.sourceFolders.orEmpty(),
@@ -236,13 +258,14 @@ internal class FileOperations {
                     ConflictChoice.KEEP_BOTH -> createSiblingCopy(source, destination)
                     ConflictChoice.REPLACE -> {
                         if (!canReplace) throw IOException("Безопасная замена недоступна")
-                        replace = local
-                        replacementStamp = stamp
+                        replace = replacement
                         destination.create(".pocket-commander-${UUID.randomUUID()}.tmp", false)
                     }
                 }
             }
         }
+        // Never register a possible alias of the original for rollback.
+        source.requireSeparate(target)
         val created = mutableListOf(target)
         val retained = if (transfer.keepCompletedOnCancel && !transfer.move && replace == null) RetainedFiles() else null
         var timestampsSkipped: Int
@@ -269,8 +292,10 @@ internal class FileOperations {
             transfer.observer?.finishing()
             timestampsSkipped = restoreModifiedTimes(result)
             currentCoroutineContext().ensureActive()
-            replace?.let { existing ->
-                completedNode = existing.replaceWith(target as LocalOperationNode, requireNotNull(replacementStamp))
+            if (source is AdbNode) source.capabilities()
+            if (destination is ProtectedTarget) destination.checkLive()
+            replace?.let { plan ->
+                completedNode = plan.commit(target)
             }
         } catch (error: Exception) {
             transfer.observer?.cleanupStarted()
@@ -279,7 +304,7 @@ internal class FileOperations {
             for (node in created.asReversed()) {
                 if (keep?.contains(node) == true) continue
                 try {
-                    node.deleteEmpty()
+                    if (node is ProtectedTarget) node.cleanup() else node.deleteEmpty()
                 } catch (failure: Exception) {
                     if (!cleanupFailed && failure !== error) error.addSuppressed(failure)
                     cleanupFailed = true
@@ -292,6 +317,9 @@ internal class FileOperations {
         }
         if (transfer.move) {
             try {
+                source.requireSeparate(completedNode)
+                if (destination is ProtectedTarget) destination.checkLive()
+                currentCoroutineContext().ensureActive()
                 withContext(NonCancellable) { remove(snapshot) }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -305,7 +333,7 @@ internal class FileOperations {
 
     private fun directoryIdentities(tree: Tree, identity: (OperationNode) -> Any): Set<Any> = buildSet {
         fun collect(entry: Tree) {
-            if (entry.node.isDirectory) {
+            if (entry.directory) {
                 add(identity(entry.node))
                 entry.children.forEach(::collect)
             }
@@ -337,6 +365,7 @@ internal class FileOperations {
     }
 
     suspend fun delete(source: OperationNode, observer: OperationObserver? = null, reportTreeTotals: Boolean = false) = withContext(Dispatchers.IO) {
+        if (source is AdbNode) source.requireRemovalPermit()
         val tree = captureDeletion(source, 0, hashSetOf())
         if (reportTreeTotals) observer?.discoveredTotals(tree.fileCount, null)
         observer?.deletionPrepared()
@@ -422,6 +451,7 @@ internal class FileOperations {
                 return Tree(target, tree.children.map {
                     currentCoroutineContext().ensureActive()
                     val child = target.create(it.node.name, it.node.isDirectory)
+                    it.node.requireSeparate(child)
                     created.add(child)
                     copyTree(it, child, created, transfer, retained)
                 }, originalModified = modified, directory = true)
@@ -430,7 +460,18 @@ internal class FileOperations {
             }
         }
         transfer.observer?.fileStarted(source.name)
-        val sum = source.openRead().use { input ->
+        // A su pipe serves one request at a time. Drain it before sending write frames.
+        val stream = if (source is AdbNode && source.mode == ReadMode.SU &&
+            target is ProtectedTarget && target.mode == ReadMode.SU) {
+            val job = currentCoroutineContext()
+            val file = verifiedSnapshot(target.snapshotDirectory(), source) { job.ensureActive() }
+            object : java.io.InputStream() {
+                override fun read() = file.read()
+                override fun read(b: ByteArray, off: Int, len: Int) = file.read(b, off, len)
+                override fun close() = file.close()
+            }
+        } else source.openRead()
+        val sum = stream.use { input ->
             transfer.observer?.sourceReadStarted()
             target.openWrite().use { output ->
                 digest(input, output) { count ->
@@ -439,6 +480,8 @@ internal class FileOperations {
                 }
             }
         }
+        if (target is ProtectedTarget && source.size != null && source.size != target.size)
+            throw IOException("Размер копии не совпадает")
         tree.digest = sum
         transfer.observer?.fileWritten()
         retained?.keep(target)

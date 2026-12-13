@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.SharedVolume
+import com.famicombro.pocketcommander.filesystem.ReadMode
 import com.famicombro.pocketcommander.filesystem.formatFileSize
 import com.famicombro.pocketcommander.model.FileItem
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +78,7 @@ internal fun FilePanel(
     volumes: List<SharedVolume>,
     volumeStatus: ReadStatus,
     legacyUnavailable: Boolean,
+    onAccess: (() -> Unit)? = null,
     onActivate: () -> Unit,
     onOpen: (PanelEntry) -> Unit,
     onToggleSelection: (PanelEntry.File) -> Unit,
@@ -109,10 +111,13 @@ internal fun FilePanel(
         when (status) {
             ReadStatus.LOADING -> LinearProgressIndicator(Modifier.fillMaxWidth())
             ReadStatus.NO_ACCESS -> Text(stringResource(when {
+                location is BrowserLocation.Adb -> R.string.adb_inaccessible
+                location is BrowserLocation.Shared || location is BrowserLocation.Saf -> R.string.extended_hint
                 legacyUnavailable && isVolumes -> R.string.legacy_storage_unavailable
-                isVolumes || location is BrowserLocation.Shared -> R.string.shared_storage_permission_required
+                isVolumes -> R.string.shared_storage_permission_required
                 else -> R.string.browser_directory_no_access
-            }))
+            }), modifier = if (onAccess != null && !inputBlocked) Modifier.clickable(onClick = onAccess)
+                .padding(8.dp) else Modifier)
             ReadStatus.UNAVAILABLE -> Text(stringResource(
                 if (location is BrowserLocation.Shared) R.string.shared_volume_unavailable
                 else R.string.browser_directory_unavailable
@@ -120,10 +125,13 @@ internal fun FilePanel(
             ReadStatus.ERROR -> Text(stringResource(
                 when {
                     isVolumes -> R.string.storage_discovery_error
+                    location is BrowserLocation.Shared || location is BrowserLocation.Saf -> R.string.extended_error
+                    location is BrowserLocation.Adb -> R.string.adb_inaccessible
                     location is BrowserLocation.Archive -> R.string.browser_archive_read_error
                     else -> R.string.browser_read_error
                 }
-            ))
+            ), modifier = if (onAccess != null && !inputBlocked) Modifier.clickable(onClick = onAccess)
+                .padding(8.dp) else Modifier)
             ReadStatus.READY -> Unit
         }
         if (status != ReadStatus.READY || location == null) {
@@ -313,6 +321,11 @@ internal fun locationLabel(location: BrowserLocation?): String = when (location)
     BrowserLocation.Volumes -> stringResource(R.string.shared_storage)
     is BrowserLocation.Private ->
         (listOf(stringResource(R.string.browser_private)) + location.segments).joinToString(" / ")
+    is BrowserLocation.Adb -> when (location.mode) {
+        ReadMode.ADB -> "Shizuku · Android/"
+        ReadMode.SHIZUKU_ROOT -> "Shizuku Root · /"
+        ReadMode.SU -> "Root · /"
+    } + location.parts.joinToString("/")
     is BrowserLocation.Archive -> (listOf(location.source.item.name) + location.segments).joinToString(" / ")
     is BrowserLocation.Shared -> (listOf(location.volume.root.path) + location.segments).joinToString("/")
     is BrowserLocation.Saf ->

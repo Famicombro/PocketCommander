@@ -18,6 +18,8 @@ import com.famicombro.pocketcommander.filesystem.validateOperationName
 import com.famicombro.pocketcommander.filesystem.VolumeUnavailableException
 import com.famicombro.pocketcommander.filesystem.formatFileSize
 import com.famicombro.pocketcommander.filesystem.OperationNode
+import com.famicombro.pocketcommander.filesystem.ObjectAddress
+import com.famicombro.pocketcommander.filesystem.Relation
 import com.famicombro.pocketcommander.filesystem.hasImmutableZipSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -232,7 +234,7 @@ internal class BrowserOperations {
             val archiveName = if (name.endsWith(".zip", ignoreCase = true)) name else "$name.zip"
             runArchive(scope, storage, edit.title, edit.directory, edit.directory, browser::refreshAfterOperations) {
                 val nodes = items.map(storage::source)
-                val protected = nodes.mapTo(hashSetOf(), storage::transferIdentity)
+                val protected = nodes.map { it.address }
                 reporter.begin(ProgressStage.ZIP_WRITE, totalsFor(items))
                 storage.withNewZip(archiveName, nodes, reporter, { reporter.begin(ProgressStage.ZIP_VERIFY, item = archiveName) }) { staged ->
                     reporter.begin(ProgressStage.ZIP_SAVE, ProgressTotals(1, staged.size), archiveName)
@@ -397,6 +399,8 @@ internal class BrowserOperations {
             notifyFailure(title, "Дождитесь завершения другой файловой операции.")
             return
         }
+        val permits = com.famicombro.pocketcommander.filesystem.writePermits.state.value
+        val writeToken = (destination as? BrowserLocation.Adb)?.let { permits[it.mode] }
         val originalBuffer = buffer
         val reportTreeTotals = items.singleOrNull()?.item?.isDirectory == true
         val completed = linkedSetOf<OperationSource>()
@@ -405,7 +409,6 @@ internal class BrowserOperations {
         var cancelled = false
         var skipped = 0
         var mergedEntries = 0
-        var timestampsSkipped = 0
         notice = null
         progress.value = OperationProgress(stage = if (delete) ProgressStage.DELETE_PREPARING else ProgressStage.PREPARING)
         val runningDialog = FileOperationDialog.Running(title)
@@ -424,26 +427,32 @@ internal class BrowserOperations {
                     reporter.fileStarted(item.item.name)
                     try {
                         withContext(Dispatchers.IO) {
-                            val source = storage.source(item)
+                            val raw = storage.source(item)
+                            val source = if ((delete || move) && raw is com.famicombro.pocketcommander.filesystem.AdbNode)
+                                raw.forRemoval(permits[raw.mode]) else raw
                             if (delete) {
                                 reporter.deletionPreparing()
                                 engine.delete(source, reporter, reportTreeTotals)
                                 if (!item.item.isDirectory) item.item.resource.size?.let(reporter::bytesProcessed)
                                 completed.add(item)
                             } else {
-                                val target = storage.directory(requireNotNull(destination))
-                                val sameParent = storage.checkTransfer(source, target, destination)
-                                timestampsSkipped += engine.copy(source, target, move, sameParent,
-                                    onCompleted = { completed.add(item) },
-                                    onConflict = { details ->
-                                        policy.resolve(details) { awaitConflict(details, item.parent, destination) }
-                                            .also { if (it == ConflictChoice.SKIP) skipped++ }
-                                    },
-                                    directoryIdentity = storage::transferIdentity,
-                                    onMergedEntry = { mergedEntries++ },
-                                    observer = reporter,
-                                    reportTreeTotals = reportTreeTotals
-                                )
+                                val target = storage.copyDestination(requireNotNull(destination), writeToken)
+                                try {
+                                    val sameParent = storage.checkTransfer(source, target, destination)
+                                    engine.copy(source, target, move, sameParent,
+                                        onCompleted = { completed.add(item) },
+                                        onConflict = { details ->
+                                            policy.resolve(details) { awaitConflict(details, item.parent, destination) }
+                                                .also { if (it == ConflictChoice.SKIP) skipped++ }
+                                        },
+                                        directoryIdentity = storage::transferIdentity,
+                                        onMergedEntry = { mergedEntries++ },
+                                        observer = reporter,
+                                        reportTreeTotals = reportTreeTotals
+                                    )
+                                } finally {
+                                    (target as? com.famicombro.pocketcommander.filesystem.ProtectedTarget)?.release()
+                                }
                             }
                         }
                     } catch (error: CancellationException) {
@@ -471,11 +480,10 @@ internal class BrowserOperations {
                     if (skipped > 0) add("Пропущено: $skipped")
                     if (mergedEntries > 0) add("При объединении обработано объектов: $mergedEntries")
                     if (cancelled) add("Операция отменена. Для текущего объекта проверьте состояние источника и назначения.")
-                    if (timestampsSkipped > 0) add("Не удалось сохранить дату изменения для объектов: $timestampsSkipped.")
                     failures.forEach { add("${it.item} — ${it.reason}") }
                 }
                 notice = FileOperationNotice(
-                    title, lines, hasIssues = cancelled || completed.size != items.size || timestampsSkipped > 0
+                    title, lines, hasIssues = cancelled || completed.size != items.size
                 )
             }
         }
@@ -503,7 +511,7 @@ internal class BrowserOperations {
         }
         val source = selected?.firstOrNull()?.parent ?: BrowserLocation.Archive(archive)
         runArchive(scope, storage, "Распаковка ZIP", source, destination, refresh) {
-            val protected = setOf(storage.transferIdentity(storage.source(archive)))
+            val protected = listOf(storage.source(archive).address)
             reporter.begin(ProgressStage.ZIP_READ, ProgressTotals(bytes = archive.item.resource.size), archive.item.name)
             storage.withArchive(archive, { reporter.bytesProcessed(it.toLong()) }, reporter::cleanupStarted) { root, node ->
                 val totals = ProgressTotalCounter()
@@ -536,7 +544,7 @@ internal class BrowserOperations {
         var merged = 0
         var timestampsSkipped = 0
 
-        suspend fun transfer(node: OperationNode, protected: Set<Any>, verifyZipDestination: Boolean = true,
+        suspend fun transfer(node: OperationNode, protected: List<ObjectAddress>, verifyZipDestination: Boolean = true,
             keepCompletedOnCancel: Boolean = false) {
             reporter.fileStarted(node.name)
             timestampsSkipped += engine.copy(node, target, move = false, onCompleted = { completed++ },
@@ -546,7 +554,10 @@ internal class BrowserOperations {
                 },
                 directoryIdentity = storage::transferIdentity,
                 onMergedEntry = { merged++ },
-                canReplaceTarget = { storage.transferIdentity(it) !in protected },
+                canReplaceTarget = { targetNode ->
+                    val address = targetNode.address
+                    protected.all { it.relation(address) == Relation.DISTINCT }
+                },
                 observer = reporter, verifyZipDestination = verifyZipDestination, keepCompletedOnCancel = keepCompletedOnCancel)
         }
     }

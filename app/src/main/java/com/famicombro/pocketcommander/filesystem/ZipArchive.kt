@@ -183,6 +183,7 @@ private class ArchiveReadNode(
 ) : OperationNode {
     override val isDirectory get() = record.directory
     override val identity: Any get() = record
+    override val address get() = ObjectAddress(isolatedArchiveSource = true)
     override val creationTime: Long? get() = null
     override val lastModified get() = record.modified
     override val size get() = record.size

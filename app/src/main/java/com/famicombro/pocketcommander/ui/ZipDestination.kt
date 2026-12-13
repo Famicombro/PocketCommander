@@ -9,7 +9,7 @@ import com.famicombro.pocketcommander.filesystem.OperationSource
 internal enum class ZipDestinationChoice { BESIDE, OPPOSITE, PICK }
 
 internal fun BrowserLocation?.zipWritableLocation(): BrowserLocation? = when (this) {
-    null, BrowserLocation.Home, BrowserLocation.Volumes, is BrowserLocation.Archive -> null
+    null, BrowserLocation.Home, BrowserLocation.Volumes, is BrowserLocation.Archive, is BrowserLocation.Adb -> null
     is BrowserLocation.Shared -> takeUnless { volume.readOnly }
     else -> this
 }

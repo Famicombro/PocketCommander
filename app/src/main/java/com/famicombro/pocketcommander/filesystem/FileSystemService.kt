@@ -57,9 +57,8 @@ private suspend fun listLocalFiles(directoryPath: String, followLinks: Boolean):
         val files = directory.listFiles()
         
         // null означает ошибку чтения, а не пустой каталог.
-        if (files == null) {
-            return Result.failure(java.io.IOException("Could not read directory: $directoryPath"))
-        }
+        if (files == null) return Result.failure(if (directory.canRead())
+            java.io.IOException("Ошибка чтения каталога") else SecurityException("Нет доступа к каталогу"))
         if (files.isEmpty()) {
             return Result.success(emptyList())
         }
@@ -196,6 +195,9 @@ private fun listDocuments(
             }
             if (it.extras.getBoolean(DocumentsContract.EXTRA_LOADING, false)) {
                 throw java.io.IOException("Провайдер ещё загружает каталог. Повторите чтение.")
+            }
+            if (it.extras.getString(DocumentsContract.EXTRA_ERROR) != null) {
+                throw java.io.IOException("Ошибка чтения каталога SAF")
             }
         }
         checkCancellation()

@@ -10,6 +10,7 @@ import com.famicombro.pocketcommander.filesystem.SharedVolume
 import com.famicombro.pocketcommander.filesystem.NameChange
 import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.filesystem.OperationStorage
+import com.famicombro.pocketcommander.filesystem.ReadMode
 import com.famicombro.pocketcommander.filesystem.VolumeUnavailableException
 import com.famicombro.pocketcommander.model.FileItem
 import java.io.FileNotFoundException
@@ -98,7 +99,10 @@ internal class BrowserViewModel(
     fun createFolderBrowser(pickerScope: CoroutineScope): BrowserViewModel {
         val snapshot = state.value
         return BrowserViewModel(
-            readDirectory = { location -> readSearchDirectory(location).map { files -> files.filter { it.isDirectory } } },
+            readDirectory = { location -> readSearchDirectory(location).map { files ->
+                val folders = files.filter { it.isDirectory }
+                if (files is RoutedFiles) RoutedFiles(files.parent, folders) else folders
+            } },
             discoverVolumes = discoverVolumes,
             checkAccess = checkAccess,
             hasSafAccess = hasSafAccess,
@@ -521,6 +525,28 @@ internal class BrowserViewModel(
             it == BrowserLocation.Home || it == BrowserLocation.Volumes || it is BrowserLocation.Archive
         }
 
+    fun retrySharedAccess() {
+        PanelId.entries.forEach { id ->
+            val panel = state.value.panel(id)
+            val shared = panel.location?.sharedOrigin() ?: return@forEach
+            if (panel.status != ReadStatus.READY || shared.segments == listOf("Android") ||
+                shared.adbPath() != null) load(id, preserveOperationPosition = true)
+        }
+    }
+
+    fun invalidateAdb(mode: ReadMode) {
+        fun affected(location: BrowserLocation?): Boolean =
+            (location as? BrowserLocation.Adb)?.mode == mode ||
+                location is BrowserLocation.Archive && (location.source.parent as? BrowserLocation.Adb)?.mode == mode
+        val results = search.session as? SearchSession.Results
+        if (results?.roots?.any(::affected) == true) search.close()
+        PanelId.entries.forEach { id ->
+            val location = state.value.panel(id).location
+            if (affected(location))
+                invalidate(id, ReadStatus.NO_ACCESS)
+        }
+    }
+
     fun extractZip(
         storage: OperationStorage, archive: OperationSource, destination: BrowserLocation?,
         separateFolder: Boolean = false, selected: List<OperationSource>? = null, verifyExtractedFiles: Boolean = true
@@ -600,7 +626,9 @@ internal class BrowserViewModel(
                 update(id, current.copy(visit = BrowserVisit(BrowserLocation.Home), status = ReadStatus.READY))
                 return@launch
             }
-            val items = result.getOrDefault(emptyList())
+            val returned = result.getOrDefault(emptyList())
+            val routed = returned as? RoutedFiles
+            val items = routed?.entries ?: returned
             var sort = current.sort
             var ordered = orderFiles(items, sort)
             current = state.value.panel(id)
@@ -613,6 +641,7 @@ internal class BrowserViewModel(
             val previous = if (matchNames && status == ReadStatus.READY) {
                 remapChildren(panel, items)
             } else panel
+            if (routed != null) current = current.copy(visit = current.visit?.copy(location = routed.parent))
             val loaded = (if (matchNames) current.copy(selectedIds = previous.selectedIds) else current)
                 .complete(request, ordered, status, state.value.showHiddenFiles)
             update(id, if (preserveOperationPosition && status == ReadStatus.READY) {

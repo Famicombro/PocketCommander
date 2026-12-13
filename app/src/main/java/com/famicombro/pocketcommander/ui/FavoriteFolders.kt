@@ -1,12 +1,10 @@
 package com.famicombro.pocketcommander.ui
 
 import android.content.Context
-import android.content.Intent
 import android.os.Environment
 import android.os.Build
 import android.os.storage.StorageManager
 import androidx.core.content.edit
-import androidx.core.net.toUri
 import com.famicombro.pocketcommander.filesystem.LocalOperationNode
 import com.famicombro.pocketcommander.filesystem.OperationStorage
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
@@ -50,6 +48,7 @@ internal sealed interface FavoriteTarget {
         fun from(location: BrowserLocation?): FavoriteTarget? = when (location) {
             is BrowserLocation.Private -> Private(location.segments)
             is BrowserLocation.Shared -> location.volume.favoriteVolumeId()?.let { Shared(it, location.segments) }
+            is BrowserLocation.Adb -> location.origin?.let { from(it) }
             is BrowserLocation.Saf -> Saf(location.treeUri, location.rootId, location.folders)
             else -> null
         }
@@ -67,25 +66,16 @@ internal class FavoriteAccess(private val context: Context) {
     suspend fun add(store: FavoriteFolders, location: BrowserLocation, privateLabel: String): Boolean =
         withContext(Dispatchers.IO) {
             val target = requireNotNull(FavoriteTarget.from(location))
-            val directory = readableDirectory(location)
-            if (location is BrowserLocation.Saf) persistTreeRead(location.treeUri)
+            val directory = if (location is BrowserLocation.Shared && location.adbPath() != null)
+                null else readableDirectory(location)
             val name = when (location) {
                 is BrowserLocation.Private -> location.segments.lastOrNull() ?: privateLabel
                 is BrowserLocation.Shared -> location.segments.lastOrNull() ?: location.volume.label
-                else -> directory.name
+                is BrowserLocation.Adb -> location.parts.lastOrNull() ?: privateLabel
+                else -> requireNotNull(directory).name
             }
             store.add(FavoriteFolder(name, target))
         }
-
-    suspend fun persistTreeRead(tree: String) = withContext(Dispatchers.IO) {
-        try {
-            context.contentResolver.takePersistableUriPermission(tree.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        } catch (_: SecurityException) {
-            // Some providers only grant access for the current session.
-        } catch (_: UnsupportedOperationException) {
-        } catch (_: IllegalArgumentException) {
-        }
-    }
 
     suspend fun mountedVolumes(): List<SharedVolume> = try {
         shared.volumes()
@@ -121,6 +111,7 @@ internal class FavoriteAccess(private val context: Context) {
 
     suspend fun resolveLocation(location: BrowserLocation): BrowserLocation? =
         withContext(Dispatchers.IO) {
+            if (location is BrowserLocation.Shared && location.adbPath() != null) return@withContext location
             try {
                 readableDirectory(location)
                 location

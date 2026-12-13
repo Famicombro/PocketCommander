@@ -24,6 +24,12 @@ import android.widget.Toast
 import android.os.Build
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import com.famicombro.pocketcommander.filesystem.Grant
+import com.famicombro.pocketcommander.filesystem.writePermits
+import com.famicombro.pocketcommander.filesystem.TREE_MODES
+import com.famicombro.pocketcommander.filesystem.liveTreeModes
+import com.famicombro.pocketcommander.filesystem.persistTreeGrant
+import com.famicombro.pocketcommander.filesystem.treeGrant
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -77,6 +83,11 @@ import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
 import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.filesystem.OperationStorage
+import com.famicombro.pocketcommander.filesystem.AdbSession
+import com.famicombro.pocketcommander.filesystem.AdbStatus
+import com.famicombro.pocketcommander.filesystem.ReadMode
+import com.famicombro.pocketcommander.filesystem.RootSession
+import com.famicombro.pocketcommander.filesystem.RootStatus
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.mutableLongStateOf
 import kotlinx.coroutines.CancellationException
@@ -175,18 +186,36 @@ private fun FileExplorerContent(
     var permissionPrompt by rememberSaveable { mutableStateOf(false) }
     var grantFocused by rememberSaveable { mutableStateOf(false) }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val panel = pickerPanel?.let(PanelId::valueOf)
         pickerPanel = null
-        if (uri != null && panel != null) {
-            if (uri.scheme == "content" && DocumentsContract.isTreeUri(uri) &&
-                (!choosingFolder || context.checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED)
-            ) {
-                browser.navigate(panel, BrowserLocation.Saf(uri.toString(), DocumentsContract.getTreeDocumentId(uri)))
-                if (!choosingFolder && !practice) operationScope.launch { favoriteAccess.persistTreeRead(uri.toString()) }
-            } else {
-                sourceError = R.string.browser_saf_error
+        if (result.resultCode == android.app.Activity.RESULT_OK && panel != null && !practice) {
+            val data = result.data
+            val uri = data?.data
+            operationScope.launch {
+                val location = try {
+                    withContext(Dispatchers.IO) {
+                        if (uri == null || uri.scheme != "content" || uri.authority.isNullOrEmpty() ||
+                            !DocumentsContract.isTreeUri(uri)) return@withContext null
+                        val root = DocumentsContract.getTreeDocumentId(uri)
+                        val grant = treeGrant(context.liveTreeModes(uri))
+                        if (grant == Grant.NONE || choosingFolder && grant != Grant.READ_WRITE) return@withContext null
+                        context.persistTreeGrant(uri, data.flags)
+                        BrowserLocation.Saf(uri.toString(), root)
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (location != null) {
+                    val current = browser.state.value.panel(panel)
+                    val requested = current.location?.sharedOrigin()
+                    if (requested != null && current.status != ReadStatus.READY && location.covers(requested)) {
+                        browser.refresh(panel)
+                    } else browser.navigate(panel, location)
+                }
+                else sourceError = R.string.browser_saf_error
             }
         }
     }
@@ -323,6 +352,16 @@ private fun FileExplorerContent(
     var favoriteAvailability by remember { mutableStateOf<Map<FavoriteTarget, Boolean>>(emptyMap()) }
     var favoritePanel by rememberSaveable { mutableStateOf<PanelId?>(null) }
     var settingsPanel by rememberSaveable { mutableStateOf<PanelId?>(null) }
+    val adbStatus by AdbSession.status.collectAsState()
+    var pendingAdb by rememberSaveable { mutableStateOf<String?>(null) }
+    val shizukuMode by AdbSession.mode.collectAsState()
+    val rootStatus by RootSession.status.collectAsState()
+    val writing by writePermits.state.collectAsState()
+    LaunchedEffect(writing) {
+        if (!practice && !choosingFolder && writing.isNotEmpty()) browser.retrySharedAccess()
+    }
+    var writePrompt by remember { mutableStateOf<ReadMode?>(null) }
+    var rootPrompt by remember { mutableStateOf<ReadMode?>(null) }
     var favoriteMenu by remember { mutableStateOf(FavoriteMenuState()) }
     var favoriteEdit by remember { mutableStateOf<FavoriteNameDraft?>(null) }
     var favoriteRemoval by remember { mutableStateOf<Set<FavoriteTarget>?>(null) }
@@ -391,7 +430,8 @@ private fun FileExplorerContent(
         val presented = presentedCursors[id]?.takeIf { it.first == request }?.second
         return target == null || presented?.invoke(target) == true
     }
-    val promptVisible = !practice && permissionPrompt && state.access == SharedAccessStatus.PERMISSION_REQUIRED
+    val promptVisible = !practice && (writePrompt != null || rootPrompt != null ||
+        permissionPrompt && state.access == SharedAccessStatus.PERMISSION_REQUIRED)
 
     LaunchedEffect(practice, state.access) {
         val status = state.access ?: return@LaunchedEffect
@@ -410,12 +450,30 @@ private fun FileExplorerContent(
 
     fun finishPermissionPrompt(grant: Boolean) {
         input.stopRepeating()
+        writePrompt?.let { mode ->
+            writePrompt = null
+            grantFocused = false
+            val connected = if (mode == ReadMode.SU) RootSession.status.value == RootStatus.READY
+                else AdbSession.status.value == AdbStatus.READY && AdbSession.mode.value == mode
+            if (grant && connected) writePermits.enable(mode)
+            return
+        }
+        val mode = rootPrompt
+        if (mode != null) {
+            rootPrompt = null
+            grantFocused = false
+            if (grant && mode == ReadMode.SU) RootSession.enable(context.applicationInfo.sourceDir)
+            if (grant && mode == ReadMode.SHIZUKU_ROOT) AdbSession.connect(mode)
+            return
+        }
         permissionPrompt = false
         if (grant && access.status() == SharedAccessStatus.PERMISSION_REQUIRED) requestAccess(openRoot = false)
     }
 
     fun changeMenu(page: MenuPage?, item: Int) {
         if (contextMenu != null) return
+        if (page != MenuPage.SHIZUKU) pendingAdb = null
+        if (page == MenuPage.EXTENDED || page == MenuPage.ROOT) RootSession.probe()
         input.stopRepeating()
         browser.endSelectionHold()
         menu = page
@@ -436,6 +494,51 @@ private fun FileExplorerContent(
         else {
             changeMenu(MenuPage.entries[menuTrail[menuTrail.lastIndex - 1]], menuTrail.last())
             menuTrail = menuTrail.dropLast(2)
+        }
+    }
+
+    fun extendedAccess(id: PanelId) {
+        browser.activate(id)
+        settingsPanel = id
+        AdbSession.refresh()
+        show(MenuPage.EXTENDED)
+    }
+
+    LaunchedEffect(adbStatus, shizukuMode) {
+        if (writePrompt != ReadMode.SU && (adbStatus != AdbStatus.READY || writePrompt != shizukuMode))
+            writePrompt = null
+        if (practice || choosingFolder) return@LaunchedEffect
+        if (adbStatus == AdbStatus.AVAILABLE && shizukuMode == ReadMode.ADB) AdbSession.resumeGrantedAdb()
+        if (adbStatus == AdbStatus.READY) browser.retrySharedAccess()
+        for (mode in listOf(ReadMode.ADB, ReadMode.SHIZUKU_ROOT)) {
+            if (mode != shizukuMode || adbStatus != AdbStatus.READY) browser.invalidateAdb(mode)
+        }
+        if (shizukuMode != ReadMode.ADB) pendingAdb = null
+        if (menu == MenuPage.SHIZUKU && adbStatus != AdbStatus.READY) cursor = 0
+    }
+
+    LaunchedEffect(rootStatus) {
+        if (rootStatus != RootStatus.READY && writePrompt == ReadMode.SU) writePrompt = null
+        if (practice || choosingFolder) return@LaunchedEffect
+        if (rootStatus == RootStatus.READY) {
+            browser.retrySharedAccess()
+            return@LaunchedEffect
+        }
+        browser.invalidateAdb(ReadMode.SU)
+        if (menu == MenuPage.ROOT) cursor = 0
+    }
+
+    LaunchedEffect(adbStatus, pendingAdb, menu) {
+        if (practice || choosingFolder || adbStatus != AdbStatus.READY || shizukuMode != ReadMode.ADB)
+            return@LaunchedEffect
+        val folder = pendingAdb ?: return@LaunchedEffect
+        if (menu == MenuPage.SHIZUKU) {
+            val id = settingsPanel ?: browser.state.value.active
+            val requested = browser.state.value.panel(id).location?.sharedOrigin()
+            val target = requested?.takeIf { it.adbPath()?.firstOrNull() == folder } ?: BrowserLocation.Adb(listOf(folder))
+            show(null)
+            if (browser.state.value.panel(id).location == target) browser.refresh(id)
+            else browser.navigate(id, target)
         }
     }
 
@@ -550,7 +653,7 @@ private fun FileExplorerContent(
             items.map { OperationSource(parent, it) }
         }
         val insideArchive = parent is BrowserLocation.Archive
-        val archiveActions = if (practice) emptyList() else if (insideArchive) {
+        val archiveActions = if (practice || parent is BrowserLocation.Adb) emptyList() else if (insideArchive) {
             listOfNotNull(ContextCommand.ZIP_SELECTED.takeIf { contextItems.isNotEmpty() }, ContextCommand.ZIP_ALL)
         } else if (contextItems.isNotEmpty()) {
             listOf(ContextCommand.ZIP_CREATE) + if (contextItems.singleOrNull()?.item?.isZip() == true) zipFileActions else emptyList()
@@ -573,7 +676,7 @@ private fun FileExplorerContent(
 
     fun openExternal(source: OperationSource, chooser: Boolean) {
         if (practice) return
-        if (source.item.isApkFile()) {
+        if (source.item.isApkFile() && source.parent !is BrowserLocation.Adb) {
             operations.requestApkInstall(source, context.packageManager.canRequestPackageInstalls())
             return
         }
@@ -710,7 +813,7 @@ private fun FileExplorerContent(
     val contextDialog = operations.dialog
     val sharedAccess = state.access
     val currentStatus = state.panel(contextPanel).status
-    LaunchedEffect(contextSession, currentDirectory, currentStatus, contextSearch, oppositeLocation,
+    LaunchedEffect(writing, contextSession, currentDirectory, currentStatus, contextSearch, oppositeLocation,
         currentBuffer, state.volumes, sharedAccess, contextDialog, contextAccessRevision) {
         if (practice || contextSession == null || contextDialog != null) return@LaunchedEffect
         val initial = contextMenu ?: return@LaunchedEffect
@@ -725,16 +828,17 @@ private fun FileExplorerContent(
         val available = withContext(Dispatchers.IO) {
             val create = contextProbe { target != null && operationStorage.canCreateIn(target) }
             val quick = contextProbe { items.isNotEmpty() && !initial.insideArchive &&
-                oppositeLocation != null && operationStorage.canCreateIn(oppositeLocation) }
+                oppositeLocation != null && operationStorage.canPasteIn(oppositeLocation) }
             val delete = contextProbe { !initial.insideArchive && operationStorage.canRemoveSources(items) }
             val rename = items.singleOrNull()?.let { source ->
                 delete && (source.parent == target && create || contextProbe {
                     operationStorage.canCreateIn(source.parent)
                 })
             } ?: false
-            ContextAccess(create = create, paste = create && currentBuffer != null,
+            ContextAccess(create = create, paste = currentBuffer != null && target != null &&
+                contextProbe { operationStorage.canPasteIn(target) },
                 delete = delete, rename = rename, quick = quick,
-                quickMove = quick && items.any { it.parent != oppositeLocation })
+                quickMove = quick && delete && items.any { it.parent != oppositeLocation })
         }
         val current = contextMenu
         if (current?.session == contextSession && contextDestination() == oppositeLocation &&
@@ -852,6 +956,17 @@ private fun FileExplorerContent(
         }
     }
 
+    fun reportBlockedQuickCopy(menu: ContextMenuState) {
+        val target = contextDestination() as? BrowserLocation.Adb ?: return
+        val reason = when {
+            target.mode !in writing -> "Запись выключена. Проверьте раздел «Расширенный доступ»."
+            !writePermits.canWriteIn(target.mode, target.parts) ->
+                "Запись разрешена только в Android/data/пакет/files на основном томе."
+            else -> "Проверка доступности копирования ещё не завершена."
+        }
+        operations.notifyFailure(resources.getString(R.string.hotkey_quick_copy), reason)
+    }
+
     fun applyContext(result: ContextMenuResult) {
         val current = contextMenu ?: return
         val choice = result.invocation
@@ -874,11 +989,11 @@ private fun FileExplorerContent(
             val allowed = withContext(Dispatchers.IO) {
                 contextProbe {
                     when {
-                        choice.quick -> destination != null && operationStorage.canCreateIn(destination) &&
+                        choice.quick -> destination != null && operationStorage.canPasteIn(destination) &&
                             (choice.command != ContextCommand.MOVE || (items.any { it.parent != destination } &&
                                 operationStorage.canRemoveSources(items)))
                         choice.command == ContextCommand.PASTE -> buffer != null && destination != null &&
-                            operationStorage.canCreateIn(destination)
+                            operationStorage.canPasteIn(destination)
                         choice.command == ContextCommand.CREATE_FOLDER || choice.command == ContextCommand.ZIP_CREATE ->
                             destination != null && operationStorage.canCreateIn(destination)
                         choice.command == ContextCommand.RENAME -> items.size == 1 &&
@@ -1070,6 +1185,55 @@ private fun FileExplorerContent(
 
     fun choices(page: MenuPage, snapshot: BrowserState = browser.state.value): List<MenuChoice> {
         val active = snapshot.active
+        val shizukuRoot = shizukuMode == ReadMode.SHIZUKU_ROOT
+        fun writeChoice(mode: ReadMode) = MenuChoice(R.string.allow_write, selected = mode in writing,
+            toggle = true, icon = R.drawable.ic_context_rename, detail = R.string.write_scope) {
+            if (mode in writing) writePermits.disable(mode)
+            else {
+                input.stopRepeating()
+                grantFocused = false
+                writePrompt = mode
+            }
+        }
+        fun rootChoices(mode: ReadMode): List<MenuChoice> = buildList {
+            val su = mode == ReadMode.SU
+            val ready = if (su) rootStatus == RootStatus.READY else adbStatus == AdbStatus.READY
+            val starting = if (su) rootStatus == RootStatus.STARTING else adbStatus == AdbStatus.CONNECTING
+            val detail = if (su) rootStatus.description() else adbStatus.description(true)
+            val action = when {
+                ready -> R.string.root_disable
+                starting -> R.string.root_cancel
+                su && rootStatus == RootStatus.MISSING -> R.string.adb_refresh
+                else -> R.string.root_enable
+            }
+            add(MenuChoice(action, icon = R.drawable.ic_access_lock, detail = detail) {
+                when {
+                    ready || starting -> {
+                        cursor = 0
+                        if (su) RootSession.disable() else {
+                            AdbSession.disconnect()
+                            AdbSession.refresh()
+                        }
+                    }
+                    action == R.string.adb_refresh -> RootSession.probe()
+                    else -> {
+                        input.stopRepeating()
+                        grantFocused = false
+                        rootPrompt = mode
+                    }
+                }
+            })
+            if (ready) add(writeChoice(mode))
+            if (ready) for ((label, parts) in rootFolders) {
+                add(MenuChoice(label, icon = R.drawable.ic_context_open_folder) {
+                    val id = settingsPanel ?: active
+                    val target = BrowserLocation.Adb(parts, mode)
+                    show(null)
+                    if (browser.state.value.panel(id).location == target) browser.refresh(id)
+                    else browser.navigate(id, target)
+                })
+            }
+        }
         return when (page) {
             MenuPage.MAIN -> buildList {
                 if (choosingFolder) add(MenuChoice(R.string.zip_extract_choose_current) { chooseCurrentDestination() })
@@ -1134,7 +1298,14 @@ private fun FileExplorerContent(
                 }
                 add(MenuChoice(R.string.browser_display) { show(MenuPage.DISPLAY, nested = true) })
                 if (!practice) {
-                    add(MenuChoice(R.string.browser_other) { show(MenuPage.OTHER, nested = true) })
+                    add(MenuChoice(R.string.extended_access) {
+                        AdbSession.refresh()
+                        show(MenuPage.EXTENDED, nested = true)
+                    })
+                    if (!choosingFolder || snapshot.access == SharedAccessStatus.PERMISSION_REQUIRED ||
+                        (Build.VERSION.SDK_INT < 30 && snapshot.access == SharedAccessStatus.ALLOWED &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED))
+                        add(MenuChoice(R.string.browser_other) { show(MenuPage.OTHER, nested = true) })
                 }
             }
             MenuPage.OTHER -> buildList {
@@ -1144,13 +1315,26 @@ private fun FileExplorerContent(
                     verifyExtractedFiles = !verifyExtractedFiles
                     launchPreferences.edit { putBoolean(VERIFY_EXTRACTED_FILES, verifyExtractedFiles) }
                 })
-                add(MenuChoice(R.string.browser_saf_advanced) {
+                if (snapshot.access == SharedAccessStatus.PERMISSION_REQUIRED ||
+                    (Build.VERSION.SDK_INT < 30 && snapshot.access == SharedAccessStatus.ALLOWED &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
+                ) add(MenuChoice(R.string.allow_shared_storage) {
+                    val panel = settingsPanel ?: active
+                    show(null)
+                    requestAccess(panel)
+                })
+            }
+            MenuPage.EXTENDED -> buildList {
+                add(MenuChoice(R.string.browser_saf_advanced,
+                    detail = R.string.saf_limits.takeIf { Build.VERSION.SDK_INT >= 30 }) {
                     val panel = settingsPanel ?: active
                     show(null)
                     sourceError = null
                     pickerPanel = panel.name
                     try {
-                        picker.launch(null)
+                        picker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                            TREE_MODES or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION))
                     } catch (_: ActivityNotFoundException) {
                         pickerPanel = null
                         sourceError = R.string.browser_saf_error
@@ -1159,18 +1343,36 @@ private fun FileExplorerContent(
                         sourceError = R.string.browser_saf_error
                     }
                 })
+                if (!choosingFolder) {
+                    add(MenuChoice(R.string.shizuku_title, detail = adbStatus.description(shizukuRoot)) {
+                        AdbSession.refresh()
+                        show(MenuPage.SHIZUKU, nested = true)
+                    })
+                    add(MenuChoice(R.string.root_title, detail = rootStatus.description()) {
+                        show(MenuPage.ROOT, nested = true)
+                    })
+                }
                 add(MenuChoice(R.string.browser_private) {
                     val panel = settingsPanel ?: active
                     show(null)
                     browser.navigate(panel, BrowserLocation.Private())
                 })
-                if (snapshot.access == SharedAccessStatus.PERMISSION_REQUIRED ||
-                    (Build.VERSION.SDK_INT < 30 && snapshot.access == SharedAccessStatus.ALLOWED &&
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
-                ) add(MenuChoice(R.string.allow_shared_storage) {
-                    val panel = settingsPanel ?: active
-                    show(null)
-                    requestAccess(panel)
+            }
+            MenuPage.ROOT -> rootChoices(ReadMode.SU)
+            MenuPage.SHIZUKU -> if (shizukuRoot) rootChoices(ReadMode.SHIZUKU_ROOT) else buildList {
+                if (adbStatus == AdbStatus.READY) add(writeChoice(ReadMode.ADB))
+                for ((folder, title) in listOf("data" to R.string.adb_data, "obb" to R.string.adb_obb)) {
+                    add(MenuChoice(title, icon = R.drawable.ic_context_open_folder, detail = adbStatus.description()) {
+                        AdbSession.connect(ReadMode.ADB)
+                        val status = AdbSession.status.value
+                        if (status in setOf(AdbStatus.READY, AdbStatus.CONNECTING, AdbStatus.NEED_PERMISSION, AdbStatus.DENIED)) {
+                            pendingAdb = folder
+                        } else operations.notifyFailure("Shizuku", resources.getString(status.description()))
+                    })
+                }
+                add(MenuChoice(R.string.adb_refresh, icon = R.drawable.ic_zip_unarchive, detail = adbStatus.description()) {
+                    pendingAdb = null
+                    AdbSession.refresh()
                 })
             }
             MenuPage.STARTUP -> listOf(
@@ -1304,6 +1506,8 @@ private fun FileExplorerContent(
             val row = it.commands.indexOf(it.selected)
             if (action == InputAction.OPEN && row >= 0 && !listReady(BrowserList.CONTEXT, row, it.selected?.name)) return@handler true
             val result = it.handle(action)
+            if (action == InputAction.CONTEXT_MENU && it.selected == ContextCommand.COPY && result.invocation == null)
+                reportBlockedQuickCopy(it)
             applyContext(result)
             practiceMode?.report?.invoke(action, result.menu != it, false)
             return@handler true
@@ -1401,7 +1605,11 @@ private fun FileExplorerContent(
                     val target = entries.getOrNull(index.coerceAtLeast(0))
                     val step = visibleRows[id]?.takeIf { it.first == panel.request }?.second?.coerceAtLeast(1) ?: 1
                     when (command) {
-                        BrowserCommand.OPEN -> if (cursorReady(id, panel.request, target?.id)) openEntry(id, target)
+                        BrowserCommand.OPEN -> if (!practice && !choosingFolder &&
+                            panel.status in setOf(ReadStatus.NO_ACCESS, ReadStatus.ERROR) &&
+                            (panel.location is BrowserLocation.Shared || panel.location is BrowserLocation.Adb ||
+                                panel.location is BrowserLocation.Saf)) extendedAccess(id)
+                        else if (cursorReady(id, panel.request, target?.id)) openEntry(id, target)
                         BrowserCommand.SELECT -> if (choosingFolder) chooseCurrentDestination()
                             else if (cursorReady(id, panel.request, target?.id)) browser.beginSelectionHold(id, target)
                         BrowserCommand.UP -> {
@@ -1469,7 +1677,8 @@ private fun FileExplorerContent(
                     HotkeyAction.DELETE -> ContextCommand.DELETE
                     else -> ContextCommand.PROPERTIES
                 }
-                val realDirectory = directory?.zipWritableLocation()
+                val realDirectory = if (directory is BrowserLocation.Adb)
+                    directory else directory?.zipWritableLocation()
                 val source = if (command == ContextCommand.PROPERTIES) directory else realDirectory
                 val items = if (source == null || command == ContextCommand.PASTE || command == ContextCommand.CREATE_FOLDER) emptyList()
                     else if (command == ContextCommand.PROPERTIES) listOfNotNull(cursorItem)
@@ -1490,7 +1699,9 @@ private fun FileExplorerContent(
                 browser.selectByExtension(id, it.resource.id)
             } == true
             HotkeyAction.QUICK_COPY, HotkeyAction.QUICK_MOVE -> {
-                val location = panel.location?.zipWritableLocation() ?: return@shortcut false
+                val location = panel.location?.zipWritableLocation()
+                    ?: (panel.location as? BrowserLocation.Adb)
+                    ?: return@shortcut false
                 if (panel.status != ReadStatus.READY) return@shortcut false
                 val items = if (panel.selectedIds.isEmpty()) listOfNotNull(cursorItem)
                     else panel.files.filter { it.resource.id in panel.selectedIds }
@@ -1653,14 +1864,7 @@ private fun FileExplorerContent(
                 val navigation = rememberPocketListCursor(menuList,
                     cursor.takeIf { it in options.indices && !promptVisible && operationDialog == null })
                 ReportPocketListCursor(navigation) { reportList(BrowserList.MAIN_MENU, it) }
-                if (page in listOf(MenuPage.DISPLAY, MenuPage.PANELS, MenuPage.SORT, MenuPage.OTHER, MenuPage.STARTUP)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = ::closeOrBack) { Text(stringResource(R.string.browser_menu_back)) }
-                        Text(stringResource(page.title), style = MaterialTheme.typography.titleLarge)
-                    }
-                } else {
-                    Text(stringResource(page.title), style = MaterialTheme.typography.titleLarge)
-                }
+                Text(stringResource(page.title), style = MaterialTheme.typography.titleLarge)
                 LazyColumn(state = menuList, modifier = Modifier.weight(1f, fill = false)
                     .pocketEnter(PocketMotion.Screen, page)
                     .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(menuList, sideGutter = 4.dp)) {
@@ -1701,6 +1905,8 @@ private fun FileExplorerContent(
                                     volumes = state.volumes,
                                     volumeStatus = state.volumeStatus,
                                     legacyUnavailable = state.access == SharedAccessStatus.LEGACY_UNAVAILABLE,
+                                    onAccess = if (!practice && state.panel(id).location != BrowserLocation.Volumes)
+                                        ({ extendedAccess(id) }) else null,
                                     inputBlocked = contextMenu != null || promptVisible || operationDialog != null || searchSession != null || zipDestination != null,
                                     cursorVisible = toolbarFocus == null && contextMenu == null && !promptVisible && operationDialog == null && searchSession == null && zipDestination == null,
                                     selectionEnabled = !choosingFolder,
@@ -1775,7 +1981,11 @@ private fun FileExplorerContent(
                 onNavigation = { reportList(BrowserList.CONTEXT, it) },
                 onDismiss = { if (interactive) contextMenu?.let { applyContext(it.handle(InputAction.BACK)) } },
                 onChoose = { command, quick ->
-                    if (interactive) contextMenu?.let { applyContext(it.choose(command, quick)) }
+                    if (interactive) contextMenu?.let {
+                        val result = it.choose(command, quick)
+                        if (quick && command == ContextCommand.COPY && result.invocation == null) reportBlockedQuickCopy(it)
+                        applyContext(result)
+                    }
                 }
             )
         }
@@ -1879,7 +2089,25 @@ private fun FileExplorerContent(
                 }
             }
         }
-        PocketOverlay(Unit.takeIf { promptVisible }, PocketMotion.Dialog) { _, _ ->
+        PocketOverlay(writePrompt, PocketMotion.Dialog) { _, _ ->
+            ConfirmationOverlayFrame {
+                ConfirmationContent(stringResource(R.string.allow_write), stringResource(R.string.allow_write),
+                    input.cancelLabel(), grantFocused, { finishPermissionPrompt(true) },
+                    { finishPermissionPrompt(false) }, revealFocused = true) {
+                    Text(stringResource(R.string.write_warning))
+                }
+            }
+        }
+        PocketOverlay(rootPrompt, PocketMotion.Dialog) { mode, _ ->
+            ConfirmationOverlayFrame {
+                ConfirmationContent(stringResource(R.string.root_confirm, if (mode == ReadMode.SU) "su" else "Shizuku Root"),
+                    stringResource(R.string.root_enable), input.cancelLabel(), grantFocused,
+                    { finishPermissionPrompt(true) }, { finishPermissionPrompt(false) }, revealFocused = true) {
+                    Text(stringResource(R.string.root_warning))
+                }
+            }
+        }
+        PocketOverlay(Unit.takeIf { promptVisible && rootPrompt == null && writePrompt == null }, PocketMotion.Dialog) { _, _ ->
             ConfirmationOverlayFrame {
                 ConfirmationContent(stringResource(R.string.first_access_title), stringResource(R.string.first_access_grant),
                     input.cancelLabel(stringResource(R.string.first_access_later)), grantFocused,
@@ -1897,6 +2125,9 @@ private data class MenuChoice(
 )
 
 private fun browserMenuIcon(title: Int): Int = when (title) {
+    R.string.extended_access -> R.drawable.ic_access_shield
+    R.string.shizuku_title -> R.drawable.ic_access_link
+    R.string.root_title -> R.drawable.ic_access_lock
     R.string.browser_settings, R.string.browser_other -> R.drawable.ic_toolbar_settings
     R.string.input_settings, R.string.browser_mode_auto -> R.drawable.ic_context_open_with
     R.string.browser_display, R.string.browser_display_panels, R.string.browser_mode_dual -> R.drawable.ic_toolbar_display
@@ -1938,7 +2169,41 @@ private enum class MenuPage(val title: Int) {
     OTHER(R.string.browser_other),
     STARTUP(R.string.home_startup),
     PANELS(R.string.browser_display_panels),
-    SORT(R.string.browser_display_sort)
+    SORT(R.string.browser_display_sort),
+    EXTENDED(R.string.extended_access),
+    SHIZUKU(R.string.shizuku_title),
+    ROOT(R.string.root_title)
+}
+
+private val rootFolders = listOf(
+    R.string.root_fs to emptyList(),
+    R.string.adb_data to listOf("storage", "emulated", "0", "Android", "data"),
+    R.string.adb_obb to listOf("storage", "emulated", "0", "Android", "obb"),
+    R.string.root_data to listOf("data", "data"),
+    R.string.root_user to listOf("data", "user", "0")
+)
+
+private fun RootStatus.description() = when (this) {
+    RootStatus.OFF -> R.string.root_off
+    RootStatus.MISSING -> R.string.root_unavailable
+    RootStatus.AVAILABLE -> R.string.root_available
+    RootStatus.STARTING -> R.string.root_connecting
+    RootStatus.READY -> R.string.root_ready
+    RootStatus.DENIED -> R.string.root_denied
+    RootStatus.LOST -> R.string.root_lost
+}
+
+private fun AdbStatus.description(root: Boolean = false) = when (this) {
+    AdbStatus.MISSING -> R.string.adb_missing
+    AdbStatus.STOPPED -> R.string.adb_stopped
+    AdbStatus.ROOT -> R.string.adb_root
+    AdbStatus.UNSUPPORTED -> R.string.adb_unsupported
+    AdbStatus.NEED_PERMISSION -> R.string.adb_permission
+    AdbStatus.DENIED -> if (root) R.string.adb_root_denied else R.string.adb_denied
+    AdbStatus.AVAILABLE -> R.string.adb_available
+    AdbStatus.CONNECTING -> R.string.adb_connecting
+    AdbStatus.READY -> if (root) R.string.root_ready else R.string.adb_only
+    AdbStatus.FAILED -> R.string.adb_failed
 }
 
 private val contextWriteCommands = setOf(ContextCommand.PASTE, ContextCommand.CREATE_FOLDER,

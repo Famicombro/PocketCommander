@@ -33,6 +33,9 @@ import com.famicombro.pocketcommander.ui.LocalPocketCursorAction
 import androidx.compose.runtime.CompositionLocalProvider
 import com.famicombro.pocketcommander.ui.PanelSortPreferences
 import com.famicombro.pocketcommander.model.FileItem
+import com.famicombro.pocketcommander.filesystem.AdbNode
+import com.famicombro.pocketcommander.filesystem.AdbSession
+import com.famicombro.pocketcommander.filesystem.RootSession
 import com.famicombro.pocketcommander.ui.theme.PocketCommanderTheme
 
 class MainActivity : ComponentActivity() {
@@ -40,20 +43,22 @@ class MainActivity : ComponentActivity() {
         val context = applicationContext
         val access = SharedStorageAccess(context)
         val files = FileSystemService(context)
+        val unified = com.famicombro.pocketcommander.ui.UnifiedAccess(context, files)
         val storage = OperationStorage(context)
         ViewModelProvider(this, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 require(modelClass == BrowserViewModel::class.java)
-                suspend fun read(location: BrowserLocation, followLinks: Boolean): Result<List<FileItem>> =
-                    when (location) {
+                suspend fun read(request: BrowserLocation, followLinks: Boolean): Result<List<FileItem>> =
+                    unified.read(request) { location -> when (location) {
+                        is BrowserLocation.Adb -> AdbNode.list(location.parts, location.mode)
                         is BrowserLocation.Private -> files.listPrivateDirectory(location.segments, followLinks)
                         is BrowserLocation.Archive -> storage.listArchive(location)
                         is BrowserLocation.Shared ->
                             files.listSharedDirectory(access, location.volume, location.segments, followLinks)
                         is BrowserLocation.Saf -> files.listSafDirectory(location.treeUri.toUri(), location.documentId)
                         BrowserLocation.Home, BrowserLocation.Volumes -> error("A virtual location is not a directory")
-                    }
+                    } }
                 return BrowserViewModel(
                     readDirectory = { read(it, followLinks = true) },
                     readSearchDirectory = { read(it, followLinks = false) },
@@ -71,6 +76,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AdbSession.initialize(applicationContext)
         enableEdgeToEdge()
         input = AndroidInputAdapter(applicationContext)
         setContent {
@@ -120,6 +126,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        if (!isChangingConfigurations) RootSession.onStop()
         input.traceEvent { "Activity stopped" }
         input.reset()
         stopVolumeObservation?.invoke()
@@ -129,6 +136,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AdbSession.refresh()
         input.traceEvent { "Activity resumed" }
         if (input.mode == InputMode.BROWSER) browser.checkSources()
     }
@@ -143,6 +151,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (isFinishing) {
+            RootSession.disable()
+            AdbSession.disconnect()
+        }
         input.traceEvent { "Activity destroyed" }
         input.dispose()
         super.onDestroy()

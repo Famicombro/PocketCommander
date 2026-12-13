@@ -2,6 +2,7 @@ package com.famicombro.pocketcommander.ui
 
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.filesystem.SharedVolume
+import com.famicombro.pocketcommander.filesystem.ReadMode
 import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.model.DocumentResource
 import com.famicombro.pocketcommander.model.FileItem
@@ -34,33 +35,40 @@ internal data class SafFolder(val id: String, val name: String)
 internal sealed interface BrowserLocation {
     data object Home : BrowserLocation
     data object Volumes : BrowserLocation
+    data class Adb(val parts: List<String>, val mode: ReadMode = ReadMode.ADB, val origin: Shared? = null) : BrowserLocation {
+        val atRoot get() = parts.size == if (mode == ReadMode.ADB) 1 else 0
+    }
     data class Private(val segments: List<String> = emptyList()) : BrowserLocation
     data class Archive(val source: OperationSource, val segments: List<String> = emptyList()) : BrowserLocation
     data class Shared(val volume: SharedVolume, val segments: List<String> = emptyList()) : BrowserLocation
     data class Saf(
         val treeUri: String,
         val rootId: String,
-        val folders: List<SafFolder> = emptyList()
+        val folders: List<SafFolder> = emptyList(),
+        val origin: Shared? = null
     ) : BrowserLocation {
         val documentId: String get() = folders.lastOrNull()?.id ?: rootId
     }
 
     fun parent(): BrowserLocation? = when (this) {
         Home, Volumes -> null
+        is Adb -> origin?.parent() ?: if (atRoot) Home else copy(parts = parts.dropLast(1))
         is Private -> if (segments.isEmpty()) null else copy(segments = segments.dropLast(1))
         is Archive -> if (segments.isEmpty()) source.parent else copy(segments = segments.dropLast(1))
         is Shared -> if (segments.isEmpty()) Home else copy(segments = segments.dropLast(1))
-        is Saf -> if (folders.isEmpty()) Home else copy(folders = folders.dropLast(1))
+        is Saf -> origin?.parent() ?: if (folders.isEmpty()) Home else copy(folders = folders.dropLast(1))
     }
 
     fun child(item: FileItem): BrowserLocation? {
         if (!item.isDirectory) return null
         return when (this) {
             Home, Volumes -> null
+            is Adb -> origin?.child(item) ?: copy(parts = parts + item.name)
             is Private -> copy(segments = segments + item.name)
             is Archive -> copy(segments = segments + item.name)
             is Shared -> copy(segments = segments + item.name)
             is Saf -> {
+                origin?.let { return it.child(item) }
                 val id = (item.resource as? DocumentResource)?.documentId
                     ?: return null
                 if (id == rootId || folders.any { it.id == id }) return null
@@ -71,7 +79,8 @@ internal sealed interface BrowserLocation {
 }
 
 internal fun BrowserLocation?.isHomeRoot(): Boolean =
-    this is BrowserLocation.Shared && segments.isEmpty() || this is BrowserLocation.Saf && folders.isEmpty()
+    this is BrowserLocation.Shared && segments.isEmpty() || this is BrowserLocation.Saf && origin == null && folders.isEmpty() ||
+        this is BrowserLocation.Adb && origin == null && atRoot
 
 internal data class ListPosition(val firstVisibleId: String, val offset: Int)
 
