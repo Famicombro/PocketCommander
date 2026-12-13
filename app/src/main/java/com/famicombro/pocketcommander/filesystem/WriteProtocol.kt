@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import java.io.*
 import java.nio.file.FileAlreadyExistsException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,7 +26,7 @@ internal class WritePermits {
           catch (_: IOException) { false }
     }
     fun require(mode: ReadMode, token: Any?) {
-        if (token == null || grants.value[mode] !== token) throw SecurityException("Запись отключена или сеанс изменился")
+        if (token == null || grants.value[mode] !== token) throw SecurityException(appText(Msg.pc_writing_disabled_or_session_changed))
     }
 }
 
@@ -37,16 +40,16 @@ internal fun checkWriteDirectory(mode: ReadMode, parts: List<String>) {
     if (parts.take(prefix.size) != prefix || parts.size < prefix.size + 2 ||
         !packagePattern.matches(parts[prefix.size]) || parts[prefix.size + 1] != "files" ||
         parts.any { it.toByteArray().size > 255 || it.endsWith(' ') || it.endsWith('.') })
-        throw SecurityException("Запись разрешена только в Android/data/<пакет>/files на основном томе")
+        throw SecurityException(appText(Msg.pc_writing_is_allowed_only_in_android))
 }
 
 internal data class WriteStamp(val dev: Long, val ino: Long, val uid: Int, val gid: Int,
     val mode: Int, val label: String, val size: Long, val modified: Long) {
     fun replacementMismatch(other: WriteStamp): String? = when {
-        uid != other.uid -> "UID владельца"
-        gid != other.gid -> "GID группы"
-        mode != other.mode -> "тип или права доступа"
-        label.isBlank() || label != other.label -> "контекст SELinux"
+        uid != other.uid -> appText(Msg.pc_owner_uid)
+        gid != other.gid -> appText(Msg.pc_group_gid)
+        mode != other.mode -> appText(Msg.pc_type_or_permissions)
+        label.isBlank() || label != other.label -> appText(Msg.pc_selinux_context)
         else -> null
     }
     fun sameAttributes(other: WriteStamp) = replacementMismatch(other) == null
@@ -65,8 +68,8 @@ internal data class WriteStamp(val dev: Long, val ino: Long, val uid: Int, val g
 // Scoped by checkWriteDirectory. Compare attributes only against the object's own
 // snapshot (sameNode) or the original file during replacement (replacementMismatch).
 internal fun WriteStamp.emulatedChildMismatch(parent: WriteStamp, directory: Boolean): String? = when {
-    dev != parent.dev -> "другой том"
-    mode and 0xf000 != (if (directory) 0x4000 else 0x8000) -> "неверный тип объекта"
+    dev != parent.dev -> appText(Msg.pc_different_volume)
+    mode and 0xf000 != (if (directory) 0x4000 else 0x8000) -> appText(Msg.pc_incorrect_item_type)
     else -> null
 }
 
@@ -113,7 +116,7 @@ internal fun interface WritePort {
 internal fun decodeWriteResult(bytes: ByteArray): WriteStamp = DataInputStream(bytes.inputStream()).use {
     when (it.readUnsignedByte()) {
         0 -> WriteStamp.get(it)
-        1 -> throw FileAlreadyExistsException("Объект уже существует")
-        else -> throw IOException(it.readUTF())
+        1 -> throw FileAlreadyExistsException(appText(Msg.pc_item_already_exists))
+        else -> throw IOException(com.famicombro.pocketcommander.workerError(it.readUTF()))
     }
 }

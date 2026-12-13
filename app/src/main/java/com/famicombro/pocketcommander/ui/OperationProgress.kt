@@ -1,13 +1,15 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.R.string as Msg
+
 import com.famicombro.pocketcommander.filesystem.OperationObserver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal enum class ProgressStage(val label: String) {
-    PREPARING("Подготовка"), DELETE_PREPARING("Подготовка к удалению"), WORK(""), ZIP_WRITE("Сжатие"), ZIP_READ("Чтение архива"),
-    ZIP_VERIFY("Проверка архива"), ZIP_SAVE("Запись архива"), ZIP_EXTRACT("Извлечение файлов")
+internal enum class ProgressStage(val label: Int?) {
+    PREPARING(Msg.pc_preparing), DELETE_PREPARING(Msg.pc_preparing_to_delete), WORK(null), ZIP_WRITE(Msg.pc_compressing), ZIP_READ(Msg.pc_reading_archive),
+    ZIP_VERIFY(Msg.pc_verifying_archive), ZIP_SAVE(Msg.pc_writing_archive), ZIP_EXTRACT(Msg.pc_extracting_files)
 }
 
 internal data class ProgressTotals(val files: Long? = null, val bytes: Long? = null)

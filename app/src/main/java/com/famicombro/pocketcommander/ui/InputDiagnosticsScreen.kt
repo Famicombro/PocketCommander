@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
@@ -48,7 +51,7 @@ internal fun InputDiagnosticsScreen(input: AndroidInputAdapter, modifier: Modifi
             DiagnosticButton(R.string.input_clear, R.drawable.ic_input_sweep, Modifier.weight(1f), input::clearDiagnostics)
             DiagnosticButton(R.string.input_copy, R.drawable.ic_context_copy, Modifier.weight(1f)) {
                 val report = input.diagnostics.joinToString("\n\n") { event ->
-                    "${event.details}\nAction mapping: ${event.actions.joinToString { it.name }.ifEmpty { "—" }}"
+                    appText(Msg.diag_map, event.details, event.actions.joinToString { appText(it.label) }.ifEmpty { "—" })
                 }
                 val text = listOf(report, input.trace.snapshot().joinToString("\n\n"))
                     .filter(String::isNotBlank).joinToString("\n\n")
@@ -74,7 +77,7 @@ private fun DiagnosticDevice(input: AndroidInputAdapter) {
 @Composable
 private fun DiagnosticLastPress(input: AndroidInputAdapter) {
     val press = input.lastDiagnosticPress
-    Text(press?.binding?.friendlyName() ?: "Ожидание кнопки", style = MaterialTheme.typography.headlineSmall,
+    Text(press?.binding?.friendlyName() ?: appText(Msg.pc_waiting_for_input), style = MaterialTheme.typography.headlineSmall,
         maxLines = 1, overflow = TextOverflow.Ellipsis)
     val label = (press?.hotkey?.label ?: press?.action?.label)?.let { stringResource(it) } ?: "—"
     Text(stringResource(R.string.input_mapping, label), style = MaterialTheme.typography.bodyMedium,

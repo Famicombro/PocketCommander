@@ -1,5 +1,9 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+import com.famicombro.pocketcommander.workerError
+
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -47,7 +51,7 @@ internal data class NameChange(val id: String, val name: String, val documentId:
 
 internal fun validateOperationName(name: String) {
     if (name.isBlank() || name == "." || name == ".." || name.any { it == '/' || it == '\\' || it.isISOControl() }) {
-        throw IOException("Недопустимое имя файла")
+        throw IOException(appText(Msg.pc_invalid_file_name))
     }
 }
 
@@ -83,7 +87,7 @@ internal class OperationStorage(private val context: Context) {
         try {
             return ZipArchive.withPrivateSnapshot(context.cacheDir, source::openRead, onBytes, onCleanup, use)
         } catch (error: ZipException) {
-            throw IOException("ZIP повреждён или использует неподдерживаемый вариант сжатия.", error)
+            throw IOException(appText(Msg.pc_zip_archive_is_damaged_or_uses), error)
         }
     }
 
@@ -151,7 +155,7 @@ internal class OperationStorage(private val context: Context) {
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
-                throw IOException("Не удалось завершить смену регистра. Проверьте копию $temporaryName. ${error.message.orEmpty()}", error)
+                throw IOException(appText(Msg.pc_could_not_finish_changing_case_check, temporaryName, workerError(error.message.orEmpty())), error)
             }
         } else {
             engine.copy(node, parent, move = true, targetName = name, onCompleted = { result = it })
@@ -214,7 +218,7 @@ internal class OperationStorage(private val context: Context) {
     fun openTarget(source: OperationSource, forInstallation: Boolean = false): OpenTarget {
         require(!forInstallation || source.item.isApkFile())
         val node = source(source, requireUnchanged = forInstallation)
-        if (node.isDirectory) throw IOException("Выберите файл.")
+        if (node.isDirectory) throw IOException(appText(Msg.pc_select_a_file))
         val mime = if (forInstallation) APK_MIME_TYPE else when (node) {
             is SafNode -> node.mime
             else -> null
@@ -225,7 +229,7 @@ internal class OperationStorage(private val context: Context) {
             is AdbNode -> OpenFileProvider.register(context, node, mime)
             is SafNode -> node.readUri()
             is LocalOperationNode -> OpenFileProvider.register(context, node, mime)
-            else -> error("Unsupported storage")
+            else -> error(appText(Msg.unsupported_storage))
         }
         return OpenTarget(uri, mime)
     }
@@ -234,7 +238,7 @@ internal class OperationStorage(private val context: Context) {
         is ProtectedTarget, is AdbNode -> NameChange(identity.toString(), name)
         is LocalOperationNode -> NameChange(path.toString(), name)
         is SafNode -> NameChange(uri.toString(), name, id)
-        else -> error("Unsupported storage")
+        else -> error(appText(Msg.unsupported_storage))
     }
 
     fun source(source: OperationSource, requireUnchanged: Boolean = true): OperationNode {
@@ -253,7 +257,7 @@ internal class OperationStorage(private val context: Context) {
                 else -> false
             }
             matches && node.name == expected.name && node.isDirectory == expected.isDirectory
-        } ?: throw IOException("Не удалось подтвердить имя, тип или идентификатор исходного объекта. Обновите список.")
+        } ?: throw IOException(appText(Msg.pc_could_not_verify_the_source_name))
         if (requireUnchanged) {
             val modified = when (node) {
                 is AdbNode -> node.lastModified
@@ -263,7 +267,7 @@ internal class OperationStorage(private val context: Context) {
             }
             if ((expected.size != null && node.size != expected.size) ||
                 (expected.lastModified != null && modified != expected.lastModified)
-            ) throw IOException("Размер или время изменения объекта отличается от показанного в списке. Обновите список.")
+            ) throw IOException(appText(Msg.pc_size_or_modification_time_changed_refresh))
         }
         return node
     }
@@ -304,8 +308,8 @@ internal class OperationStorage(private val context: Context) {
 
     fun directory(location: BrowserLocation): OperationNode {
         return when (location) {
-            BrowserLocation.Home, BrowserLocation.Volumes -> throw IOException("Выберите каталог назначения")
-            is BrowserLocation.Archive -> throw IOException("Архив открыт только для чтения")
+            BrowserLocation.Home, BrowserLocation.Volumes -> throw IOException(appText(Msg.pc_select_a_destination_folder))
+            is BrowserLocation.Archive -> throw IOException(appText(Msg.pc_archive_is_read_only))
             is BrowserLocation.Private -> localDirectory(context.filesDir.toPath(), location.segments, appPrivate = true) {}
             is BrowserLocation.Adb -> AdbNode.directory(location.parts, mode = location.mode)
             is BrowserLocation.Shared -> localDirectory(
@@ -315,17 +319,17 @@ internal class OperationStorage(private val context: Context) {
                 shared.requireReadable(location.volume)
                 if (write && (Environment.getExternalStorageState(location.volume.root) != Environment.MEDIA_MOUNTED ||
                         (Build.VERSION.SDK_INT < 30 && context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED))
-                ) throw SecurityException("Накопитель доступен только для чтения или требуется разрешение на запись")
+                ) throw SecurityException(appText(Msg.pc_storage_is_read_only_or_requires))
             }
             is BrowserLocation.Saf -> {
                 val tree = location.treeUri.toUri()
                 if (tree.scheme != "content" || !DocumentsContract.isTreeUri(tree) ||
                     DocumentsContract.getTreeDocumentId(tree) != location.rootId
-                ) throw SecurityException("Некорректное дерево SAF")
+                ) throw SecurityException(appText(Msg.pc_invalid_saf_tree))
                 var node = SafNode(tree, location.rootId)
                 for (folder in location.folders) {
                     node = node.children().filterIsInstance<SafNode>().singleOrNull { it.id == folder.id && it.isDirectory }
-                        ?: throw IOException("Каталог SAF недоступен")
+                        ?: throw IOException(appText(Msg.pc_saf_folder_unavailable))
                 }
                 node.requireDirectory()
                 node
@@ -342,9 +346,9 @@ internal class OperationStorage(private val context: Context) {
         if (source is AdbNode) {
             source.requireSeparate(target)
             if (destination is BrowserLocation.Private) return false
-            val address = target.address.external ?: throw IOException("Не удалось проверить каталог назначения")
+            val address = target.address.external ?: throw IOException(appText(Msg.pc_could_not_verify_destination_folder))
             if (address.parts.firstOrNull() == "android" && address.parts.getOrNull(1) in setOf("data", "obb"))
-                throw IOException("Выберите обычный каталог вне Android/data и Android/obb")
+                throw IOException(appText(Msg.pc_select_a_regular_folder_outside_android))
             if (source.address.external == null) return false
         }
         return when {
@@ -355,7 +359,7 @@ internal class OperationStorage(private val context: Context) {
             source is SafNode && target is SafNode && source.tree == target.tree -> {
                 val location = destination as BrowserLocation.Saf
                 if (source.id == target.id || location.folders.any { it.id == source.id }) {
-                    throw IOException("Нельзя копировать объект в свой подкаталог")
+                    throw IOException(appText(Msg.pc_cannot_copy_a_folder_into_its))
                 }
                 source.parentId == target.id
             }
@@ -363,10 +367,10 @@ internal class OperationStorage(private val context: Context) {
                 val origin = source.address.external
                 val directory = target.address.external
                 if (origin == null || directory == null) {
-                    throw IOException("Не удалось подтвердить, что источник и назначение не пересекаются")
+                    throw IOException(appText(Msg.pc_could_not_verify_that_source_and))
                 }
                 if (origin == directory || origin.containsChild(directory)) {
-                    throw IOException("Нельзя копировать объект в себя или свой подкаталог")
+                    throw IOException(appText(Msg.pc_cannot_copy_an_item_to_itself))
                 }
                 origin.volume == directory.volume && directory.parts == origin.parts.dropLast(1)
             }
@@ -401,7 +405,7 @@ internal class OperationStorage(private val context: Context) {
             parent.resolve(segment)
         }
         return LocalOperationNode(base, path, check, volumeId, appPrivate = appPrivate).also {
-            if (!it.isDirectory) throw IOException("Каталог недоступен")
+            if (!it.isDirectory) throw IOException(appText(Msg.pc_folder_unavailable))
         }
     }
 
@@ -428,7 +432,7 @@ internal class OperationStorage(private val context: Context) {
         private fun permission(write: Boolean) {
             val flag = if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else Intent.FLAG_GRANT_READ_URI_PERMISSION
             if (context.checkUriPermission(tree, Process.myPid(), Process.myUid(), flag) != PackageManager.PERMISSION_GRANTED) {
-                throw SecurityException("Нет разрешения SAF на ${if (write) "запись" else "чтение"}")
+                throw SecurityException(appText(if (write) Msg.saf_write_denied else Msg.saf_read_denied))
             }
         }
 
@@ -440,12 +444,12 @@ internal class OperationStorage(private val context: Context) {
             )
             return resolver.query(uri, columns, null, null, null)?.use {
                 if (!it.moveToFirst()) null else SafMetadata(
-                    it.getString(0) ?: throw IOException("Имя документа недоступно"),
-                    it.getString(1) ?: throw IOException("Тип документа недоступен"),
+                    it.getString(0) ?: throw IOException(appText(Msg.pc_document_name_unavailable)),
+                    it.getString(1) ?: throw IOException(appText(Msg.pc_document_type_unavailable)),
                     it.getInt(2), it.getLongOrNull(3)?.takeIf { value -> value >= 0 },
                     it.getLongOrNull(4)?.takeIf { value -> value > 0 }
                 )
-            } ?: throw IOException("Документ недоступен")
+            } ?: throw IOException(appText(Msg.pc_document_unavailable))
         }
 
         override fun capabilities(): ProviderAccess {
@@ -478,7 +482,7 @@ internal class OperationStorage(private val context: Context) {
         }
 
         fun requireDirectory() {
-            if (!isDirectory) throw IOException("Документ не является каталогом")
+            if (!isDirectory) throw IOException(appText(Msg.pc_document_is_not_a_folder))
         }
 
         private fun childEntries(document: String, checkCancellation: () -> Unit = {}): Map<String, String> {
@@ -489,16 +493,16 @@ internal class OperationStorage(private val context: Context) {
                 val found = linkedMapOf<String, String>()
                 while (it.moveToNext()) {
                     checkCancellation()
-                    val child = it.getString(0) ?: throw IOException("Идентификатор документа недоступен")
+                    val child = it.getString(0) ?: throw IOException(appText(Msg.pc_document_id_unavailable))
                     if (child in found || child == document || child == DocumentsContract.getTreeDocumentId(tree)) {
-                        throw IOException("Некорректная структура дерева SAF")
+                        throw IOException(appText(Msg.pc_invalid_saf_tree_structure))
                     }
-                    found[child] = it.getString(1) ?: throw IOException("Имя документа недоступно")
+                    found[child] = it.getString(1) ?: throw IOException(appText(Msg.pc_document_name_unavailable))
                 }
-                if (it.extras.getBoolean(DocumentsContract.EXTRA_LOADING, false)) throw IOException("Каталог ещё загружается")
-                if (it.extras.getString(DocumentsContract.EXTRA_ERROR) != null) throw IOException("Ошибка чтения каталога SAF")
+                if (it.extras.getBoolean(DocumentsContract.EXTRA_LOADING, false)) throw IOException(appText(Msg.pc_folder_is_still_loading))
+                if (it.extras.getString(DocumentsContract.EXTRA_ERROR) != null) throw IOException(appText(Msg.pc_saf_folder_read_error))
                 found
-            } ?: throw IOException("Не удалось прочитать каталог SAF")
+            } ?: throw IOException(appText(Msg.pc_could_not_read_saf_folder))
         }
 
         override fun children(): List<OperationNode> {
@@ -549,14 +553,14 @@ internal class OperationStorage(private val context: Context) {
                     visit(node, info)
                 }
                 return
-            } ?: throw IOException("Не удалось прочитать каталог SAF")
+            } ?: throw IOException(appText(Msg.pc_could_not_read_saf_folder))
             cursor.use {
                 val typeColumn = it.getColumnIndex(Document.COLUMN_MIME_TYPE)
                 val sizeColumn = it.getColumnIndex(Document.COLUMN_SIZE)
                 while (it.moveToNext()) {
                     coroutine.ensureActive()
-                    val child = it.getString(0) ?: throw IOException("Идентификатор документа недоступен")
-                    if (child == id || child == treeRoot || !seen.add(child)) throw IOException("Некорректная структура дерева SAF")
+                    val child = it.getString(0) ?: throw IOException(appText(Msg.pc_document_id_unavailable))
+                    if (child == id || child == treeRoot || !seen.add(child)) throw IOException(appText(Msg.pc_invalid_saf_tree_structure))
                     val type = if (typeColumn >= 0) it.getString(typeColumn) else null
                     if (type == Document.MIME_TYPE_DIR) directories.add(child)
                     else if (type != null && sizeColumn >= 0) visit(null, PropertyInfo(false, it.getLongOrNull(sizeColumn)?.takeIf { it >= 0 }))
@@ -583,7 +587,7 @@ internal class OperationStorage(private val context: Context) {
         }
 
         private fun checkParent() {
-            if (parentId != null && id !in childEntries(parentId)) throw IOException("Документ перемещён или удалён")
+            if (parentId != null && id !in childEntries(parentId)) throw IOException(appText(Msg.pc_document_moved_or_deleted))
         }
 
         fun readUri(): Uri {
@@ -595,14 +599,14 @@ internal class OperationStorage(private val context: Context) {
 
         override fun openRead(): java.io.InputStream {
             permission(false)
-            return resolver.openInputStream(uri) ?: throw IOException("Документ не читается")
+            return resolver.openInputStream(uri) ?: throw IOException(appText(Msg.pc_cannot_read_document))
         }
 
         override fun openWrite(): java.io.OutputStream {
             permission(true)
             checkParent()
-            if (!capabilities().allows(Ability.WRITE)) throw IOException("Провайдер SAF запрещает запись")
-            return resolver.openOutputStream(uri, "w") ?: throw IOException("Запись документа недоступна")
+            if (!capabilities().allows(Ability.WRITE)) throw IOException(appText(Msg.pc_saf_provider_does_not_allow_writing))
+            return resolver.openOutputStream(uri, "w") ?: throw IOException(appText(Msg.pc_cannot_write_document))
         }
 
         override fun create(name: String, directory: Boolean): OperationNode {
@@ -610,7 +614,7 @@ internal class OperationStorage(private val context: Context) {
             permission(true)
             checkParent()
             if (!capabilities().allows(Ability.CREATE_DIRECTORY)) {
-                throw IOException("Провайдер SAF запрещает создание")
+                throw IOException(appText(Msg.pc_saf_provider_does_not_allow_creation))
             }
             val before = childEntries(id)
             if (name in before.values) throw FileAlreadyExistsException(name)
@@ -618,13 +622,13 @@ internal class OperationStorage(private val context: Context) {
             else MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
                 ?: "application/octet-stream"
             val created = DocumentsContract.createDocument(resolver, uri, mime, name)
-                ?: throw IOException("Не удалось создать документ")
+                ?: throw IOException(appText(Msg.pc_could_not_create_document))
             val childId = DocumentsContract.getDocumentId(created)
             if (created.authority != tree.authority || childId == id || childId in before) {
-                throw IOException("Провайдер вернул существующий или посторонний документ")
+                throw IOException(appText(Msg.pc_provider_returned_an_existing_or_unrelated))
             }
             val after = childEntries(id)
-            if (childId !in after) throw IOException("Созданный документ не найден в каталоге")
+            if (childId !in after) throw IOException(appText(Msg.pc_new_document_not_found_in_folder))
             val child = SafNode(tree, childId, id)
             val nameChanged = after[childId] != name
             val occupied = after.any { (otherId, otherName) ->
@@ -633,7 +637,7 @@ internal class OperationStorage(private val context: Context) {
             if (occupied || nameChanged || child.isDirectory != directory) {
                 child.deleteEmpty()
                 if (occupied) throw FileAlreadyExistsException(name)
-                throw IOException("Провайдер изменил имя или тип создаваемого документа")
+                throw IOException(appText(Msg.pc_provider_changed_the_new_document_name))
             }
             return child
         }
@@ -641,10 +645,10 @@ internal class OperationStorage(private val context: Context) {
         private fun deletionMetadata(checkMembership: Boolean = true): SafMetadata {
             permission(true)
             if (checkMembership) checkParent()
-            if (id == DocumentsContract.getTreeDocumentId(tree)) throw SecurityException("Корень SAF защищён")
+            if (id == DocumentsContract.getTreeDocumentId(tree)) throw SecurityException(appText(Msg.pc_saf_root_is_protected))
             val current = metadata()
             if (current.flags and Document.FLAG_SUPPORTS_DELETE == 0) {
-                throw IOException("Провайдер SAF запрещает удаление")
+                throw IOException(appText(Msg.pc_saf_provider_does_not_allow_deletion))
             }
             return current
         }
@@ -655,16 +659,16 @@ internal class OperationStorage(private val context: Context) {
 
         override fun deleteEmpty() {
             if (deletionMetadata().mime == Document.MIME_TYPE_DIR && childEntries(id).isNotEmpty()) {
-                throw IOException("Каталог изменился и не пуст")
+                throw IOException(appText(Msg.pc_folder_changed_and_is_not_empty))
             }
-            if (!DocumentsContract.deleteDocument(resolver, uri)) throw IOException("Документ не удалён")
+            if (!DocumentsContract.deleteDocument(resolver, uri)) throw IOException(appText(Msg.pc_document_not_deleted))
         }
     }
 }
 
 internal fun validateLocalTransfer(source: Path, destination: Path) {
     if (destination.startsWith(source)) {
-        throw IOException("Нельзя копировать объект в себя или свой подкаталог")
+        throw IOException(appText(Msg.pc_cannot_copy_an_item_to_itself))
     }
 }
 
@@ -738,27 +742,27 @@ internal class LocalOperationNode(
 
     private fun attributes(write: Boolean, candidate: Path = path): BasicFileAttributes {
         access(write)
-        if (!candidate.startsWith(root) || root.toRealPath() != root) throw SecurityException("Путь вне разрешённого корня")
+        if (!candidate.startsWith(root) || root.toRealPath() != root) throw SecurityException(appText(Msg.pc_path_outside_allowed_root))
         var parent = root
         for (segment in root.relativize(candidate)) {
             parent = parent.resolve(segment)
-            if (parent != candidate && Files.isSymbolicLink(parent)) throw SecurityException("Символические ссылки не поддерживаются")
+            if (parent != candidate && Files.isSymbolicLink(parent)) throw SecurityException(appText(Msg.pc_symbolic_links_are_not_supported))
         }
         return Files.readAttributes(candidate, BasicFileAttributes::class.java, NOFOLLOW_LINKS).also {
-            if (it.isSymbolicLink) throw SecurityException("Символические ссылки не поддерживаются")
-            if (!it.isDirectory && !it.isRegularFile) throw IOException("Неподдерживаемый тип объекта")
+            if (it.isSymbolicLink) throw SecurityException(appText(Msg.pc_symbolic_links_are_not_supported))
+            if (!it.isDirectory && !it.isRegularFile) throw IOException(appText(Msg.pc_unsupported_item_type))
         }
     }
 
     private fun checked(write: Boolean): BasicFileAttributes = attributes(write).also {
-        if (key != null && it.fileKey() != key) throw IOException("Объект был заменён")
+        if (key != null && it.fileKey() != key) throw IOException(appText(Msg.pc_item_was_replaced))
     }
 
     override fun children(): List<OperationNode> = listChildren()
 
     override suspend fun visitDeletionChildren(visit: suspend (OperationNode) -> Unit) {
         val coroutine = currentCoroutineContext()
-        if (!isDirectory) throw IOException("Объект не является каталогом")
+        if (!isDirectory) throw IOException(appText(Msg.pc_item_is_not_a_folder))
         Files.newDirectoryStream(path).use { entries ->
             for (child in entries) {
                 coroutine.ensureActive()
@@ -775,7 +779,7 @@ internal class LocalOperationNode(
         onSkipped: () -> Unit, visit: suspend (OperationNode?, PropertyInfo) -> Unit
     ) {
         val coroutine = currentCoroutineContext()
-        if (!checked(false).isDirectory) throw IOException("Объект не является каталогом")
+        if (!checked(false).isDirectory) throw IOException(appText(Msg.pc_item_is_not_a_folder))
         Files.newDirectoryStream(path).use { entries ->
             for (child in entries) {
                 coroutine.ensureActive()
@@ -805,7 +809,7 @@ internal class LocalOperationNode(
     }
 
     private fun listChildren(checkCancellation: () -> Unit = {}): List<OperationNode> {
-        if (!isDirectory) throw IOException("Объект не является каталогом")
+        if (!isDirectory) throw IOException(appText(Msg.pc_item_is_not_a_folder))
         return Files.newDirectoryStream(path).use { entries ->
             entries.map { child ->
                 checkCancellation()
@@ -839,7 +843,7 @@ internal class LocalOperationNode(
         val expected = replacementStamp()
         return SafeReplacement { prepared ->
             source.requireSeparate(this)
-            replaceWith(prepared as? LocalOperationNode ?: throw IOException("Неизвестный тип копии"), expected)
+            replaceWith(prepared as? LocalOperationNode ?: throw IOException(appText(Msg.pc_unknown_copy_type)), expected)
         }
     }
 
@@ -850,7 +854,7 @@ internal class LocalOperationNode(
         checkDeletion()
         if (prepared.path.parent != path.parent || !prepared.checked(true).isRegularFile ||
             !checked(true).isRegularFile || replacementStamp() != expected
-        ) throw IOException("Объект назначения изменился")
+        ) throw IOException(appText(Msg.pc_destination_item_changed))
         Files.move(prepared.path, path, ATOMIC_MOVE, REPLACE_EXISTING)
         return at(path)
     }
@@ -861,7 +865,7 @@ internal class LocalOperationNode(
     }
 
     fun openReadDescriptor(): ParcelFileDescriptor {
-        if (!checked(false).isRegularFile) throw IOException("Объект не является файлом")
+        if (!checked(false).isRegularFile) throw IOException(appText(Msg.pc_item_is_not_a_file))
         val closeOnExec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) OsConstants.O_CLOEXEC else 0
         val flags = OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or closeOnExec
         val descriptor = Os.open(path.toString(), flags, 0)
@@ -870,7 +874,7 @@ internal class LocalOperationNode(
             val current = Os.lstat(path.toString())
             val opened = Os.fstat(descriptor)
             if (opened.st_dev != current.st_dev || opened.st_ino != current.st_ino || !OsConstants.S_ISREG(opened.st_mode)) {
-                throw IOException("Объект был заменён")
+                throw IOException(appText(Msg.pc_item_was_replaced))
             }
             return ParcelFileDescriptor.dup(descriptor)
         } finally {
@@ -900,8 +904,8 @@ internal class LocalOperationNode(
 
     override fun prepareDeletion(): Boolean {
         val directory = checked(true).isDirectory
-        if (path == root) throw SecurityException("Корень накопителя защищён")
-        if (!Files.isWritable(path.parent)) throw SecurityException("Нет разрешения на изменение каталога")
+        if (path == root) throw SecurityException(appText(Msg.pc_storage_root_is_protected))
+        if (!Files.isWritable(path.parent)) throw SecurityException(appText(Msg.pc_no_permission_to_modify_folder))
         return directory
     }
 

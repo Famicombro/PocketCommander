@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -89,7 +92,7 @@ class ZipArchiveTest {
             }
         }.exceptionOrNull()
         assertTrue(error is IOException)
-        assertTrue(error?.message.orEmpty().contains("Проверка содержимого"))
+        assertTrue(error?.message.orEmpty().contains(appText(Msg.pc_file_content_verification_failed)))
         assertEquals("original", Files.readString(existing))
         assertEquals(1L, Files.list(out).use { it.count() })
     }

@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.widget.Toast
@@ -159,7 +162,7 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                         null -> Unit
                     }
                     if (candidate != null || input.ambiguous) {
-                        add(ControlOption("Повторить", icon = R.drawable.ic_context_rename) { input.learn(learning, profile) })
+                        add(ControlOption(appText(Msg.pc_retry), icon = R.drawable.ic_context_rename) { input.learn(learning, profile) })
                     }
                     add(ControlOption(stringResource(android.R.string.cancel), icon = R.drawable.ic_context_go_to_folder, choose = ::cancel))
                 }
@@ -177,8 +180,8 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
         val conflict = if (!reset && profile != null && selectedAction != null)
             input.layout.restoreConflict(profile, selectedAction, keyboard) else null
         ControllerConfirmationDialog(
-            input, if (reset) "Восстановить управление?" else "Стандартное назначение",
-            if (conflict == null) "Восстановить" else "Заменить назначение", input.cancelLabel(),
+            input, if (reset) appText(Msg.pc_reset_controls) else appText(Msg.pc_default_binding),
+            if (conflict == null) appText(Msg.pc_reset) else appText(Msg.pc_replace_binding), input.cancelLabel(),
             onConfirm = {
                 if (profile != null && !savingReset) {
                     if (reset) {
@@ -200,19 +203,19 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
         ) {
             if (reset) {
                 Text(deviceLabel)
-                Text("Основные действия и горячие клавиши этого профиля будут восстановлены.")
+                Text(appText(Msg.pc_default_actions_and_shortcuts_will_be))
             } else {
                 if (selectedAction != null) Text(stringResource(selectedAction.label))
                 if (conflict != null) Text(stringResource(R.string.input_conflict, stringResource(conflict.label)))
-                else Text("Будет восстановлена заводская кнопка команды.")
+                else Text(appText(Msg.pc_the_default_button_for_this_action))
             }
         }
         return
     }
     val options = when (page) {
         SettingsPage.HOME -> buildList {
-            add(ControlOption("Текущее управление", icon = R.drawable.ic_context_info) { open(SettingsPage.CURRENT) })
-            add(ControlOption("Изменить стандартные действия", icon = R.drawable.ic_context_rename) { open(SettingsPage.LAYOUT) })
+            add(ControlOption(appText(Msg.pc_current_controls), icon = R.drawable.ic_context_info) { open(SettingsPage.CURRENT) })
+            add(ControlOption(appText(Msg.pc_edit_default_actions), icon = R.drawable.ic_context_rename) { open(SettingsPage.LAYOUT) })
             add(ControlOption(stringResource(R.string.hotkey_settings), icon = R.drawable.ic_input_bolt) {
                 open(SettingsPage.HOTKEYS)
             })
@@ -223,13 +226,13 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                 choose = if (profile == null) null else ({ open(SettingsPage.RESET) })))
         }
         SettingsPage.DEVICE -> buildList {
-            add(ControlOption("Выбирать устройство автоматически", icon = R.drawable.ic_toolbar_settings) {
+            add(ControlOption(appText(Msg.pc_select_device_automatically), icon = R.drawable.ic_toolbar_settings) {
                 selected = null
                 sessionDevice = devices.firstOrNull { it.profile == input.activeProfile } ?: devices.firstOrNull()
                 page = deviceParent
             })
             devices.forEach { connected ->
-                add(ControlOption(connected.name, "Устройство №${connected.deviceId}", icon = R.drawable.ic_context_open_with) {
+                add(ControlOption(connected.name, appText(Msg.pc_device, connected.deviceId), icon = R.drawable.ic_context_open_with) {
                     selected = connected
                     sessionDevice = connected
                     page = deviceParent
@@ -239,7 +242,7 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
         SettingsPage.CURRENT, SettingsPage.LAYOUT, SettingsPage.HOTKEYS -> buildList {
             val readOnly = page == SettingsPage.CURRENT
             if (readOnly) {
-                add(ControlOption(deviceLabel, if (device != null && controller == null) "Устройство отключено" else null))
+                add(ControlOption(deviceLabel, if (device != null && controller == null) appText(Msg.pc_device_disconnected) else null))
             } else {
                 if (controller == null) add(ControlOption(stringResource(R.string.input_no_device)))
                 if (devices.size > 1 || selected != null) {
@@ -253,7 +256,7 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                 if (missing.isNotEmpty()) add(ControlOption(
                     stringResource(R.string.input_required_repair, missing.map { stringResource(it.label) }.joinToString(", "))
                 ))
-                add(ControlOption("Основные действия"))
+                add(ControlOption(appText(Msg.pc_primary_actions)))
                 for (action in standardControlActions) {
                     val label = stringResource(action.label)
                     add(ControlOption(label, bindingName(input.layout, profile, keyboard, action), action.settingsIcon(),
@@ -261,7 +264,7 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                 }
             }
             if (page != SettingsPage.LAYOUT) {
-                add(ControlOption("Дополнительные команды"))
+                add(ControlOption(appText(Msg.pc_additional_actions)))
                 val action = InputAction.OPEN_APP_MENU
                 add(ControlOption(stringResource(action.label), bindingName(input.layout, profile, keyboard, action),
                     action.settingsIcon(), choose = if (readOnly || profile == null) null else ({
@@ -279,10 +282,10 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                         val actionForSlot = input.layout.hotkeyAction(profile, hotkey)
                         val slotLabel = when {
                             actionForSlot != null -> stringResource(actionForSlot.label)
-                            input.layout.hotkeyDisabled(profile, hotkey) -> "Отключено"
-                            else -> "Резерв"
+                            input.layout.hotkeyDisabled(profile, hotkey) -> appText(Msg.pc_disabled)
+                            else -> appText(Msg.pc_reserved)
                         }
-                        val detail = if (blocked && actionForSlot != null) "$slotLabel · заблокировано" else slotLabel
+                        val detail = if (blocked && actionForSlot != null) appText(Msg.pc_blocked, slotLabel) else slotLabel
                         add(ControlOption(hotkey.label, detail, actionForSlot.hotkeySettingsIcon(),
                             choose = if (readOnly || profile == null) null else ({
                                 hotkeyEdit = hotkey; page = SettingsPage.HOTKEY_EDIT
@@ -293,7 +296,7 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
         }
         SettingsPage.EDIT -> buildList {
             if (profile != null && selectedAction != null) {
-                if (controller != null) add(ControlOption("Переназначить", icon = R.drawable.ic_context_rename) {
+                if (controller != null) add(ControlOption(appText(Msg.pc_reassign), icon = R.drawable.ic_context_rename) {
                     input.learn(selectedAction, profile)
                 })
                 if (selectedAction in requiredInputActions) {
@@ -304,7 +307,7 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
                         if (lost.isEmpty()) page = editParent else explainRequired(lost)
                     })
                 }
-                if (controller != null) add(ControlOption("Вернуть стандартное назначение", icon = R.drawable.ic_input_restart) { page = SettingsPage.RESTORE_ONE })
+                if (controller != null) add(ControlOption(appText(Msg.pc_restore_default_binding), icon = R.drawable.ic_input_restart) { page = SettingsPage.RESTORE_ONE })
             }
             add(ControlOption(stringResource(android.R.string.cancel), icon = R.drawable.ic_context_go_to_folder) { page = editParent })
         }
@@ -327,12 +330,12 @@ internal fun InputSettingsScreen(input: AndroidInputAdapter, modifier: Modifier 
 
     val title = when (page) {
         SettingsPage.HOME -> stringResource(R.string.input_settings)
-        SettingsPage.CURRENT -> "Текущее управление"
-        SettingsPage.LAYOUT -> "Изменить стандартные действия"
+        SettingsPage.CURRENT -> appText(Msg.pc_current_controls)
+        SettingsPage.LAYOUT -> appText(Msg.pc_edit_default_actions)
         SettingsPage.DEVICE -> stringResource(R.string.input_choose_device)
         SettingsPage.RESET -> stringResource(R.string.input_reset)
-        SettingsPage.RESTORE_ONE -> "Стандартное назначение"
-        SettingsPage.EDIT -> if (selectedAction != null) stringResource(selectedAction.label) else "Назначение"
+        SettingsPage.RESTORE_ONE -> appText(Msg.pc_default_binding)
+        SettingsPage.EDIT -> if (selectedAction != null) stringResource(selectedAction.label) else appText(Msg.pc_binding)
         SettingsPage.HOTKEYS -> stringResource(R.string.hotkey_settings)
         SettingsPage.HOTKEY_EDIT -> hotkeyEdit?.label ?: stringResource(R.string.hotkey_settings)
     }
@@ -391,7 +394,7 @@ internal fun bindingName(layout: InputLayout, profile: ControllerProfile?, keybo
     return layout.bindingFor(profile, keyboard, action)?.friendlyName() ?: stringResource(R.string.input_unassigned)
 }
 
-internal fun AndroidInputAdapter.cancelLabel(label: String = "Отмена"): String {
+internal fun AndroidInputAdapter.cancelLabel(label: String = appText(Msg.pc_cancel)): String {
     val active = activeInput
     val fallback = devices.firstOrNull { !it.keyboard } ?: devices.firstOrNull()
     val button = layout.bindingFor(active?.profile ?: fallback?.profile,
@@ -403,15 +406,15 @@ internal fun InputBinding.friendlyName(): String {
     if (axis >= 0) {
         val sign = if (direction < 0) "−" else "+"
         return when (axis) {
-            MotionEvent.AXIS_HAT_X -> if (direction < 0) "Крестовина влево" else "Крестовина вправо"
-            MotionEvent.AXIS_HAT_Y -> if (direction < 0) "Крестовина вверх" else "Крестовина вниз"
-            MotionEvent.AXIS_LTRIGGER -> "Левый курок"
-            MotionEvent.AXIS_RTRIGGER -> "Правый курок"
-            MotionEvent.AXIS_X -> "Левый стик по горизонтали $sign"
-            MotionEvent.AXIS_Y -> "Левый стик по вертикали $sign"
-            MotionEvent.AXIS_Z -> "Правый стик по горизонтали $sign"
-            MotionEvent.AXIS_RZ -> "Правый стик по вертикали $sign"
-            else -> "Направление $sign"
+            MotionEvent.AXIS_HAT_X -> if (direction < 0) appText(Msg.pc_d_pad_left) else appText(Msg.pc_d_pad_right)
+            MotionEvent.AXIS_HAT_Y -> if (direction < 0) appText(Msg.pc_d_pad_up) else appText(Msg.pc_d_pad_down)
+            MotionEvent.AXIS_LTRIGGER -> appText(Msg.pc_left_trigger)
+            MotionEvent.AXIS_RTRIGGER -> appText(Msg.pc_right_trigger)
+            MotionEvent.AXIS_X -> appText(Msg.pc_left_stick_horizontal, sign)
+            MotionEvent.AXIS_Y -> appText(Msg.pc_left_stick_vertical, sign)
+            MotionEvent.AXIS_Z -> appText(Msg.pc_right_stick_horizontal, sign)
+            MotionEvent.AXIS_RZ -> appText(Msg.pc_right_stick_vertical, sign)
+            else -> appText(Msg.pc_direction, sign)
         }
     }
     return when (key) {
@@ -419,12 +422,12 @@ internal fun InputBinding.friendlyName(): String {
         KeyEvent.KEYCODE_DPAD_DOWN -> "↓"
         KeyEvent.KEYCODE_DPAD_LEFT -> "←"
         KeyEvent.KEYCODE_DPAD_RIGHT -> "→"
-        KeyEvent.KEYCODE_BUTTON_THUMBL -> "Левый стик"
-        KeyEvent.KEYCODE_BUTTON_THUMBR -> "Правый стик"
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> appText(Msg.pc_left_stick)
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> appText(Msg.pc_right_stick)
         KeyEvent.KEYCODE_PAGE_UP -> "Page Up"
         KeyEvent.KEYCODE_PAGE_DOWN -> "Page Down"
         KeyEvent.KEYCODE_ESCAPE -> "Esc"
-        KeyEvent.KEYCODE_SPACE -> "Пробел"
+        KeyEvent.KEYCODE_SPACE -> appText(Msg.pc_space)
         else -> KeyEvent.keyCodeToString(key).removePrefix("KEYCODE_").removePrefix("BUTTON_").replace('_', ' ')
     }
 }

@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
@@ -24,24 +27,24 @@ internal class PrivilegedWriter {
             .use {
                 val absolute = if (mode == ReadMode.ADB) "/storage/emulated/0/Android/" else "/"
                 if (Os.readlink("/proc/self/fd/${it.fd}") != absolute + q.folder.joinToString("/"))
-                    throw Refusal("Защита ПокКома: путь каталога не подтверждён")
+                    throw Refusal(appText(Msg.pc_pocket_commander_unverified_folder_path))
                 runRequest(it, q)
             }
         packet { writeByte(0); result.put(this) }
     } catch (e: ErrnoException) {
         when (e.errno) {
             EEXIST -> packet { writeByte(1) }
-            EACCES, EPERM -> errorReply("Система отказала в доступе (errno ${e.errno})")
-            EROFS -> errorReply("Файловая система доступна только для чтения")
-            ENOSPC -> errorReply("Недостаточно места")
-            else -> errorReply("Ошибка файловой системы (errno ${e.errno})")
+            EACCES, EPERM -> errorReply(appText(Msg.pc_system_denied_access_errno, e.errno))
+            EROFS -> errorReply(appText(Msg.pc_file_system_is_read_only))
+            ENOSPC -> errorReply(appText(Msg.pc_not_enough_space))
+            else -> errorReply(appText(Msg.pc_file_system_error_errno, e.errno))
         }
     } catch (e: Refusal) {
         errorReply(e.reason)
     } catch (_: SecurityException) {
-        errorReply("Нет доступа к объекту или не подтверждена его идентичность")
+        errorReply(appText(Msg.pc_access_denied_or_item_identity_unverified))
     } catch (_: Exception) {
-        errorReply("Объект изменился или безопасная запись с сохранением атрибутов невозможна")
+        errorReply(appText(Msg.pc_item_changed_or_cannot_be_written))
     }
 
     private class Refusal(val reason: String) : Exception()
@@ -51,7 +54,7 @@ internal class PrivilegedWriter {
         val s = Os.fstat(fd.fileDescriptor)
         require(S_ISDIR(s.st_mode) || S_ISREG(s.st_mode) && s.st_nlink == 1L)
         val label = String(Os.getxattr("/proc/self/fd/${fd.fd}", "security.selinux")).trimEnd('\u0000')
-        if (label.isBlank() || s.st_ino <= 0) throw Refusal("Защита ПокКома: не подтверждены SELinux или inode")
+        if (label.isBlank() || s.st_ino <= 0) throw Refusal(appText(Msg.pc_pocket_commander_selinux_context_or_inode))
         return WriteStamp(s.st_dev, s.st_ino, s.st_uid, s.st_gid, s.st_mode, label, s.st_size, s.st_mtime)
     }
 
@@ -83,8 +86,8 @@ internal class PrivilegedWriter {
     private fun runRequest(dir: ParcelFileDescriptor, q: WriteRequest): WriteStamp {
         val parent = stamp(dir)
         val base = "/proc/self/fd/${dir.fd}"
-        if (!S_ISDIR(parent.mode)) throw Refusal("Назначение не является каталогом")
-        if (!Os.access(base, W_OK or X_OK)) throw Refusal("Система не разрешила запись в каталог")
+        if (!S_ISDIR(parent.mode)) throw Refusal(appText(Msg.pc_destination_is_not_a_folder))
+        if (!Os.access(base, W_OK or X_OK)) throw Refusal(appText(Msg.pc_system_denied_write_access_to_folder))
         require(q.parent?.sameNode(parent) ?: (q.op == WriteOp.PROBE))
         if (q.op == WriteOp.PROBE) return parent
         fun child(name: String): String {
@@ -95,7 +98,7 @@ internal class PrivilegedWriter {
         val path = child(q.name)
         val key = q.folder + q.name
         fun validateChild(s: WriteStamp) {
-            s.emulatedChildMismatch(parent, S_ISDIR(s.mode))?.let { throw Refusal("Защита ПокКома: $it") }
+            s.emulatedChildMismatch(parent, S_ISDIR(s.mode))?.let { throw Refusal(appText(Msg.pc_pocket_commander, it)) }
         }
         if (q.op == WriteOp.INSPECT) return inspect(path).also(::validateChild)
         if (q.op == WriteOp.REMOVE) {
@@ -103,7 +106,7 @@ internal class PrivilegedWriter {
             validateChild(expected)
             val actual = inspect(path)
             if (actual != expected || !stamp(dir).sameNode(parent))
-                throw Refusal("Объект изменился перед удалением")
+                throw Refusal(appText(Msg.pc_item_changed_before_deletion))
             // Never recurse in the service. Only an empty directory or a single checked file.
             Os.remove(path)
             return actual
@@ -117,7 +120,7 @@ internal class PrivilegedWriter {
                     inspect(path)
                 } else open(path, O_CREAT or O_EXCL or O_WRONLY).use(::stamp)
                 created.emulatedChildMismatch(parent, directory)?.let { reason ->
-                    throw Refusal("Защита ПокКома: $reason")
+                    throw Refusal(appText(Msg.pc_pocket_commander, reason))
                 }
                 owned[key] = created
                 return created
@@ -128,7 +131,7 @@ internal class PrivilegedWriter {
                 val tempKey = q.folder + q.temporary
                 val staged = requireNotNull(owned[tempKey])
                 validateChild(old)
-                old.replacementMismatch(staged)?.let { throw Refusal("Замена запрещена: различается $it") }
+                old.replacementMismatch(staged)?.let { throw Refusal(appText(Msg.pc_replacement_blocked_attribute_mismatch, it)) }
                 require(q.payload.size == 64 && S_ISREG(old.mode) && old.ino != staged.ino && key !in owned)
                 if (q.op == WriteOp.VERIFY) {
                     verify(temp, staged, q.payload.copyOfRange(32, 64))

@@ -1,5 +1,10 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+import com.famicombro.pocketcommander.AppLanguage
+import com.famicombro.pocketcommander.AppLanguageSettings
+
 import android.Manifest
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
@@ -107,20 +112,21 @@ internal fun FileManagerScreen(
 ) {
     val stateHolder = rememberSaveableStateHolder()
     val context = LocalContext.current.applicationContext
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val favorites = remember(context) { FavoriteFolders.get(context) }
     val favoriteAccess = remember(context) { FavoriteAccess(context) }
     fun addFavorite(folder: BrowserLocation) {
         scope.launch {
-            val title = context.getString(R.string.favorite_folders)
+            val title = resources.getString(R.string.favorite_folders)
             try {
-                if (favoriteAccess.add(favorites, folder, context.getString(R.string.browser_private))) {
-                    browser.operations.notifySuccess(title, context.getString(R.string.favorite_added))
-                } else browser.operations.notifyFailure(title, context.getString(R.string.favorite_duplicate))
+                if (favoriteAccess.add(favorites, folder, resources.getString(R.string.browser_private))) {
+                    browser.operations.notifySuccess(title, resources.getString(R.string.favorite_added))
+                } else browser.operations.notifyFailure(title, resources.getString(R.string.favorite_duplicate))
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                browser.operations.notifyFailure(title, context.getString(R.string.favorite_unavailable))
+                browser.operations.notifyFailure(title, resources.getString(R.string.favorite_unavailable))
             }
         }
     }
@@ -169,7 +175,7 @@ private fun FileExplorerContent(
     val access = remember(context) { SharedStorageAccess(context) }
     val operationStorage = remember(context) { OperationStorage(context) }
     val favoriteAccess = remember(context) { FavoriteAccess(context) }
-    val homeCatalog = remember(context) { HomeCatalog(context, favoriteAccess) }
+    val homeCatalog = remember(favoriteAccess) { HomeCatalog(favoriteAccess) }
     val operations = browser.operations
     val operationScope = rememberCoroutineScope()
     val state by browser.state.collectAsState()
@@ -255,7 +261,7 @@ private fun FileExplorerContent(
             request.settingsReturned(allowed)
             if (!allowed) {
                 operations.close()
-                operations.notifyFailure("Установка APK", "Android не разрешил установку из Pocket Commander.")
+                operations.notifyFailure(appText(Msg.pc_install_apk), appText(Msg.pc_android_denied_installation_from_pocket_commander))
             }
         }
     }
@@ -267,10 +273,10 @@ private fun FileExplorerContent(
                 apkSettings.launch(apkPermissionSettingsIntent(context))
             } catch (_: ActivityNotFoundException) {
                 operations.close()
-                operations.notifyFailure("Установка APK", "На устройстве недоступны настройки разрешения установки.")
+                operations.notifyFailure(appText(Msg.pc_install_apk), appText(Msg.pc_install_permission_settings_are_unavailable_on))
             } catch (_: SecurityException) {
                 operations.close()
-                operations.notifyFailure("Установка APK", "Android заблокировал открытие настроек установки.")
+                operations.notifyFailure(appText(Msg.pc_install_apk), appText(Msg.pc_android_blocked_access_to_installation_settings))
             }
         } else {
             request.continueInstall()
@@ -299,10 +305,10 @@ private fun FileExplorerContent(
             throw error
         } catch (_: ActivityNotFoundException) {
             operations.close()
-            operations.notifyFailure("Установка APK", "Системный установщик Android недоступен.")
+            operations.notifyFailure(appText(Msg.pc_install_apk), appText(Msg.pc_android_package_installer_unavailable))
         } catch (_: Exception) {
             operations.close()
-            operations.notifyFailure("Установка APK", "APK изменился, недоступен или Android отказал в доступе.")
+            operations.notifyFailure(appText(Msg.pc_install_apk), appText(Msg.pc_apk_changed_unavailable_or_access_denied))
         }
     }
 
@@ -391,8 +397,8 @@ private fun FileExplorerContent(
         }
         onDispose { if (receiver != null) context.unregisterReceiver(receiver) }
     }
-    var homeEntries by remember { mutableStateOf<List<HomeEntry>>(emptyList()) }
-    LaunchedEffect(showingHome, state.volumes, state.volumeStatus, favoriteEntries, mountRevision) {
+    var homeEntries by remember(homeCatalog) { mutableStateOf<List<HomeEntry>>(emptyList()) }
+    LaunchedEffect(homeCatalog, showingHome, state.volumes, state.volumeStatus, favoriteEntries, mountRevision) {
         if (showingHome && !practice) homeEntries = homeCatalog.entries(state.volumes, favoriteEntries)
     }
     fun searchScopes() = searchScopeOptions(
@@ -486,7 +492,7 @@ private fun FileExplorerContent(
         val parent = menu
         menuTrail = if (nested && parent != null) menuTrail + listOf(parent.ordinal, cursor)
         else emptyList()
-        changeMenu(page, 0)
+        changeMenu(page, if (page == MenuPage.LANGUAGE) AppLanguageSettings.current.ordinal else 0)
     }
 
     fun closeOrBack() {
@@ -695,9 +701,9 @@ private fun FileExplorerContent(
             } catch (error: CancellationException) {
                 throw error
             } catch (_: ActivityNotFoundException) {
-                operations.notifyFailure("Открытие файла", "Нет подходящего приложения.")
+                operations.notifyFailure(appText(Msg.pc_open_file), appText(Msg.pc_no_compatible_app_found))
             } catch (_: Exception) {
-                operations.notifyFailure("Открытие файла", "Файл недоступен или Android отказал в доступе.")
+                operations.notifyFailure(appText(Msg.pc_open_file), appText(Msg.pc_file_unavailable_or_access_denied_by))
             }
         }
     }
@@ -727,6 +733,14 @@ private fun FileExplorerContent(
         }
         if (choosingFolder) {
             browser.openEntry(id, entry)
+            return
+        }
+        if (practice && entry is PanelEntry.File && entry.item.isDirectory) {
+            val panel = browser.state.value.panel(id)
+            val parent = panel.location as? BrowserLocation.Private ?: return
+            if (panel.files.any { it.resource.id == entry.item.resource.id }) {
+                browser.navigate(id, parent.copy(segments = parent.segments + entry.item.resource.id.substringAfterLast('/')))
+            }
             return
         }
         if (entry is PanelEntry.File && !entry.item.isDirectory) {
@@ -762,7 +776,7 @@ private fun FileExplorerContent(
         val destination = browser.operationDestination(other)
         if ((destination as? BrowserLocation.Shared)?.volume?.readOnly == true) {
             operations.notifyFailure(resources.getString(if (move) R.string.hotkey_quick_move else R.string.hotkey_quick_copy),
-                "Каталог соседней панели доступен только для чтения.")
+                appText(Msg.pc_the_other_panel_is_read_only))
             return
         }
         browser.transfer(operationStorage, sources, destination, move, sourcePanel = id)
@@ -773,25 +787,25 @@ private fun FileExplorerContent(
         when (command) {
             ContextCommand.PASTE -> {
                 val buffer = operations.buffer
-                if (buffer == null) operations.notifyFailure(label, "Файловый буфер пуст.")
+                if (buffer == null) operations.notifyFailure(label, appText(Msg.pc_file_clipboard_is_empty))
                 else browser.transfer(operationStorage, buffer.items, directory,
                     move = buffer.move, useBuffer = true, sourcePanel = buffer.sourcePanel)
             }
             ContextCommand.CREATE_FOLDER -> {
-                if (directory == null) operations.notifyFailure(label, "Каталог недоступен для записи.")
+                if (directory == null) operations.notifyFailure(label, appText(Msg.pc_folder_is_not_writable))
                 else operations.editName(id, directory)
             }
             ContextCommand.RENAME -> {
                 val source = items.singleOrNull()
-                if (source == null) operations.notifyFailure(label, "Выберите один файл или папку.")
+                if (source == null) operations.notifyFailure(label, appText(Msg.pc_select_one_file_or_folder))
                 else operations.editName(id, source.parent, source)
             }
             ContextCommand.DELETE -> {
-                if (items.isEmpty()) operations.notifyFailure(label, "Выберите файл или папку.")
+                if (items.isEmpty()) operations.notifyFailure(label, appText(Msg.pc_select_a_file_or_folder))
                 else operations.confirm(items)
             }
             ContextCommand.PROPERTIES -> {
-                if (items.isEmpty()) operations.message(label, "Выберите файл или папку.")
+                if (items.isEmpty()) operations.message(label, appText(Msg.pc_select_a_file_or_folder))
                 else browser.properties(operationStorage, items)
             }
             else -> Unit
@@ -928,8 +942,8 @@ private fun FileExplorerContent(
             val group = if (search == null) contextItems else contextItems.withoutSelectedDescendants()
             val label = resources.getString(choice.command.label)
             if (choice.command != ContextCommand.PASTE && contextItems.isEmpty()) {
-                if (choice.command == ContextCommand.PROPERTIES) operations.message(label, "Выберите файл или папку.")
-                else operations.notifyFailure(label, "Выберите файл или папку.")
+                if (choice.command == ContextCommand.PROPERTIES) operations.message(label, appText(Msg.pc_select_a_file_or_folder))
+                else operations.notifyFailure(label, appText(Msg.pc_select_a_file_or_folder))
                 return
             }
             when (choice.command) {
@@ -939,7 +953,7 @@ private fun FileExplorerContent(
                         quickTransfer(contextPanel, group, move)
                     } else {
                         operations.stage(group, move, contextPanel)
-                        Toast.makeText(context, "В буфере: ${group.size}", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, appText(Msg.pc_on_clipboard, group.size), Toast.LENGTH_SHORT).show()
                     }
                 }
                 ContextCommand.PASTE, ContextCommand.PROPERTIES ->
@@ -959,10 +973,10 @@ private fun FileExplorerContent(
     fun reportBlockedQuickCopy(menu: ContextMenuState) {
         val target = contextDestination() as? BrowserLocation.Adb ?: return
         val reason = when {
-            target.mode !in writing -> "Запись выключена. Проверьте раздел «Расширенный доступ»."
+            target.mode !in writing -> appText(Msg.pc_writing_disabled_check_advanced_access)
             !writePermits.canWriteIn(target.mode, target.parts) ->
-                "Запись разрешена только в Android/data/пакет/files на основном томе."
-            else -> "Проверка доступности копирования ещё не завершена."
+                appText(Msg.pc_writing_is_allowed_only_in_android_detail)
+            else -> appText(Msg.pc_still_checking_whether_copying_is_available)
         }
         operations.notifyFailure(resources.getString(R.string.hotkey_quick_copy), reason)
     }
@@ -1015,7 +1029,7 @@ private fun FileExplorerContent(
             else {
                 contextMenu = latest.updateAccess(current.session, ContextAccess())
                 contextAccessRevision++
-                operations.notifyFailure(resources.getString(choice.command.label), "Действие больше недоступно.")
+                operations.notifyFailure(resources.getString(choice.command.label), appText(Msg.pc_action_no_longer_available))
             }
         }
     }
@@ -1297,6 +1311,7 @@ private fun FileExplorerContent(
                     add(MenuChoice(R.string.input_settings) { input.show(InputMode.SETTINGS) })
                 }
                 add(MenuChoice(R.string.browser_display) { show(MenuPage.DISPLAY, nested = true) })
+                if (!practice) add(MenuChoice(R.string.language) { show(MenuPage.LANGUAGE, nested = true) })
                 if (!practice) {
                     add(MenuChoice(R.string.extended_access) {
                         AdbSession.refresh()
@@ -1306,6 +1321,12 @@ private fun FileExplorerContent(
                         (Build.VERSION.SDK_INT < 30 && snapshot.access == SharedAccessStatus.ALLOWED &&
                             ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED))
                         add(MenuChoice(R.string.browser_other) { show(MenuPage.OTHER, nested = true) })
+                }
+            }
+            MenuPage.LANGUAGE -> AppLanguage.entries.map { language ->
+                MenuChoice(language.title, selected = AppLanguageSettings.current == language) {
+                    AppLanguageSettings.select(context, language)
+                    closeOrBack()
                 }
             }
             MenuPage.OTHER -> buildList {
@@ -1869,6 +1890,8 @@ private fun FileExplorerContent(
                             stringResource(item.title), item.icon, focused = navigation.accepts(index),
                             modifier = if (favorite) Modifier.focusRequester(favoriteFocus) else Modifier,
                             detail = item.detail?.let { stringResource(it) },
+                            trailing = if (item.title == R.string.language) stringResource(AppLanguageSettings.current.title) else null,
+                            singleChoice = page == MenuPage.LANGUAGE,
                             checked = item.selected.takeIf { item.toggle }, selected = item.selected,
                             onChoose = { cursor = index; item.choose() }
                         )
@@ -1892,6 +1915,7 @@ private fun FileExplorerContent(
                                     id = id,
                                     state = state.panel(id),
                                     active = state.active == id,
+                                    practice = practice,
                                     entries = rows.read(id, state, homeEntries),
                                     volumes = state.volumes,
                                     volumeStatus = state.volumeStatus,
@@ -1965,7 +1989,7 @@ private fun FileExplorerContent(
             BrowserContextMenu(
                 current,
                 bufferLabel = operations.buffer?.let {
-                    "Буфер: ${it.items.size} · ${if (it.move) "перемещение" else "копирование"}"
+                    appText(if (it.move) Msg.clipboard_move else Msg.clipboard_copy, it.items.size)
                 },
                 quickBinding = quickBinding,
                 interactive = interactive,
@@ -2024,10 +2048,10 @@ private fun FileExplorerContent(
             FileConflictScreen(conflict, input, operations::close) { reportList(BrowserList.CONFLICT, it) }
         } else if (operationDialog is FileOperationDialog.Name && operationDialog.pendingExtension != null) {
             ConfirmationOverlayFrame {
-                ConfirmationContent("Изменить расширение?", "Переименовать", input.cancelLabel(),
+                ConfirmationContent(appText(Msg.pc_change_extension), appText(Msg.pc_rename), input.cancelLabel(),
                     operations.confirmFocused, { finishExtensionChange(operationDialog, true) },
                     { finishExtensionChange(operationDialog, false) }, revealFocused = true) {
-                    Text("Расширение файла изменится.")
+                    Text(appText(Msg.pc_the_file_extension_will_change))
                     Text(operationDialog.pendingExtension.orEmpty())
                 }
             }
@@ -2043,13 +2067,13 @@ private fun FileExplorerContent(
                     operationDialog.value = it
                 },
                 error = operationDialog.error,
-                confirmLabel = "Подтвердить",
+                confirmLabel = appText(Msg.pc_confirm),
                 cancelLabel = input.cancelLabel(),
                 onConfirm = { browser.submitName(operationStorage, operationDialog) },
                 onCancel = operations::close,
                 submitting = operationDialog.submitting,
                 navigation = operationDialog.navigation,
-                fieldLabel = "Имя",
+                fieldLabel = appText(Msg.pc_name_detail),
                 input = input
             )
         }
@@ -2058,7 +2082,7 @@ private fun FileExplorerContent(
             (conflict != null && (it as? FileOperationDialog.Running)?.let { running -> running.asking || running.cancelling } != true)
         }, PocketMotion.Dialog) { displayed, _ ->
             FileOperationOverlay(displayed, operations, operations.confirmFocused, ::confirmDelete, ::advanceApkInstall,
-                input.cancelLabel(), input.cancelLabel("Продолжить"), input::stopRepeating)
+                input.cancelLabel(), input.cancelLabel(appText(Msg.pc_continue)), input::stopRepeating)
         }
         if (zipDestination != null && operationDialog == null) {
             ZipDestinationScreen(zipDestination,
@@ -2073,10 +2097,10 @@ private fun FileExplorerContent(
         }
         PocketOverlay(favoriteRemoval, PocketMotion.Dialog) { targets, _ ->
             ConfirmationOverlayFrame {
-                ConfirmationContent("Удалить из избранного?", stringResource(R.string.favorite_remove),
+                ConfirmationContent(appText(Msg.pc_remove_from_favorites), stringResource(R.string.favorite_remove),
                     input.cancelLabel(), removeFavoriteFocused, { finishFavoriteRemoval(true) },
                     { finishFavoriteRemoval(false) }, revealFocused = true) {
-                    Text("Записей к удалению: ${targets.size}. Папки и файлы останутся на месте.")
+                    Text(appText(Msg.pc_favorites_to_remove_files_and_folders, targets.size))
                 }
             }
         }
@@ -2103,7 +2127,7 @@ private fun FileExplorerContent(
                 ConfirmationContent(stringResource(R.string.first_access_title), stringResource(R.string.first_access_grant),
                     input.cancelLabel(stringResource(R.string.first_access_later)), grantFocused,
                     { finishPermissionPrompt(true) }, { finishPermissionPrompt(false) }, revealFocused = true) {
-                    Text("Разрешение нужно для доступа к общим накопителям.")
+                    Text(appText(Msg.pc_permission_is_required_to_access_shared))
                 }
             }
         }
@@ -2116,6 +2140,7 @@ private data class MenuChoice(
 )
 
 private fun browserMenuIcon(title: Int): Int = when (title) {
+    R.string.language, R.string.language_ru, R.string.language_en -> R.drawable.ic_language
     R.string.extended_access -> R.drawable.ic_access_shield
     R.string.shizuku_title -> R.drawable.ic_access_link
     R.string.root_title -> R.drawable.ic_access_lock
@@ -2163,7 +2188,8 @@ private enum class MenuPage(val title: Int) {
     SORT(R.string.browser_display_sort),
     EXTENDED(R.string.extended_access),
     SHIZUKU(R.string.shizuku_title),
-    ROOT(R.string.root_title)
+    ROOT(R.string.root_title),
+    LANGUAGE(R.string.language)
 }
 
 private val rootFolders = listOf(

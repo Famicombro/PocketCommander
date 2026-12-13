@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -107,5 +110,5 @@ internal object RootSession {
     }
 
     fun reader(): RootReader = current?.also { it.checkSession() }
-        ?: throw SecurityException("Подключите Root в расширенном доступе")
+        ?: throw SecurityException(appText(Msg.pc_connect_to_root_in_advanced_access))
 }

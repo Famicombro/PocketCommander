@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
@@ -66,8 +69,8 @@ internal object PrivilegedFiles {
         } catch (e: Exception) {
             current.close()
             if (e is android.system.ErrnoException && e.errno == OsConstants.ENOENT)
-                throw java.io.FileNotFoundException("Объект отсутствует")
-            throw SecurityException("Объект изменился или недоступен")
+                throw java.io.FileNotFoundException(appText(Msg.pc_item_not_found))
+            throw SecurityException(appText(Msg.pc_item_changed_or_unavailable))
         }
     }
 

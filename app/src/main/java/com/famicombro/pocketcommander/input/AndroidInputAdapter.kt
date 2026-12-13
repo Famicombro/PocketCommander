@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.input
 
+import com.famicombro.pocketcommander.R.string as Msg
+
 import android.content.Context
 import android.hardware.input.InputManager
 import android.os.Handler
@@ -19,7 +21,13 @@ import kotlinx.coroutines.withContext
 internal data class ConnectedController(val profile: ControllerProfile, val name: String, val deviceId: Int, val keyboard: Boolean = false)
 internal data class ActiveInput(val deviceId: Int, val profile: ControllerProfile, val keyboard: Boolean)
 
-internal data class DiagnosticEvent(val id: Long, val details: String, val actions: List<InputAction>)
+private class DiagnosticLines(val lines: List<DiagnosticText>, val separator: String) {
+    override fun toString() = lines.joinToString(separator)
+}
+
+internal class DiagnosticEvent(val id: Long, private val message: DiagnosticText, val actions: List<InputAction>) {
+    val details get() = message.toString().trimEnd()
+}
 internal data class DiagnosticKeyPress(val binding: InputBinding, val action: InputAction?, val hotkey: HotkeyAction?)
 
 internal class AndroidInputAdapter(
@@ -274,7 +282,7 @@ internal class AndroidInputAdapter(
     fun observeSystemBack() {
         cancelSelectionTimer()
         traceEvent { "Android Back callback" }
-        if (mode == InputMode.DIAGNOSTICS) log("Android Back callback", emptyList())
+        if (mode == InputMode.DIAGNOSTICS) log(DiagnosticText(Msg.diag_back), emptyList())
     }
 
     fun clearDiagnostics() {
@@ -369,15 +377,13 @@ internal class AndroidInputAdapter(
         }
         if (recording) {
             log(
-                "KeyEvent @${event.eventTime} · ${device?.description(event.deviceId) ?: "Device ID ${event.deviceId}"}\n" +
-                    "${KeyEvent.keyCodeToString(event.keyCode)} (${event.keyCode}) · ScanCode ${event.scanCode}" +
-                    " · Source 0x${event.source.toString(16)}\n" +
-                    "Action $actionName (${event.action}) · RepeatCount ${event.repeatCount}" +
-                    " · Pressed: ${if (down) "yes" else if (up) "no" else "—"}" +
-                    "\nDefault: ${InputLayout().action(profile, binding, keyboard)?.name ?: "—"}" +
-                    " · Profile override: ${profile?.let { router.layout.overrides(it).isNotEmpty() } == true}" +
-                    "\nRoute: ${if (textFocused && !eligible) "text focus" else result.reason}" +
-                    " · ${if (result.consumed || handledBackAlias) "consumed" else "delegated"}",
+                DiagnosticText(Msg.diag_key, event.eventTime, device?.description(event.deviceId) ?: DiagnosticText(Msg.diag_id, event.deviceId),
+                    KeyEvent.keyCodeToString(event.keyCode), event.keyCode, event.scanCode, event.source.toString(16),
+                    actionName, event.action, event.repeatCount, if (down) DiagnosticText(Msg.diag_yes) else if (up) DiagnosticText(Msg.diag_no) else "—",
+                    InputLayout().action(profile, binding, keyboard)?.let { DiagnosticText(it.label) } ?: "—",
+                    DiagnosticText(if (profile?.let { router.layout.overrides(it).isNotEmpty() } == true) Msg.diag_yes else Msg.diag_no),
+                    if (textFocused && !eligible) DiagnosticText(Msg.diag_editor) else result.reason,
+                    DiagnosticText(if (result.consumed || handledBackAlias) Msg.diag_consumed else Msg.diag_delegated)),
                 listOfNotNull(result.action), localDiagnostic
             )
         }
@@ -399,10 +405,10 @@ internal class AndroidInputAdapter(
         val profile = device.profile()
         val transitions = mutableListOf<InputPress>()
         val actions = linkedSetOf<InputAction>()
-        val reasons = linkedSetOf<String>()
+        val reasons = mutableListOf<DiagnosticText>()
         val localDiagnostic = mode == InputMode.DIAGNOSTICS
         val recording = localDiagnostic || trace.enabled
-        val axisReport = if (recording) StringBuilder() else null
+        val axisReport = if (recording) mutableListOf<DiagnosticText>() else null
         val captureAtStart = captureCanStart() && event.eventTime >= captureStartedAt
         var consumed = mode == InputMode.DIAGNOSTICS || mode == InputMode.LEARNING
         for (axis in supportedAxes) {
@@ -450,8 +456,9 @@ internal class AndroidInputAdapter(
                 router.layout.action(profile, binding)?.let(actions::add)
             }
             consumed = key in consumedAxes || consumed
-            axisReport?.appendLine(
-                "${MotionEvent.axisToString(axis)} = $value [${range.min}, ${range.max}], flat ${range.flat}, normalized $normalized, direction $previous -> $direction, awaiting neutral ${latch.awaitingNeutral}"
+            axisReport?.add(
+                DiagnosticText(Msg.diag_axis, MotionEvent.axisToString(axis), value, range.min, range.max, range.flat,
+                    normalized, previous, direction, DiagnosticText(if (latch.awaitingNeutral) Msg.diag_yes else Msg.diag_no))
             )
         }
         if (candidate == null && !ambiguous) {
@@ -460,8 +467,9 @@ internal class AndroidInputAdapter(
         }
         if (axisReport != null) {
             log(
-                "MotionEvent @${event.eventTime} · ${device.description(event.deviceId)}\n" +
-                    "Source 0x${event.source.toString(16)} · Action ${MotionEvent.actionToString(event.action)}\n$axisReport${reasons.joinToString()} · ${if (consumed) "consumed" else "delegated"}",
+                DiagnosticText(Msg.diag_motion, event.eventTime, device.description(event.deviceId),
+                    event.source.toString(16), MotionEvent.actionToString(event.action), DiagnosticLines(axisReport, "\n"),
+                    DiagnosticLines(reasons, ", "), DiagnosticText(if (consumed) Msg.diag_consumed else Msg.diag_delegated)),
                 actions.toList(), localDiagnostic
             )
         }
@@ -480,10 +488,10 @@ internal class AndroidInputAdapter(
         captureReady = captureCanStart()
     }
 
-    private fun log(text: String, actions: List<InputAction>, keepLocal: Boolean = mode == InputMode.DIAGNOSTICS) {
+    private fun log(text: DiagnosticText, actions: List<InputAction>, keepLocal: Boolean = mode == InputMode.DIAGNOSTICS) {
         traceEvent { "$text · actions ${actions.joinToString()}" }
         if (!keepLocal) return
-        diagnostics = (diagnostics + DiagnosticEvent(++diagnosticSequence, text.trimEnd(), actions)).takeLast(48)
+        diagnostics = (diagnostics + DiagnosticEvent(++diagnosticSequence, text, actions)).takeLast(48)
     }
 
     private fun scheduleRepeat() {
@@ -557,10 +565,9 @@ internal class AndroidInputAdapter(
     private fun InputDevice.profile(): ControllerProfile? =
         descriptor.takeIf { it.isNotBlank() }?.let { ControllerProfile(it, vendorId, productId) }
 
-    private fun InputDevice.description(id: Int): String =
-        "$name · Descriptor $descriptor · Device ID $id" +
-            " · Vendor ID ${vendorId.takeIf { it != 0 } ?: "—"}" +
-            " · Product ID ${productId.takeIf { it != 0 } ?: "—"} · Device sources 0x${sources.toString(16)}"
+    private fun InputDevice.description(id: Int): DiagnosticText =
+        DiagnosticText(Msg.diag_device, name, descriptor, id, vendorId.takeIf { it != 0 } ?: "—",
+            productId.takeIf { it != 0 } ?: "—", sources.toString(16))
 }
 
 internal fun normalizeAxis(axis: Int, value: Float, min: Float, max: Float, flat: Float): Float {

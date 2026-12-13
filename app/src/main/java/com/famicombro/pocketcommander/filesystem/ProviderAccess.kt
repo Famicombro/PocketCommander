@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -170,5 +173,5 @@ internal enum class Relation { SAME, DESCENDANT, DISTINCT, UNKNOWN }
 
 internal fun OperationNode.requireSeparate(other: OperationNode) {
     if (address.relation(other.address) != Relation.DISTINCT)
-        throw IOException("Не удалось исключить пересечение источника и назначения")
+        throw IOException(appText(Msg.pc_source_and_destination_may_overlap))
 }

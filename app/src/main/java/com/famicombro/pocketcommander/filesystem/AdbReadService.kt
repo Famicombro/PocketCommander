@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.content.Context
 import android.os.Binder
 import android.os.ParcelFileDescriptor
@@ -27,7 +30,7 @@ class AdbReadService(context: Context) : IReadStorage.Stub() {
     override fun uid(): Int {
         val uid = Process.myUid()
         if (uid !in listOf(0, 2000) || Binder.getCallingUid() != owner || owner !in 10000..19999)
-            throw SecurityException("Недоступный режим Shizuku")
+            throw SecurityException(appText(Msg.pc_shizuku_mode_unavailable))
         return uid
     }
 
@@ -38,7 +41,7 @@ class AdbReadService(context: Context) : IReadStorage.Stub() {
     } catch (_: java.io.FileNotFoundException) {
         throw IllegalStateException(MISSING_ENTRY)
     } catch (_: Exception) {
-        throw SecurityException("Объект изменился или недоступен")
+        throw SecurityException(appText(Msg.pc_item_changed_or_unavailable))
     }
 
     override fun read(parts: Array<String>, device: Long, inode: Long): ParcelFileDescriptor {
@@ -61,7 +64,7 @@ class AdbReadService(context: Context) : IReadStorage.Stub() {
                        send: (ParcelFileDescriptor, DataOutputStream) -> Unit): ParcelFileDescriptor {
         val pipe = try { ParcelFileDescriptor.createReliablePipe() } catch (_: Exception) {
             source.close()
-            throw IllegalStateException("Нет канала чтения")
+            throw IllegalStateException(appText(Msg.pc_no_read_channel))
         }
         try {
             workers.execute {
@@ -73,13 +76,13 @@ class AdbReadService(context: Context) : IReadStorage.Stub() {
                     }
                     pipe[1].close()
                 } catch (_: Exception) {
-                    runCatching { pipe[1].closeWithError("Ошибка чтения") }
+                    runCatching { pipe[1].closeWithError(appText(Msg.pc_read_error)) }
                 }
             }
         } catch (_: Exception) {
             source.close()
             pipe.forEach { it.close() }
-            throw IllegalStateException("Служба занята")
+            throw IllegalStateException(appText(Msg.pc_service_busy))
         }
         return pipe[0]
     }

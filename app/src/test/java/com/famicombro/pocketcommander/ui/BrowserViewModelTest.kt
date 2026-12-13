@@ -1,6 +1,8 @@
 package com.famicombro.pocketcommander.ui
 
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
+import com.famicombro.pocketcommander.AppLanguage
+import com.famicombro.pocketcommander.LanguageSelection
 import com.famicombro.pocketcommander.filesystem.SharedVolume
 import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.model.FileItem
@@ -53,6 +55,44 @@ class BrowserViewModelTest {
         val settled = position.copy(offset = 1)
         browser.rememberPosition(first, root, restored.first.request, settled)
         assertEquals(settled, browser.state.value.first.visit?.position)
+    }
+
+    @Test
+    fun languageChangeKeepsBothPanelsTheirHistoryAndClipboardWithoutReloading() = runBlocking {
+        var reads = 0
+        val model = BrowserViewModel(
+            readDirectory = { reads++; Result.success(listOf(item("a"), item("b"))) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true }, testScope = this
+        )
+        val language = LanguageSelection("ru", "en") {}
+        for (panel in listOf(first, second)) {
+            model.navigate(panel, BrowserLocation.Private())
+            yield()
+            val folder = BrowserLocation.Private(listOf(panel.name))
+            model.navigate(panel, folder)
+            yield()
+            model.setCursor(panel, "file:b")
+            model.toggleSelection(panel, PanelEntry.File(item("a")))
+            model.rememberPosition(panel, folder, model.state.value.panel(panel).request, ListPosition("file:a", 8))
+        }
+        model.activate(second)
+        model.operations.stage(listOf(OperationSource(model.state.value.first.location!!, item("a"))), false, first)
+        val before = model.state.value
+        val buffer = requireNotNull(model.operations.buffer)
+        val readCount = reads
+        language.select(AppLanguage.EN)
+        yield()
+        assertEquals(AppLanguage.EN, language.current)
+        assertSame(before, model.state.value)
+        assertSame(buffer, model.operations.buffer)
+        assertEquals(readCount, reads)
+        for (panel in listOf(first, second)) {
+            val state = model.state.value.panel(panel)
+            assertTrue(state.history.isNotEmpty())
+            assertEquals(ListPosition("file:a", 8), model.panelPosition(panel, state))
+        }
     }
 
     @Test

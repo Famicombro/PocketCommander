@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import com.famicombro.pocketcommander.model.FileItem
 import com.famicombro.pocketcommander.model.LocalResource
 import kotlinx.coroutines.currentCoroutineContext
@@ -76,10 +79,10 @@ internal object ZipArchive : ArchiveFormat {
             currentCoroutineContext().ensureActive()
             val entry = entries.nextElement()
             pathCharacters += entry.name.length
-            if (++count > 100_000 || pathCharacters > 8_000_000L) throw IOException("Слишком много записей в ZIP")
+            if (++count > 100_000 || pathCharacters > 8_000_000L) throw IOException(appText(Msg.pc_too_many_zip_entries))
             val path = checkedZipPath(entry.name)
             if (entry.method != ZipEntry.STORED && entry.method != ZipEntry.DEFLATED) {
-                throw IOException("Неподдерживаемый метод сжатия ZIP")
+                throw IOException(appText(Msg.pc_unsupported_zip_compression_method))
             }
             val size = entry.size.takeIf { it >= 0 }
             var parent = root
@@ -88,11 +91,11 @@ internal object ZipArchive : ArchiveFormat {
                 val leaf = index == path.lastIndex
                 val directory = !leaf || entry.isDirectory
                 val child = parent.children.getOrPut(name) {
-                    if (++nodes > 100_000) throw IOException("Слишком много путей в ZIP")
+                    if (++nodes > 100_000) throw IOException(appText(Msg.pc_too_many_zip_paths))
                     ArchiveEntry(path.take(index + 1), directory)
                 }
                 if (child.directory != directory || (leaf && child in records)) {
-                    throw IOException("Повторяющийся или несовместимый путь в ZIP")
+                    throw IOException(appText(Msg.pc_duplicate_or_conflicting_zip_path))
                 }
                 if (leaf) {
                     records[child] = entry
@@ -124,7 +127,7 @@ internal object ZipArchive : ArchiveFormat {
             val buffer = ByteArray(64 * 1024)
             suspend fun add(node: OperationNode, prefix: String, parents: Set<Any>) {
                 currentCoroutineContext().ensureActive()
-                if (node.identity in parents || parents.size >= 128) throw IOException("Цикл или слишком глубокий каталог")
+                if (node.identity in parents || parents.size >= 128) throw IOException(appText(Msg.pc_cycle_or_excessive_folder_depth))
                 validateOperationName(node.name)
                 val name = prefix + node.name + if (node.isDirectory) "/" else ""
                 checkedZipPath(name)
@@ -164,7 +167,7 @@ internal class ArchiveEntry(val path: List<String>, val directory: Boolean) {
     }
 
     fun at(segments: List<String>): ArchiveEntry = segments.fold(this) { parent, name ->
-        parent.children[name] ?: throw IOException("Запись ZIP не найдена")
+        parent.children[name] ?: throw IOException(appText(Msg.pc_zip_entry_not_found))
     }
 
     fun item(): FileItem {
@@ -191,15 +194,15 @@ private class ArchiveReadNode(
         ArchiveReadNode(zip, entry, name, records, immutableSnapshot)
     }
     override fun openRead(): InputStream {
-        val entry = records[record]?.takeUnless { isDirectory } ?: throw IOException("Файл ZIP недоступен")
-        val stream = zip.getInputStream(entry) ?: throw IOException("Файл ZIP недоступен")
+        val entry = records[record]?.takeUnless { isDirectory } ?: throw IOException(appText(Msg.pc_zip_file_unavailable))
+        val stream = zip.getInputStream(entry) ?: throw IOException(appText(Msg.pc_zip_file_unavailable))
         return CheckedZipInput(stream, entry)
     }
     override fun openWrite(): OutputStream = readOnly()
     override fun create(name: String, directory: Boolean): OperationNode = readOnly()
     override fun checkDeletion(): Unit = readOnly()
     override fun deleteEmpty(): Unit = readOnly()
-    private fun readOnly(): Nothing = throw IOException("ZIP открыт только для чтения")
+    private fun readOnly(): Nothing = throw IOException(appText(Msg.pc_zip_archive_is_read_only))
 }
 
 private class CheckedZipInput(stream: InputStream, private val entry: ZipEntry) : FilterInputStream(stream) {
@@ -220,23 +223,23 @@ private class CheckedZipInput(stream: InputStream, private val entry: ZipEntry) 
 
     private fun addBytes(count: Int) {
         bytes += count
-        if (bytes > entry.size) throw IOException("Неверный размер записи ZIP")
+        if (bytes > entry.size) throw IOException(appText(Msg.pc_invalid_zip_entry_size))
     }
 
     private fun verify() {
-        if (entry.size != bytes || entry.crc != crc.value) throw IOException("Ошибка контрольной суммы ZIP")
+        if (entry.size != bytes || entry.crc != crc.value) throw IOException(appText(Msg.pc_zip_checksum_error))
     }
 }
 
 internal fun checkedZipPath(raw: String): List<String> {
     val path = raw.removeSuffix("/").split('/')
     if (path.size > 128 || raw.startsWith('/') || path.first().let { it.length >= 2 && it[1] == ':' }) {
-        throw IOException("Небезопасный путь в ZIP")
+        throw IOException(appText(Msg.pc_unsafe_zip_path))
     }
     for (segment in path) {
         if (segment.isBlank() || segment == "." || segment == ".." ||
             segment.any { it == '\\' || it == ':' || it.isISOControl() }
-        ) throw IOException("Небезопасный путь в ZIP")
+        ) throw IOException(appText(Msg.pc_unsafe_zip_path))
     }
     return path
 }

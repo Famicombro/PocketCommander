@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -50,12 +53,16 @@ class OpenFileProvider : ContentProvider() {
         }
     }
 
-    override fun onCreate() = true
+    override fun onCreate(): Boolean {
+        // A recipient can contact this provider before MainActivity is created.
+        context?.let { com.famicombro.pocketcommander.AppLanguageSettings.initialize(it) }
+        return true
+    }
 
     private fun grant(uri: Uri): Grant {
         val token = uri.pathSegments.singleOrNull()
         return synchronized(grants) { grants[token] }?.takeIf { it.expires > SystemClock.elapsedRealtime() }
-            ?: throw FileNotFoundException("File grant is unavailable")
+            ?: throw FileNotFoundException(appText(Msg.grant_unavailable))
     }
 
     override fun getType(uri: Uri): String? =
@@ -77,7 +84,7 @@ class OpenFileProvider : ContentProvider() {
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-        if (mode != "r") throw FileNotFoundException("Read-only file grant")
+        if (mode != "r") throw FileNotFoundException(appText(Msg.grant_read_only))
         return try {
             val grant = grant(uri)
             when (val node = grant.node) {
@@ -90,7 +97,7 @@ class OpenFileProvider : ContentProvider() {
                 else -> throw FileNotFoundException()
             }
         } catch (error: Exception) {
-            throw FileNotFoundException("The selected file is unavailable").apply { initCause(error) }
+            throw FileNotFoundException(appText(Msg.selected_file_missing)).apply { initCause(error) }
         }
     }
 

@@ -47,11 +47,14 @@ internal suspend fun summarizeSelection(items: List<FileItem>, selectedIds: Set<
 
 private val shortDate = DateTimeFormatter.ofPattern("HH.mm dd.MM.yy", java.util.Locale.ROOT)
 
+internal fun displayDate(timestamp: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+    shortDate.format(Instant.ofEpochMilli(timestamp).atZone(zone))
+
 internal fun fileRowDetails(
     item: FileItem, showDates: Boolean, zone: ZoneId = ZoneId.systemDefault()
 ): String {
     val date = item.lastModified?.takeIf { showDates && it > 0 }?.let {
-        shortDate.format(Instant.ofEpochMilli(it).atZone(zone))
+        displayDate(it, zone)
     } ?: "—"
     if (item.isDirectory) return date
     val size = item.size?.takeIf { it >= 0 }?.let(::formatFileSize) ?: "—"

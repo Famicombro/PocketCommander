@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.content.Context
 import android.provider.DocumentsContract
 import com.famicombro.pocketcommander.filesystem.*
@@ -130,7 +133,7 @@ internal class UnifiedAccess(private val context: Context, private val files: Fi
             }
             if (direct.isFailure && target.adbPath() != null && direct.exceptionOrNull() !is java.io.FileNotFoundException &&
                 direct.exceptionOrNull() !is java.nio.file.NoSuchFileException)
-                return@withContext Result.failure(SecurityException("Нет доступа к каталогу"))
+                return@withContext Result.failure(SecurityException(appText(Msg.pc_folder_access_denied)))
             direct.map { if (request == target) it else RoutedFiles(target, it) }
         }
 }

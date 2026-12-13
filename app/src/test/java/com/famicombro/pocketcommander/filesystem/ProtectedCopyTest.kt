@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import java.io.*
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
@@ -211,7 +214,7 @@ class ProtectedCopyTest {
     @Test fun naturalGroupForCreationDoesNotAuthorizeChangingOriginalGroup() {
         writePermits.enable(mode)
         fault = "group"
-        assertTrue(assertThrows(IOException::class.java) { copy() }.message.orEmpty().contains("GID"))
+        assertTrue(assertThrows(IOException::class.java) { copy() }.message.orEmpty().contains(appText(Msg.pc_group_gid)))
         assertEquals(original, stamps.getValue("slot"))
         assertEquals("old", String(data.getValue("slot")))
         assertEquals("new", File(temp.root, "slot").readText())

@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -29,16 +32,20 @@ import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.model.FileItem
 import com.famicombro.pocketcommander.model.LocalResource
 
+internal enum class PracticeFolder(val title: Int) {
+    GAMES(Msg.pc_games), DOCUMENTS(Msg.pc_documents), EMPTY(Msg.pc_empty_folder)
+}
+
 /** Both roots and all metadata exist only in memory. */
 internal fun practiceDirectory(location: BrowserLocation): Result<List<FileItem>> {
     val directory = location as? BrowserLocation.Private
-        ?: return Result.failure(IllegalArgumentException("Only mock directories are available"))
+        ?: return Result.failure(IllegalArgumentException(appText(Msg.practice_only)))
     val prefix = directory.segments.joinToString("/")
-    val directories = if (directory.segments.size < 3) listOf("Игры", "Документы", "Пустая папка") else emptyList()
-    return Result.success(if (directory.segments.lastOrNull() == "Пустая папка") emptyList() else buildList {
-        directories.forEach { add(FileItem(LocalResource("$prefix/$it", it, true, null, null, null))) }
+    val directories = if (directory.segments.size < 3) PracticeFolder.entries else emptyList()
+    return Result.success(if (directory.segments.lastOrNull() == PracticeFolder.EMPTY.name) emptyList() else buildList {
+        directories.forEach { add(FileItem(LocalResource("$prefix/${it.name}", appText(it.title), true, null, null, null))) }
         for (index in 1..36) {
-            add(FileItem(LocalResource("$prefix/test-$index", "Пример $index.txt", false, "text/plain", 128, null)))
+            add(FileItem(LocalResource("${prefix}/test-${index}", appText(Msg.pc_example_txt, index), false, "text/plain", 128, null)))
         }
     })
 }
@@ -73,18 +80,18 @@ internal fun ControllerPlaygroundScreen(input: AndroidInputAdapter, modifier: Mo
 
     Column(modifier.fillMaxSize()) {
         Row {
-            Text("Проверка управления · ${checks.size}/11", Modifier.weight(1f).padding(6.dp),
+            Text(appText(Msg.pc_test_controls_11, checks.size), Modifier.weight(1f).padding(6.dp),
                 style = MaterialTheme.typography.titleSmall)
-            TextButton(onClick = ::exit) { Text("Завершить проверку") }
+            TextButton(onClick = ::exit) { Text(appText(Msg.pc_finish_test)) }
         }
         last?.let { (action, done) ->
             Text(
-                "${stringResource(action.label)} — ${if (done) "выполнено" else "без изменения"}",
+                appText(if (done) Msg.practice_done else Msg.practice_unchanged, stringResource(action.label)),
                 Modifier.padding(horizontal = 8.dp),
                 style = MaterialTheme.typography.bodySmall
             )
         }
-        if (groupChecked) Text("Групповое выделение проверено", Modifier.padding(horizontal = 8.dp),
+        if (groupChecked) Text(appText(Msg.pc_group_selection_tested), Modifier.padding(horizontal = 8.dp),
             style = MaterialTheme.typography.bodySmall)
         FileManagerScreen(
             practice, Modifier.weight(1f), input, onExit = ::exit,

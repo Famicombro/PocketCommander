@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -45,12 +48,12 @@ private suspend fun listLocalFiles(directoryPath: String, followLinks: Boolean):
     
     // Проверяем, существует ли каталог
     if (!directory.exists()) {
-        return Result.failure(FileNotFoundException("Directory does not exist: $directoryPath"))
+        return Result.failure(FileNotFoundException(appText(Msg.pc_folder_not_found)))
     }
     
     // Проверяем, является ли это директорией
     if (!directory.isDirectory) {
-        return Result.failure(FileNotFoundException("$directoryPath is not a directory"))
+        return Result.failure(FileNotFoundException(appText(Msg.pc_not_a_folder)))
     }
     
     try {
@@ -58,7 +61,7 @@ private suspend fun listLocalFiles(directoryPath: String, followLinks: Boolean):
         
         // null означает ошибку чтения, а не пустой каталог.
         if (files == null) return Result.failure(if (directory.canRead())
-            java.io.IOException("Ошибка чтения каталога") else SecurityException("Нет доступа к каталогу"))
+            java.io.IOException(appText(Msg.pc_folder_read_error)) else SecurityException(appText(Msg.pc_folder_access_denied)))
         if (files.isEmpty()) {
             return Result.success(emptyList())
         }
@@ -159,7 +162,7 @@ private fun listDocuments(
 ): Result<List<FileItem>> {
     return try {
         require(treeUri.scheme == "content" && DocumentsContract.isTreeUri(treeUri)) {
-            "Некорректный URI дерева документов"
+            appText(Msg.pc_invalid_document_tree_uri)
         }
         if (!hasSafAccess(treeUri)) throw SecurityException()
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
@@ -172,14 +175,14 @@ private fun listDocuments(
         )
         val files = mutableListOf<FileItem>()
         val cursor = context.contentResolver.query(childrenUri, projection, null, null, null, signal)
-            ?: throw java.io.IOException("Не удалось прочитать каталог")
+            ?: throw java.io.IOException(appText(Msg.pc_could_not_read_folder))
         cursor.use {
             while (it.moveToNext()) {
                 checkCancellation()
                 val childId = it.getStringOrNull(0)
-                    ?: throw java.io.IOException("Провайдер не вернул идентификатор документа")
+                    ?: throw java.io.IOException(appText(Msg.pc_provider_returned_no_document_id))
                 val name = it.getStringOrNull(1)
-                    ?: throw java.io.IOException("Провайдер не вернул имя документа")
+                    ?: throw java.io.IOException(appText(Msg.pc_provider_returned_no_document_name))
                 val mimeType = it.getStringOrNull(2)
                 val isDirectory = mimeType == DocumentsContract.Document.MIME_TYPE_DIR
                 val resourceUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
@@ -194,10 +197,10 @@ private fun listDocuments(
                 )))
             }
             if (it.extras.getBoolean(DocumentsContract.EXTRA_LOADING, false)) {
-                throw java.io.IOException("Провайдер ещё загружает каталог. Повторите чтение.")
+                throw java.io.IOException(appText(Msg.pc_provider_is_still_loading_the_folder))
             }
             if (it.extras.getString(DocumentsContract.EXTRA_ERROR) != null) {
-                throw java.io.IOException("Ошибка чтения каталога SAF")
+                throw java.io.IOException(appText(Msg.pc_saf_folder_read_error))
             }
         }
         checkCancellation()
@@ -237,11 +240,13 @@ private fun getMimeType(filename: String): String? {
  * Форматирует размер файла в читаемый вид.
  */
 internal fun formatFileSize(size: Long): String {
+    val locale = com.famicombro.pocketcommander.AppLanguageSettings.resources?.configuration?.locales?.get(0)
+        ?: Locale.getDefault()
     return when {
         size < 1024 -> "$size B"
-        size < 1024 * 1024 -> "${String.format(Locale.getDefault(), "%.1f", size.toDouble() / 1024)} KB"
-        size < 1024 * 1024 * 1024 -> "${String.format(Locale.getDefault(), "%.1f", size.toDouble() / (1024 * 1024))} MB"
-        else -> "${String.format(Locale.getDefault(), "%.1f", size.toDouble() / (1024 * 1024 * 1024))} GB"
+        size < 1024 * 1024 -> "${String.format(locale, "%.1f", size.toDouble() / 1024)} KB"
+        size < 1024 * 1024 * 1024 -> "${String.format(locale, "%.1f", size.toDouble() / (1024 * 1024))} MB"
+        else -> "${String.format(locale, "%.1f", size.toDouble() / (1024 * 1024 * 1024))} GB"
     }
 }
 
@@ -250,14 +255,14 @@ internal fun resolveWithinRoot(root: File, segments: List<String>, followLinks: 
     var child = boundary
     for (segment in segments) {
         if (segment.isEmpty() || segment == "." || segment == ".." || segment.contains(File.separatorChar)) {
-            throw SecurityException("Invalid directory segment")
+            throw SecurityException(appText(Msg.invalid_segment))
         }
         val next = child.resolve(segment)
-        if (!followLinks && Files.isSymbolicLink(next)) throw SecurityException("Symbolic links are excluded from search")
+        if (!followLinks && Files.isSymbolicLink(next)) throw SecurityException(appText(Msg.link_search))
         child = next.toRealPath()
-        if (!followLinks && child != next) throw SecurityException("Directory changed while resolving the search path")
+        if (!followLinks && child != next) throw SecurityException(appText(Msg.directory_changed))
         if (!child.startsWith(boundary)) {
-            throw SecurityException("Directory is outside the chosen root")
+            throw SecurityException(appText(Msg.outside_root))
         }
     }
     return child.toFile()

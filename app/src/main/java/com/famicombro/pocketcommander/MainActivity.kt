@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander
 
+import com.famicombro.pocketcommander.R.string as Msg
+
 import android.os.Build
 import android.os.Bundle
 import android.os.storage.StorageManager
@@ -7,6 +9,9 @@ import android.os.storage.StorageVolume
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -57,7 +62,7 @@ class MainActivity : ComponentActivity() {
                         is BrowserLocation.Shared ->
                             files.listSharedDirectory(access, location.volume, location.segments, followLinks)
                         is BrowserLocation.Saf -> files.listSafDirectory(location.treeUri.toUri(), location.documentId)
-                        BrowserLocation.Home, BrowserLocation.Volumes -> error("A virtual location is not a directory")
+                        BrowserLocation.Home, BrowserLocation.Volumes -> error(appText(Msg.virtual_directory))
                     } }
                 return BrowserViewModel(
                     readDirectory = { read(it, followLinks = true) },
@@ -76,6 +81,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppLanguageSettings.initialize(applicationContext)
         AdbSession.initialize(applicationContext)
         enableEdgeToEdge()
         input = AndroidInputAdapter(applicationContext)
@@ -85,7 +91,16 @@ class MainActivity : ComponentActivity() {
                 if (keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 onDispose { if (keepScreenOn) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
             }
+            val language = AppLanguageSettings.current
+            val base = LocalConfiguration.current
+            val localized = remember(language, base) {
+                android.view.ContextThemeWrapper(this@MainActivity, theme).apply {
+                    applyOverrideConfiguration(language.configuration(base))
+                }
+            }
             CompositionLocalProvider(
+                LocalContext provides localized,
+                LocalConfiguration provides localized.resources.configuration,
                 LocalPocketRepeatDeadline provides input::verticalRepeatDeadline,
                 LocalPocketCursorAction provides input::cursorActionVersion
             ) {

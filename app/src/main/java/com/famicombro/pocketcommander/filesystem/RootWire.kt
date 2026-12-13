@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import androidx.annotation.Keep
@@ -110,14 +113,14 @@ internal class RootReader(
             return input.frame()
         } catch (_: IOException) {
             lost()
-            throw IOException("Нет соединения с Root")
+            throw IOException(appText(Msg.pc_root_not_connected))
         } finally {
             lock.release()
         }
     }
 
     override fun checkSession() {
-        if (!alive()) throw SecurityException("Сеанс Root завершён")
+        if (!alive()) throw SecurityException(appText(Msg.pc_root_session_ended))
     }
 
     override fun list(parts: List<String>, device: Long, inode: Long) = request(LIST, parts, device, inode)
@@ -137,7 +140,7 @@ internal class RootReader(
         } catch (_: Exception) {
             lock.release()
             lost()
-            throw IOException("Нет соединения с Root")
+            throw IOException(appText(Msg.pc_root_not_connected))
         }
         return object : InputStream() {
             private var pending = false
@@ -178,12 +181,12 @@ internal class RootReader(
                     } catch (_: IOException) {
                         done = true
                         lost()
-                        throw IOException("Соединение с Root потеряно")
+                        throw IOException(appText(Msg.pc_root_connection_lost))
                     }
                     if (limit <= 0) {
                         done = true
-                        if (limit == -2) throw FileNotFoundException("Объект отсутствует")
-                        if (limit < 0) throw SecurityException("Root не может прочитать объект")
+                        if (limit == -2) throw FileNotFoundException(appText(Msg.pc_item_not_found))
+                        if (limit < 0) throw SecurityException(appText(Msg.pc_root_cannot_read_item))
                         return -1
                     }
                 }

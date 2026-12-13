@@ -76,6 +76,7 @@ internal fun FilePanel(
     inputBlocked: Boolean,
     cursorVisible: Boolean,
     selectionEnabled: Boolean = true,
+    practice: Boolean = false,
     showDates: Boolean,
     entries: List<PanelEntry>,
     volumes: List<SharedVolume>,
@@ -95,6 +96,11 @@ internal fun FilePanel(
     modifier: Modifier = Modifier
 ) {
     val location = state.location
+    val displayLocation = if (practice && location is BrowserLocation.Private) {
+        location.copy(segments = location.segments.map { segment ->
+            PracticeFolder.entries.find { it.name == segment }?.let { stringResource(it.title) } ?: segment
+        })
+    } else location
     val isVolumes = location == BrowserLocation.Volumes
     val status = if (isVolumes) volumeStatus else state.status
     Column(
@@ -104,7 +110,7 @@ internal fun FilePanel(
     ) {
         Row(Modifier.fillMaxWidth().clickable(onClick = onActivate).padding(vertical = 4.dp)) {
             Text("№${id.number}  ", color = panelColor(id))
-            Text(locationLabel(location), style = MaterialTheme.typography.titleSmall, maxLines = 2,
+            Text(locationLabel(displayLocation), style = MaterialTheme.typography.titleSmall, maxLines = 2,
                 overflow = TextOverflow.Ellipsis)
         }
         if (active && selectionEnabled && status == ReadStatus.READY && state.selectedIds.isNotEmpty()) {
@@ -241,8 +247,8 @@ internal fun FilePanel(
                         PanelEntry.Parent -> BrowserRow("..", true) { onOpen(entry) }
                         is PanelEntry.Volume -> {
                             val volume = entry.volume
-                            val label = if (volume.readOnly) stringResource(R.string.read_only_volume, volume.label)
-                            else volume.label
+                            val name = if (volume.primary) stringResource(R.string.primary_shared_storage) else volume.label
+                            val label = if (volume.readOnly) stringResource(R.string.read_only_volume, name) else name
                             BrowserRow(label, true) { onOpen(entry) }
                         }
                         is PanelEntry.HomeFolder -> {

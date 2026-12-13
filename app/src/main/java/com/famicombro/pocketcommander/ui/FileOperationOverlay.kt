@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -74,8 +77,8 @@ internal fun FileOperationOverlay(
     confirmFocused: Boolean,
     onConfirm: (List<OperationSource>) -> Unit,
     onInstallAction: (FileOperationDialog.InstallApk) -> Unit,
-    cancelLabel: String = "Отмена",
-    continueLabel: String = "Продолжить",
+    cancelLabel: String = appText(Msg.pc_cancel),
+    continueLabel: String = appText(Msg.pc_continue),
     stopInputRepeat: () -> Unit = {}
 ) {
     ConfirmationOverlayFrame {
@@ -84,36 +87,36 @@ internal fun FileOperationOverlay(
             is FileOperationDialog.InstallApk -> {
                 when (dialog.stage) {
                     ApkInstallStage.PERMISSION, ApkInstallStage.CONTINUE -> ConfirmationContent(
-                        "Установка APK",
-                        if (dialog.stage == ApkInstallStage.PERMISSION) "Открыть настройки" else "Продолжить установку",
+                        appText(Msg.pc_install_apk),
+                        if (dialog.stage == ApkInstallStage.PERMISSION) appText(Msg.pc_open_settings) else appText(Msg.pc_continue_installation),
                         cancelLabel, confirmFocused, { stopInputRepeat(); onInstallAction(dialog) },
                         { stopInputRepeat(); operations.close() }
                     ) {
                         Text(dialog.source.item.name)
                         Text(if (dialog.stage == ApkInstallStage.PERMISSION)
-                            "Разрешите установку из неизвестных источников в настройках Android."
-                        else "Продолжить установку выбранного приложения?")
+                            appText(Msg.pc_allow_installation_from_unknown_sources_in)
+                        else appText(Msg.pc_continue_installing_the_selected_app))
                     }
                     ApkInstallStage.SETTINGS, ApkInstallStage.PREPARING -> {
-                        Text("Установка APK", style = MaterialTheme.typography.titleLarge)
+                        Text(appText(Msg.pc_install_apk), style = MaterialTheme.typography.titleLarge)
                         Text(dialog.source.item.name)
-                        if (dialog.stage == ApkInstallStage.SETTINGS) Text("Ожидание возврата из настроек Android")
+                        if (dialog.stage == ApkInstallStage.SETTINGS) Text(appText(Msg.pc_waiting_for_you_to_return_from))
                         else LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
                         OperationButton(cancelLabel, !confirmFocused, action = operations::close)
                     }
                 }
             }
             is FileOperationDialog.Confirm -> {
-                ConfirmationContent("Удаление", "Удалить", cancelLabel, confirmFocused,
+                ConfirmationContent(appText(Msg.pc_deleting), appText(Msg.pc_delete), cancelLabel, confirmFocused,
                     onConfirm = { stopInputRepeat(); onConfirm(dialog.items) },
                     onCancel = { stopInputRepeat(); operations.close() }) {
-                    Text(dialog.items.singleOrNull()?.item?.name ?: "Выбрано объектов: ${dialog.items.size}")
-                    Text("Объекты будут удалены безвозвратно.")
+                    Text(dialog.items.singleOrNull()?.item?.name ?: appText(Msg.pc_selected_items, dialog.items.size))
+                    Text(appText(Msg.pc_these_items_will_be_permanently_deleted))
                 }
             }
             is FileOperationDialog.Running -> {
                 if (dialog.asking) {
-                    ConfirmationContent("Прервать операцию?", "Прервать", continueLabel,
+                    ConfirmationContent(appText(Msg.pc_stop_operation), appText(Msg.pc_stop), continueLabel,
                         dialog.interruptFocused, { stopInputRepeat(); operations.interrupt() },
                         { stopInputRepeat(); dialog.continueWork() }) {
                         Text(dialog.command)
@@ -121,14 +124,14 @@ internal fun FileOperationOverlay(
                 } else {
                     val phase by dialog.phase.collectAsState()
                     val status = when {
-                        phase == OperationPhase.CLEANUP -> "Очистка временных файлов…"
-                        dialog.cancelling -> "Отмена операции…"
-                        phase == OperationPhase.FINISHING -> "Завершение операции…"
+                        phase == OperationPhase.CLEANUP -> appText(Msg.pc_cleaning_up_temporary_files)
+                        dialog.cancelling -> appText(Msg.pc_canceling_operation)
+                        phase == OperationPhase.FINISHING -> appText(Msg.pc_finishing_operation)
                         else -> null
                     }
                     Text(dialog.command, style = MaterialTheme.typography.titleLarge)
                     if (dialog.counting) {
-                        Text(status ?: "Подсчёт…")
+                        Text(status ?: appText(Msg.pc_counting))
                         LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
                     } else {
                         val progress by operations.progress.collectAsState()
@@ -142,7 +145,7 @@ internal fun FileOperationOverlay(
             is FileOperationDialog.Message -> {
                 Text(dialog.title, style = MaterialTheme.typography.titleLarge)
                 dialog.lines.forEach { Text(it, Modifier.padding(top = 4.dp)) }
-                OperationButton("Закрыть", true, action = operations::close)
+                OperationButton(appText(Msg.pc_close), true, action = operations::close)
             }
         }
     }
@@ -254,24 +257,24 @@ internal fun handleConfirmationAction(
 
 @Composable
 private fun RunningProgress(progress: OperationProgress, status: String?) {
-    ProgressLine(status ?: if (progress.checking) "Проверка извлечённых файлов" else progress.stage.label.ifEmpty { "Выполнение" })
+    ProgressLine(status ?: if (progress.checking) appText(Msg.pc_verifying_extracted_files) else appText(progress.stage.label ?: Msg.pc_in_progress))
     ProgressLine(progress.item.ifEmpty { "—" })
-    ProgressLine("Файлы: ${progress.files} / ${progress.totals.files ?: "—"}")
+    ProgressLine(appText(Msg.pc_files_detail, progress.files, progress.totals.files ?: "—"))
     val bytes = progress.bytes
     val data = if (bytes > 0 || progress.totals.bytes != null) formatFileSize(bytes) else "—"
-    ProgressLine("Данные: $data / ${progress.totals.bytes?.let(::formatFileSize) ?: "—"}")
+    ProgressLine(appText(Msg.pc_data, data, progress.totals.bytes?.let(::formatFileSize) ?: "—"))
     val percent = progress.percent
-    ProgressLine(percent?.let { "$it%" } ?: if (progress.stage == ProgressStage.ZIP_READ) "Подготовка архива"
-        else "Общий объём неизвестен")
+    ProgressLine(percent?.let { "${it}%" } ?: if (progress.stage == ProgressStage.ZIP_READ) appText(Msg.pc_preparing_archive)
+        else appText(Msg.pc_total_size_unknown))
     val bar = Modifier.fillMaxWidth().padding(vertical = 8.dp)
     if (percent == null) LinearProgressIndicator(bar, strokeCap = StrokeCap.Round, gapSize = 0.dp)
     else LinearProgressIndicator(progress = { percent / 100f }, modifier = bar,
         strokeCap = StrokeCap.Round, gapSize = 0.dp, drawStopIndicator = {})
-    val speed = progress.bytesPerSecond?.let { "${formatFileSize(it)}/с" }
-        ?: progress.filesPerSecond?.let { "${(it * 10).toLong() / 10.0} файл/с" } ?: "—"
-    ProgressLine("Прошло: ${progressTime(progress.elapsedMillis)} · $speed")
+    val speed = progress.bytesPerSecond?.let { appText(Msg.pc_s, formatFileSize(it)) }
+        ?: progress.filesPerSecond?.let { appText(Msg.pc_files_s, it) } ?: "—"
+    ProgressLine(appText(Msg.pc_elapsed, progressTime(progress.elapsedMillis), speed))
     val remaining = progress.remainingMillis.takeIf { status == null }
-    ProgressLine("Осталось: ${remaining?.let(::progressTime)?.let { "≈ $it" } ?: "—"}")
+    ProgressLine(appText(Msg.pc_remaining, remaining?.let(::progressTime)?.let { "≈ ${it}" } ?: "—"))
 }
 
 @Composable

@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,8 +26,6 @@ import com.famicombro.pocketcommander.input.AndroidInputAdapter
 import com.famicombro.pocketcommander.input.InputAction
 import com.famicombro.pocketcommander.input.isBindableKey
 import kotlinx.coroutines.CompletableDeferred
-import java.text.DateFormat
-import java.util.Date
 
 internal data class ConflictAnswer(val choice: ConflictChoice, val applyToAll: Boolean)
 
@@ -81,10 +82,10 @@ internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapt
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)
             .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer, radius = 50.dp).pocketScrollIndicator(list, sideGutter = 4.dp), state = list) {
             item("details") {
-            Text("Конфликт имён", style = MaterialTheme.typography.titleLarge)
-            ConflictDetails("Исходный объект", conflict.details.source, conflict.source, conflict.details.sourceFolders)
-            ConflictDetails("В каталоге назначения", conflict.details.existing, conflict.destination, conflict.details.destinationFolders)
-            Text("$up / $down · выбор    $open · подтвердить    $back · отменить",
+            Text(appText(Msg.pc_name_conflict), style = MaterialTheme.typography.titleLarge)
+            ConflictDetails(appText(Msg.pc_source), conflict.details.source, conflict.source, conflict.details.sourceFolders)
+            ConflictDetails(appText(Msg.pc_destination), conflict.details.existing, conflict.destination, conflict.details.destinationFolders)
+            Text(appText(Msg.pc_select_confirm_cancel, up, down, open, back),
                 style = MaterialTheme.typography.bodySmall)
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -93,7 +94,7 @@ internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapt
             ) {
                 Checkbox(checked = conflict.applyToAll, onCheckedChange = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Применить ко всем ($select)", modifier = Modifier.weight(1f))
+                Text(appText(Msg.pc_apply_to_all, select), modifier = Modifier.weight(1f))
             }
             }
             itemsIndexed(conflict.displayedChoices, key = { _, choice -> choice.name }) { index, choice ->
@@ -107,12 +108,12 @@ internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapt
                     ) else ButtonDefaults.textButtonColors()
                 ) {
                     Text(when (choice) {
-                        ConflictChoice.REPLACE -> "Заменить"
-                        ConflictChoice.MERGE -> "Объединить папки"
+                        ConflictChoice.REPLACE -> appText(Msg.pc_replace)
+                        ConflictChoice.MERGE -> appText(Msg.pc_merge_folders)
                         ConflictChoice.KEEP_BOTH -> if (conflict.source is BrowserLocation.Archive &&
                             conflict.details.source.isDirectory && conflict.details.existing.isDirectory
-                        ) "Сохранить обе" else "Сохранить оба"
-                        ConflictChoice.SKIP -> "Пропустить"
+                        ) appText(Msg.pc_keep_both) else appText(Msg.pc_keep_both_detail)
+                        ConflictChoice.SKIP -> appText(Msg.pc_skip)
                         ConflictChoice.CANCEL -> input.cancelLabel()
                     })
                 }
@@ -123,12 +124,12 @@ internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapt
 
 @Composable
 private fun ConflictDetails(title: String, item: ConflictItem, location: BrowserLocation, folders: List<String>) {
-    val date = remember(item.modified) { item.modified?.let { DateFormat.getDateTimeInstance().format(Date(it)) } }
+    val date = remember(item.modified) { item.modified?.let { displayDate(it) } }
     Column(Modifier.padding(vertical = 6.dp)) {
         Text(title, style = MaterialTheme.typography.labelLarge)
         Text(item.name, style = MaterialTheme.typography.bodyLarge)
         Text((listOf(locationLabel(location)) + folders).joinToString(" / "), style = MaterialTheme.typography.bodyMedium)
-        Text("Размер · ${item.size?.let(::formatFileSize) ?: "недоступен"}", style = MaterialTheme.typography.bodySmall)
-        Text("Изменён · ${date ?: "дата недоступна"}", style = MaterialTheme.typography.bodySmall)
+        Text(appText(Msg.pc_size_detail, item.size?.let(::formatFileSize) ?: appText(Msg.pc_unavailable_detail)), style = MaterialTheme.typography.bodySmall)
+        Text(appText(Msg.pc_modified_detail, date ?: appText(Msg.pc_date_unavailable)), style = MaterialTheme.typography.bodySmall)
     }
 }

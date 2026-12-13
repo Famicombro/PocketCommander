@@ -10,7 +10,8 @@ class ControllerPlaygroundTest {
         val items = practiceDirectory(root).getOrThrow()
         assertTrue(items.size > 30)
         assertTrue(items.any { it.isDirectory })
-        assertTrue(practiceDirectory(root.copy(segments = listOf("Пустая папка"))).getOrThrow().isEmpty())
+        val empty = items.single { it.resource.id.endsWith("/EMPTY") }
+        assertTrue(practiceDirectory(root.copy(segments = listOf(empty.resource.id.substringAfterLast('/')))).getOrThrow().isEmpty())
     }
 
     @Test

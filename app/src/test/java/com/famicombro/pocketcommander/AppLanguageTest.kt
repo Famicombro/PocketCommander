@@ -1,0 +1,94 @@
+package com.famicombro.pocketcommander
+
+import java.io.File
+import java.util.Locale
+import javax.xml.parsers.DocumentBuilderFactory
+import org.junit.Assert.*
+import org.junit.Test
+import org.w3c.dom.Element
+
+class AppLanguageTest {
+    @Test fun firstChoiceIsPersistedAndOnlyAChangeWritesAgain() {
+        val saved = mutableListOf<String>()
+        fun launch(system: String) = LanguageSelection(saved.lastOrNull(), system) { saved.add(it) }
+        val first = launch("ru")
+        assertEquals(listOf("ru"), saved)
+        assertEquals(AppLanguage.RU, launch("fr").current)
+        first.select(AppLanguage.EN)
+        first.select(AppLanguage.EN)
+        assertEquals(AppLanguage.EN, first.current)
+        assertEquals(AppLanguage.EN, launch("ru").current)
+        assertEquals(listOf("ru", "en"), saved)
+    }
+
+    @Test fun workerErrorsResolveCodesArgumentsAndPipeFailuresInBothLanguages() {
+        for (folder in listOf("values", "values-ru")) {
+            val strings = read(folder)
+            val fallback = strings.getValue("pc_file_system_error")
+            fun decode(message: String) = decodeWorkerError(message, fallback) { id, args ->
+                val key = R.string::class.java.fields.single { it.getInt(null) == id }.name
+                strings.getValue(key).format(*args)
+            }
+            val group = "@pc:${R.string.pc_group_gid}"
+            val blocked = "@pc:${R.string.pc_replacement_blocked_attribute_mismatch}:$group"
+            assertEquals(strings.getValue("pc_replacement_blocked_attribute_mismatch")
+                .format(strings.getValue("pc_group_gid")), decode(blocked))
+            assertEquals(strings.getValue("pc_system_denied_access_errno").format(13),
+                decode("@pc:${R.string.pc_system_denied_access_errno}:13"))
+            assertEquals(strings.getValue("pc_read_error"), decode("Remote error: @pc:${R.string.pc_read_error}"))
+            assertEquals(fallback, decode("@pc:invalid"))
+            assertEquals(fallback, decode("Remote error: @pc:"))
+            assertEquals(fallback, decode("@pc:0"))
+            assertEquals("sample@pc:42", decode("sample@pc:42"))
+            assertEquals("sample: @pc:42", decode("sample: @pc:42"))
+        }
+    }
+
+    @Test fun firstRunUsesPrimaryLanguageAndSavedChoiceWinsOnRestart() {
+        for (tag in listOf("ru", "ru-RU", "ru-KZ", "en-US", "fr", "ja-JP", "ar")) {
+            val system = Locale.forLanguageTag(tag).language
+            val detected = AppLanguage.resolve(null, system)
+            assertEquals(if (tag.startsWith("ru")) AppLanguage.RU else AppLanguage.EN, detected)
+            for (choice in AppLanguage.entries) assertEquals(choice, AppLanguage.resolve(choice.tag, system))
+        }
+    }
+
+    private fun read(folder: String): Map<String, String> {
+        val file = File("src/main/res/$folder/strings.xml")
+        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+        val nodes = doc.getElementsByTagName("*")
+        val values = mutableMapOf<String, String>()
+        for (index in 0 until nodes.length) {
+            val node = nodes.item(index) as Element
+            val key = when (node.tagName) {
+                "string" -> node.getAttribute("name")
+                "item" -> (node.parentNode as Element).getAttribute("name") + "/" + node.getAttribute("quantity")
+                else -> continue
+            }
+            assertTrue(key, node.textContent.isNotBlank())
+            assertNull(key, values.put(key, node.textContent))
+        }
+        return values
+    }
+
+    @Test fun translationsAndFormatArgumentsMatch() {
+        val english = read("values")
+        val russian = read("values-ru")
+        assertEquals(english.keys, russian.keys)
+        val placeholder = Regex("%(?:[0-9]+[$])?(?:[.][0-9]+)?[dsf]")
+        fun arguments(value: String) = placeholder.findAll(value).map { it.value }.sorted().toList()
+        english.forEach { (key, value) ->
+            assertEquals(key, arguments(value), arguments(russian.getValue(key)))
+            if (value == russian[key] && value.any { it.isLetter() }) {
+                assertTrue(key, key in setOf("root_data", "root_user", "adb_data", "adb_obb", "browser_saf_advanced",
+                    "app_name", "shizuku_title", "language_ru", "language_en", "root_title") ||
+                    placeholder.replace(value, "").none { it.isLetter() })
+            }
+            if (key != "language_ru") assertFalse(key, Regex("[А-Яа-яЁё]").containsMatchIn(value))
+        }
+        for (strings in listOf(english, russian)) {
+            assertEquals("Русский", strings["language_ru"])
+            assertEquals("English", strings["language_en"])
+        }
+    }
+}

@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.input
 
+import com.famicombro.pocketcommander.R.string as Msg
+
 import android.view.KeyEvent
 import android.view.MotionEvent
 import com.famicombro.pocketcommander.ui.standardControlActions
@@ -284,7 +286,7 @@ class HotkeyTest {
         router.handle(left, false, 0, 10)
         router.handle(hat, false, 0, 11)
         router.handle(l2, true, 0, 20)
-        assertTrue(router.handle(left, true, 0, 21).reason.contains("blocked"))
+        assertEquals(Msg.diag_blocked, router.handle(left, true, 0, 21).reason.id)
         router.handle(left, false, 0, 22)
         router.handle(l2, false, 0, 23)
         router.handle(analogR2, false, 0, 24)
@@ -299,7 +301,7 @@ class HotkeyTest {
         val hotkeys = mutableListOf<HotkeyAction>()
         router.onHotkey = { available && hotkeys.add(it) }
         router.handle(l2, true, 0, 0)
-        assertTrue(router.handle(a, true, 0, 1).reason.contains("blocked"))
+        assertEquals(Msg.diag_denied, router.handle(a, true, 0, 1).reason.id)
         router.handle(a, false, 0, 2)
         available = true
         router.reset(1)
@@ -310,12 +312,12 @@ class HotkeyTest {
         router.reset()
         router.mode = InputMode.SETTINGS
         router.handle(l2, true, 0, 8)
-        assertTrue(router.handle(a, true, 0, 9).reason.contains("blocked"))
+        assertEquals(Msg.diag_denied, router.handle(a, true, 0, 9).reason.id)
         router.reset()
         router.mode = InputMode.DIAGNOSTICS
         router.handle(l2, true, 0, 10)
         val reported = router.handle(a, true, 0, 11)
-        assertTrue(reported.reason.contains("PASTE (diagnostics)"))
+        assertEquals(Msg.diag_test, reported.reason.id)
         assertEquals(HotkeyAction.PASTE, reported.hotkey)
         assertTrue(hotkeys.isEmpty())
         assertEquals(listOf(InputAction.OPEN, InputAction.OPEN), actions)

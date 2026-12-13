@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -133,8 +136,8 @@ fun AdaptiveInputScreen(
     keyboardType: KeyboardType = KeyboardType.Text,
     singleLine: Boolean = true,
     validation: ((String) -> String?)? = null,
-    confirmLabel: String = "OK",
-    cancelLabel: String = "Отмена",
+    confirmLabel: String = androidx.compose.ui.res.stringResource(android.R.string.ok),
+    cancelLabel: String = appText(Msg.pc_cancel),
     onConfirm: (String) -> Unit,
     onCancel: () -> Unit,
     mode: InputMode = InputMode.AUTO,
@@ -173,8 +176,8 @@ internal fun AdaptiveInputScreen(
     placeholder: String = "",
     keyboardType: KeyboardType = KeyboardType.Text,
     singleLine: Boolean = true,
-    confirmLabel: String = "OK",
-    cancelLabel: String = "Отмена",
+    confirmLabel: String = androidx.compose.ui.res.stringResource(android.R.string.ok),
+    cancelLabel: String = appText(Msg.pc_cancel),
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
     mode: InputMode = InputMode.AUTO,
@@ -242,7 +245,7 @@ internal fun AdaptiveInputScreen(
                 ) {
                     if (fullscreen) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = onCancel, enabled = !submitting) { Text("Назад") }
+                            TextButton(onClick = onCancel, enabled = !submitting) { Text(appText(Msg.pc_back)) }
                             Text(title, style = MaterialTheme.typography.titleMedium)
                         }
                     } else {

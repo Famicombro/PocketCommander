@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -281,7 +284,7 @@ class FileOperationsTest {
             override fun openRead(): java.io.InputStream = error("Must check free space before reading")
         }
         val error = runCatching { FileOperations().copy(source, node(root, "out"), move = true) }.exceptionOrNull()
-        assertEquals("Недостаточно места", error?.message)
+        assertEquals(appText(Msg.pc_not_enough_space), error?.message)
         assertEquals("keep", Files.readString(file))
         assertEquals(0L, Files.list(out).use { it.count() })
     }
@@ -311,7 +314,7 @@ class FileOperationsTest {
             }
             val error = runCatching { FileOperations().copy(node(root, "source.txt"), destination, move) }.exceptionOrNull()
             assertTrue(error is IOException)
-            assertTrue(error?.message.orEmpty().contains("незавершённую копию"))
+            assertTrue(error?.message.orEmpty().startsWith(appText(Msg.pc_could_not_fully_remove_the_incomplete)))
             assertEquals("keep", Files.readString(file))
             available = true
             assertEquals(0L, Files.size(out.resolve("source.txt")))

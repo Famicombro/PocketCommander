@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
@@ -163,11 +166,11 @@ internal object AdbSession {
     }
 
     fun service(expected: ReadMode): IReadStorage {
-        val current = remote ?: throw SecurityException("Shizuku отключён")
-        if (expected != launchMode.value) throw SecurityException("Режим Shizuku изменился")
+        val current = remote ?: throw SecurityException(appText(Msg.pc_shizuku_disconnected))
+        if (expected != launchMode.value) throw SecurityException(appText(Msg.pc_shizuku_mode_changed))
         if (!current.asBinder().isBinderAlive || !allowed(expected)) {
             main.post { if (remote === current) disconnect(AdbStatus.DENIED) }
-            throw SecurityException("Доступ Shizuku потерян")
+            throw SecurityException(appText(Msg.pc_shizuku_access_lost))
         }
         return current
     }

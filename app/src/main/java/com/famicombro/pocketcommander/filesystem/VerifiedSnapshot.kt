@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import java.io.*
 import java.security.MessageDigest
 
@@ -8,7 +11,7 @@ internal fun verifiedSnapshot(directory: File, source: OperationNode, check: () 
     val path = File.createTempFile("view-", ".tmp", directory)
     val file = RandomAccessFile(path, "rw")
     try {
-        if (!path.delete()) throw IOException("Не удалось изолировать копию")
+        if (!path.delete()) throw IOException(appText(Msg.pc_could_not_isolate_copy))
         fillVerifiedSnapshot(file, source, check)
         return file
     } catch (e: Throwable) {
@@ -19,7 +22,7 @@ internal fun verifiedSnapshot(directory: File, source: OperationNode, check: () 
 
 internal fun fillVerifiedSnapshot(file: RandomAccessFile, source: OperationNode, check: () -> Unit = {}) {
         require(file.length() == 0L)
-        val size = source.size ?: throw IOException("Неизвестен размер файла")
+        val size = source.size ?: throw IOException(appText(Msg.pc_file_size_unknown))
         val digest = MessageDigest.getInstance("SHA-256")
         val bytes = ByteArray(WRITE_CHUNK)
         source.openRead().use { input ->
@@ -29,12 +32,12 @@ internal fun fillVerifiedSnapshot(file: RandomAccessFile, source: OperationNode,
                 val n = input.read(bytes)
                 if (n < 0) break
                 count += n
-                if (count > size) throw IOException("Файл изменился")
+                if (count > size) throw IOException(appText(Msg.pc_file_changed))
                 file.write(bytes, 0, n)
                 digest.update(bytes, 0, n)
             }
         }
-        if (file.length() != size) throw IOException("Неполная копия")
+        if (file.length() != size) throw IOException(appText(Msg.pc_incomplete_copy))
         val expected = digest.digest()
         file.seek(0)
         while (true) {
@@ -43,6 +46,6 @@ internal fun fillVerifiedSnapshot(file: RandomAccessFile, source: OperationNode,
             if (n < 0) break
             digest.update(bytes, 0, n)
         }
-        if (!expected.contentEquals(digest.digest())) throw IOException("Ошибка проверки копии")
+        if (!expected.contentEquals(digest.digest())) throw IOException(appText(Msg.pc_copy_verification_failed))
         file.seek(0)
 }

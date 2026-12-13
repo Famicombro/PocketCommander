@@ -1,5 +1,9 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+import com.famicombro.pocketcommander.workerError
+
 import android.os.SystemClock
 import android.util.Log
 
@@ -119,11 +123,11 @@ internal sealed interface FileOperationDialog {
     ) : FileOperationDialog {
         val navigation = InputNavigation()
         val title = when {
-            archiveItems != null -> "Создать ZIP-архив"
-            source == null -> "Создать папку"
-            else -> "Переименовать"
+            archiveItems != null -> appText(Msg.pc_create_zip_archive)
+            source == null -> appText(Msg.pc_new_folder)
+            else -> appText(Msg.pc_rename)
         }
-        private val initial = source?.item?.name ?: if (archiveItems != null) "Архив.zip" else ""
+        private val initial = source?.item?.name ?: if (archiveItems != null) appText(Msg.pc_archive_zip) else ""
         var value by mutableStateOf(TextFieldValue(initial,
             TextRange(0, if (source?.item?.isDirectory == false) extensionStart(initial) else initial.length)))
         var error by mutableStateOf<String?>(null)
@@ -255,7 +259,7 @@ internal class BrowserOperations {
             return
         }
         if (!mutation.tryLock()) {
-            edit.error = "Дождитесь завершения другой файловой операции."
+            edit.error = appText(Msg.pc_wait_for_the_other_file_operation)
             return
         }
         val snapshot = browser.state.value
@@ -287,7 +291,7 @@ internal class BrowserOperations {
                         browser.itemRenamed(source, result, relocated)
                     }
                     notice = FileOperationNotice(edit.title,
-                        listOf(if (source == null) "Папка создана: $name" else "Новое имя: $name"), hasIssues = false)
+                        listOf(if (source == null) appText(Msg.pc_folder_created, name) else appText(Msg.pc_new_name, name)), hasIssues = false)
                     dialog = null
                 }
             } catch (error: CancellationException) {
@@ -327,7 +331,7 @@ internal class BrowserOperations {
 
     fun properties(scope: CoroutineScope, storage: OperationStorage, items: List<OperationSource>) {
         if (items.isEmpty()) return
-        val title = "Свойства"
+        val title = appText(Msg.pc_properties)
         dialog = FileOperationDialog.Running(title, counting = true)
         running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var result: List<String>? = null
@@ -345,30 +349,29 @@ internal class BrowserOperations {
                     val item = items.singleOrNull()?.item
                     buildList {
                         if (item != null) {
-                            add("Имя: ${item.name}")
-                            add(if (item.isDirectory) "Тип: Папка" else "Тип: Файл")
+                            add(appText(Msg.pc_name, item.name))
+                            add(if (item.isDirectory) appText(Msg.pc_type_folder) else appText(Msg.pc_type_file))
                             if (!item.isDirectory) {
-                                add("Расширение: ${item.name.substringAfterLast('.', "").takeIf { it.isNotEmpty() && !item.name.startsWith(".$it") } ?: "Нет"}")
+                                add(appText(Msg.pc_extension, item.name.substringAfterLast('.', "").takeIf { it.isNotEmpty() && !item.name.startsWith(".${it}") } ?: appText(Msg.pc_none)))
                             }
-                            val format = java.text.DateFormat.getDateTimeInstance()
-                            val modified = properties.modified?.let { format.format(java.util.Date(it)) }
-                            add("Дата изменения: ${modified ?: "Недоступно"}")
-                            properties.created?.let { add("Дата создания: ${format.format(java.util.Date(it))}") }
-                        } else add("Объектов: ${items.size}")
+                            val modified = properties.modified?.let { displayDate(it) }
+                            add(appText(Msg.pc_modified, modified ?: appText(Msg.pc_unavailable)))
+                            properties.created?.let { add(appText(Msg.pc_created, displayDate(it))) }
+                        } else add(appText(Msg.pc_items, items.size))
                         if (item?.isDirectory == false) {
-                            add("Размер: ${formatFileSize(properties.size)}")
+                            add(appText(Msg.pc_size, formatFileSize(properties.size)))
                         } else {
-                            add("Общий размер: ${formatFileSize(properties.size)}")
-                            add("Файлов: ${properties.files}")
-                            add("Вложенных папок: ${properties.folders}")
+                            add(appText(Msg.pc_total_size, formatFileSize(properties.size)))
+                            add(appText(Msg.pc_files, properties.files))
+                            add(appText(Msg.pc_subfolders, properties.folders))
                         }
-                        if (properties.incomplete) add("Неполный результат. Учтены только доступные сведения.")
+                        if (properties.incomplete) add(appText(Msg.pc_partial_result_only_available_information_is))
                     }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                result = listOf("Не удалось получить свойства. ${describe(error)}")
+                result = listOf(appText(Msg.pc_could_not_load_properties, describe(error)))
             } finally {
                 dialog = result?.let { FileOperationDialog.Message(title, it) }
             }
@@ -388,16 +391,16 @@ internal class BrowserOperations {
     ) {
         if (items.isEmpty()) return
         val title = when {
-            delete -> "Удаление"
-            move -> "Перемещение"
-            else -> "Копирование"
+            delete -> appText(Msg.pc_deleting)
+            move -> appText(Msg.pc_moving)
+            else -> appText(Msg.pc_copying)
         }
         if (!delete && destination == null) {
-            notifyFailure(title, "Каталог назначения отсутствует или недоступен.")
+            notifyFailure(title, appText(Msg.pc_destination_folder_missing_or_unavailable))
             return
         }
         if (!mutation.tryLock()) {
-            notifyFailure(title, "Дождитесь завершения другой файловой операции.")
+            notifyFailure(title, appText(Msg.pc_wait_for_the_other_file_operation))
             return
         }
         val permits = com.famicombro.pocketcommander.filesystem.writePermits.state.value
@@ -465,7 +468,7 @@ internal class BrowserOperations {
             } catch (error: CancellationException) {
                 cancelled = true
                 if (error.suppressed.isNotEmpty()) {
-                    failures += OperationFailure(reporter.currentItem(), "Не удалось полностью убрать незавершённую копию.")
+                    failures += OperationFailure(reporter.currentItem(), appText(Msg.pc_could_not_fully_remove_the_incomplete_detail))
                 }
             } finally {
                 ticker.cancel()
@@ -476,11 +479,11 @@ internal class BrowserOperations {
                 refresh()
                 dialog = null
                 val lines = buildList {
-                    if (completed.isEmpty()) add("Не выполнено: ${items.size} из ${items.size}")
-                    else add("Успешно: ${completed.size} из ${items.size}")
-                    if (skipped > 0) add("Пропущено: $skipped")
-                    if (mergedEntries > 0) add("При объединении обработано объектов: $mergedEntries")
-                    if (cancelled) add("Операция отменена. Для текущего объекта проверьте состояние источника и назначения.")
+                    if (completed.isEmpty()) add(appText(Msg.pc_failed_of, items.size, items.size))
+                    else add(appText(Msg.pc_completed_of, completed.size, items.size))
+                    if (skipped > 0) add(appText(Msg.pc_skipped, skipped))
+                    if (mergedEntries > 0) add(appText(Msg.pc_items_processed_during_merge, mergedEntries))
+                    if (cancelled) add(appText(Msg.pc_operation_canceled_check_the_source_and))
                     failures.forEach { add("${it.item} — ${it.reason}") }
                 }
                 notice = FileOperationNotice(
@@ -507,17 +510,17 @@ internal class BrowserOperations {
         separateFolder: Boolean, selected: List<OperationSource>?, verifyExtractedFiles: Boolean, refresh: () -> Unit
     ) {
         if (destination == null) {
-            notifyFailure("Распаковка ZIP", "Каталог назначения отсутствует или недоступен.")
+            notifyFailure(appText(Msg.pc_extract_zip), appText(Msg.pc_destination_folder_missing_or_unavailable))
             return
         }
         val source = selected?.firstOrNull()?.parent ?: BrowserLocation.Archive(archive)
-        runArchive(scope, storage, "Распаковка ZIP", source, destination, refresh) {
+        runArchive(scope, storage, appText(Msg.pc_extract_zip), source, destination, refresh) {
             val protected = listOf(storage.source(archive).address)
             reporter.begin(ProgressStage.ZIP_READ, ProgressTotals(bytes = archive.item.resource.size), archive.item.name)
             storage.withArchive(archive, { reporter.bytesProcessed(it.toLong()) }, reporter::cleanupStarted) { root, node ->
                 val totals = ProgressTotalCounter()
                 val entries = when {
-                    separateFolder -> listOf(node(root, archive.item.name.dropLast(4).ifBlank { "Архив" }))
+                    separateFolder -> listOf(node(root, archive.item.name.dropLast(4).ifBlank { appText(Msg.pc_archive) }))
                     selected != null -> selected.map { entry ->
                         val indexed = root.at(entry.item.resource.id.split('/'))
                         totals.add(indexed.fileCount, indexed.totalBytes)
@@ -568,7 +571,7 @@ internal class BrowserOperations {
         destination: BrowserLocation, refresh: () -> Unit, run: suspend ArchiveWork.() -> Unit
     ) {
         if (!mutation.tryLock()) {
-            notifyFailure(title, "Дождитесь завершения другой файловой операции.")
+            notifyFailure(title, appText(Msg.pc_wait_for_the_other_file_operation))
             return
         }
         notice = null
@@ -590,8 +593,8 @@ internal class BrowserOperations {
                     operation.run()
                 }
             } catch (error: CancellationException) {
-                errorMessage = if (error.suppressed.isEmpty()) "Операция отменена."
-                    else "Операция отменена. Не удалось убрать незавершённую копию."
+                errorMessage = if (error.suppressed.isEmpty()) appText(Msg.pc_operation_canceled_detail)
+                    else appText(Msg.pc_operation_canceled_could_not_remove_the)
             } catch (error: Exception) {
                 Log.w("PocketFileOps", "ZIP failed: stage=${progress.value.stage.name}, type=${error.javaClass.simpleName}")
                 errorMessage = describe(error)
@@ -603,10 +606,10 @@ internal class BrowserOperations {
                 refresh()
                 val skipped = work?.skipped ?: 0
                 val lines = buildList {
-                    add("Успешно: ${work?.completed ?: 0}")
-                    if (skipped > 0) add("Пропущено: $skipped")
-                    work?.merged?.takeIf { it > 0 }?.let { add("При объединении обработано объектов: $it") }
-                    work?.timestampsSkipped?.takeIf { it > 0 }?.let { add("Не удалось сохранить дату изменения: $it") }
+                    add(appText(Msg.pc_completed, work?.completed ?: 0))
+                    if (skipped > 0) add(appText(Msg.pc_skipped, skipped))
+                    work?.merged?.takeIf { it > 0 }?.let { add(appText(Msg.pc_items_processed_during_merge, it)) }
+                    work?.timestampsSkipped?.takeIf { it > 0 }?.let { add(appText(Msg.pc_modification_times_not_preserved, it)) }
                     errorMessage?.let(::add)
                 }
                 notice = FileOperationNotice(title, lines, errorMessage != null || skipped > 0 || (work?.timestampsSkipped ?: 0) > 0)
@@ -615,11 +618,11 @@ internal class BrowserOperations {
     }
 
     private fun describe(error: Exception): String = when (error) {
-        is FileAlreadyExistsException -> "Объект с таким именем уже существует."
-        is java.util.zip.ZipException -> "Ошибка структуры ZIP или повторяющиеся имена записей."
-        is AccessDeniedException -> "Нет доступа к объекту."
-        is VolumeUnavailableException -> "Накопитель недоступен."
-        is SecurityException -> error.message ?: "Нет разрешения на операцию."
-        else -> error.message ?: "Ошибка файловой системы."
+        is FileAlreadyExistsException -> appText(Msg.pc_an_item_with_this_name_already)
+        is java.util.zip.ZipException -> appText(Msg.pc_invalid_zip_structure_or_duplicate_entries)
+        is AccessDeniedException -> appText(Msg.pc_item_access_denied)
+        is VolumeUnavailableException -> appText(Msg.pc_storage_unavailable)
+        is SecurityException -> error.message?.let(::workerError) ?: appText(Msg.pc_permission_denied)
+        else -> error.message?.let(::workerError) ?: appText(Msg.pc_file_system_error)
     }
 }

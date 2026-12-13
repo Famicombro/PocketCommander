@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.input
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.view.KeyEvent
 
 internal enum class InputMode { BROWSER, SETTINGS, DIAGNOSTICS, LEARNING, REVIEW, PRACTICE }
@@ -9,8 +12,14 @@ internal data class InputPress(
     val keyboard: Boolean = false, val allowSystemShortcut: Boolean = false
 )
 
+// Keep resource references until the diagnostic is displayed. The router never
+// needs to format translated text while a key is held.
+internal class DiagnosticText(val id: Int, private vararg val arguments: Any) {
+    override fun toString(): String = appText(id, *arguments)
+}
+
 internal data class InputResult(val consumed: Boolean, val action: InputAction?, val candidate: InputPress? = null,
-    val reason: String = "unmapped", val hotkey: HotkeyAction? = null
+    val reason: DiagnosticText = DiagnosticText(Msg.diag_unmapped), val hotkey: HotkeyAction? = null
 )
 
 internal class InputRouter(
@@ -28,7 +37,7 @@ internal class InputRouter(
         var dualRepresentation: Boolean = false,
         val modifier: HotkeyModifier? = null,
         var modifierTapContext: Long? = null,
-        val route: String = "held"
+        val route: DiagnosticText = DiagnosticText(Msg.diag_held)
     )
 
     private data class Released(val press: InputPress, val consumed: Boolean, val time: Long)
@@ -74,14 +83,14 @@ internal class InputRouter(
                     perform(tap) && held.none { it.executed && it.action == tap }
                 ) onActionReleased?.invoke(tap)
             }
-            return InputResult(active.consumed || isolated, active.action, reason = "released: ${active.route}")
+            return InputResult(active.consumed || isolated, active.action, reason = DiagnosticText(Msg.diag_release, active.route))
         }
         if (active != null) {
             if (active.press.binding.crossesAxis(press.binding)) active.dualRepresentation = true
             active.bindings.add(press.binding)
             return InputResult(active.consumed || isolated, active.action, reason = active.route)
         }
-        if (repeat > 0) return InputResult(isolated || managedNavigation, action, reason = "platform repeat without ownership")
+        if (repeat > 0) return InputResult(isolated || managedNavigation, action, reason = DiagnosticText(Msg.diag_repeat))
         val alias = released.lastOrNull {
             it.press.device == press.device && it.press.binding.crossesAxis(press.binding) &&
                 it.press.binding.equivalent(press.binding)
@@ -91,7 +100,7 @@ internal class InputRouter(
             val modifier = press.binding.modifier().takeIf { action != InputAction.SELECT && !press.keyboard && hotkeysEnabled() }
             held.add(Held(press, mutableSetOf(press.binding), action, alias.consumed, null,
                 dualRepresentation = true, modifier = modifier))
-            return InputResult(alias.consumed || isolated, action, reason = "equivalent release duplicate")
+            return InputResult(alias.consumed || isolated, action, reason = DiagnosticText(Msg.diag_duplicate))
         }
         cancelSelectionTimer()
         if (!press.keyboard && hotkeysEnabled()) {
@@ -101,7 +110,8 @@ internal class InputRouter(
                 val buttonHeld = held.any { it.press.device == press.device && it.press.binding.hotkeyButton() != null }
                 alreadyHeld.forEach { it.modifierTapContext = null }
                 stopRepeating()
-                val route = "modifier $modifier" + (action?.let { " · tap: $it" } ?: "")
+                val route = if (action == null) DiagnosticText(Msg.diag_modifier, modifier)
+                    else DiagnosticText(Msg.diag_tap, modifier, DiagnosticText(action.label))
                 held.add(Held(press, mutableSetOf(press.binding), action, true, null,
                     modifier = modifier, modifierTapContext = repeatContext.takeIf { alreadyHeld.isEmpty() && !buttonHeld },
                     route = route))
@@ -114,11 +124,11 @@ internal class InputRouter(
                 val hotkey = modifiers.singleOrNull()?.modifier?.let { Hotkey(it, button) }
                 val shortcut = hotkey?.let { layout.hotkeyAction(press.profile, it) }
                 val detail = when {
-                    hotkey == null -> "L2 + R2: blocked"
-                    shortcut == null -> "${hotkey.label}: unassigned"
-                    mode == InputMode.DIAGNOSTICS -> "${hotkey.label}: $shortcut (diagnostics)"
-                    mode == InputMode.BROWSER && onHotkey?.invoke(shortcut) == true -> "${hotkey.label}: $shortcut (executed)"
-                    else -> "${hotkey.label}: $shortcut (blocked)"
+                    hotkey == null -> DiagnosticText(Msg.diag_blocked)
+                    shortcut == null -> DiagnosticText(Msg.diag_empty, hotkey.label)
+                    mode == InputMode.DIAGNOSTICS -> DiagnosticText(Msg.diag_test, hotkey.label, DiagnosticText(shortcut.label))
+                    mode == InputMode.BROWSER && onHotkey?.invoke(shortcut) == true -> DiagnosticText(Msg.diag_run, hotkey.label, DiagnosticText(shortcut.label))
+                    else -> DiagnosticText(Msg.diag_denied, hotkey.label, DiagnosticText(shortcut.label))
                 }
                 held.add(Held(press, mutableSetOf(press.binding), null, true, null, route = detail))
                 return InputResult(true, null, reason = detail, hotkey = shortcut)
@@ -139,8 +149,8 @@ internal class InputRouter(
         val context = repeatContext
         val executed = canExecute && action != null && perform(action)
         if (mode != origin) {
-            held.add(Held(press, mutableSetOf(press.binding), null, true, null, route = "mode change release guard"))
-            return InputResult(true, action, reason = "mode changed")
+            held.add(Held(press, mutableSetOf(press.binding), null, true, null, route = DiagnosticText(Msg.diag_mode_guard)))
+            return InputResult(true, action, reason = DiagnosticText(Msg.diag_mode))
         }
         val consumed = isolated || executed || managedNavigation
         var next: Long? = null
@@ -159,11 +169,11 @@ internal class InputRouter(
         held.add(Held(press, mutableSetOf(press.binding), action, consumed, next, executed))
         val candidate = if (origin == InputMode.LEARNING && allowCapture && press.profile != null) press else null
         return InputResult(consumed, action, candidate, when {
-            executed -> "executed"
-            isolated -> "isolated"
-            managedNavigation -> "managed navigation ignored"
-            action == null -> "unmapped"
-            else -> "delegated"
+            executed -> DiagnosticText(Msg.diag_executed)
+            isolated -> DiagnosticText(Msg.diag_isolated)
+            managedNavigation -> DiagnosticText(Msg.diag_ignored)
+            action == null -> DiagnosticText(Msg.diag_unmapped)
+            else -> DiagnosticText(Msg.diag_delegated)
         })
     }
 
@@ -240,7 +250,7 @@ internal class InputRouter(
         for (index in held.indices) {
             val press = held[index]
             held[index] = Held(press.press, press.bindings, null, true, null,
-                dualRepresentation = press.dualRepresentation, route = "release guard")
+                dualRepresentation = press.dualRepresentation, route = DiagnosticText(Msg.diag_guard))
         }
     }
 

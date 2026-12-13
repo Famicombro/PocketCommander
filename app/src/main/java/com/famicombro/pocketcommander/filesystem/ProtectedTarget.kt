@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import java.io.*
 import java.security.MessageDigest
 import java.util.UUID
@@ -84,7 +87,7 @@ internal class ProtectedTarget private constructor(
             override fun close() {
                 if (hash != null) return
                 stamp = request(WriteOp.SEAL)
-                if (stamp.size != count) throw IOException("Размер копии не совпадает")
+                if (stamp.size != count) throw IOException(appText(Msg.pc_copy_size_mismatch))
                 hash = digest.digest()
             }
         }
@@ -96,7 +99,7 @@ internal class ProtectedTarget private constructor(
         return SafeReplacement { prepared ->
             val stage = prepared as ProtectedTarget
             require(stage.parent === parent && stage.created && stage.hash != null)
-            stamp.replacementMismatch(stage.stamp)?.let { throw IOException("Замена запрещена: различается $it") }
+            stamp.replacementMismatch(stage.stamp)?.let { throw IOException(appText(Msg.pc_replacement_blocked_attribute_mismatch, it)) }
             replace(stage)
         }
     }
@@ -110,11 +113,11 @@ internal class ProtectedTarget private constructor(
             val n = it.read(buffer)
             if (n < 0) break
             count += n
-            if (count > stamp.size) throw IOException("Размер файла изменился")
+            if (count > stamp.size) throw IOException(appText(Msg.pc_file_size_changed))
             output?.write(buffer, 0, n)
             digest.update(buffer, 0, n)
         }
-        if (count != stamp.size) throw IOException("Неполная копия")
+        if (count != stamp.size) throw IOException(appText(Msg.pc_incomplete_copy))
         digest.digest()
     }
 
@@ -122,7 +125,7 @@ internal class ProtectedTarget private constructor(
         val folder = requireNotNull(parent)
         val id = UUID.randomUUID().toString()
         val dir = File(backups, "restore/$id")
-        if (!dir.mkdirs()) throw IOException("Недоступно хранилище резервных копий")
+        if (!dir.mkdirs()) throw IOException(appText(Msg.pc_backup_storage_unavailable))
         val backup = File(dir, "original")
         val original = try {
             // Count available bytes only. Do not rely on evicting other apps' caches.
@@ -142,7 +145,7 @@ internal class ProtectedTarget private constructor(
         } catch (e: Exception) {
             backup.delete()
             if (e is CancellationException) throw e
-            throw IOException("Не удалось создать и проверить резервную копию. Проверьте свободное место")
+            throw IOException(appText(Msg.pc_could_not_create_and_verify_backup))
         }
         val fresh = requireNotNull(stage.hash)
         require(request(WriteOp.VERIFY, original + fresh, stage.name) == stage.stamp)
@@ -174,9 +177,9 @@ internal class ProtectedTarget private constructor(
                     stamp.sameAttributes(result.stamp) && result.checksum(result.openRead()).contentEquals(original)
                 }.getOrDefault(false)
             }
-            if (!restored) throw IOException("Проверьте файл и восстановите оригинал из резервной копии $id")
+            if (!restored) throw IOException(appText(Msg.pc_check_the_file_and_restore_the, id))
             if (error is CancellationException) throw error
-            throw IOException("Замена не завершена. Оригинал сохранён")
+            throw IOException(appText(Msg.pc_replacement_incomplete_original_preserved))
         }
     }
 }

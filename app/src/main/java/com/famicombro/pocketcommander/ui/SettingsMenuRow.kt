@@ -2,6 +2,7 @@ package com.famicombro.pocketcommander.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -18,13 +19,14 @@ import androidx.compose.ui.unit.dp
 internal fun SettingsMenuRow(
     label: String, icon: Int?, focused: Boolean, modifier: Modifier = Modifier,
     detail: String? = null, checked: Boolean? = null, selected: Boolean = false,
-    onChoose: (() -> Unit)? = null
+    trailing: String? = null, singleChoice: Boolean = false, onChoose: (() -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
     val ink = if (focused) colors.onSecondaryContainer else colors.onSurface
     val action = when {
         onChoose == null -> Modifier
         checked != null -> Modifier.toggleable(checked, role = Role.Checkbox) { onChoose() }
+        singleChoice -> Modifier.selectable(selected, role = Role.RadioButton) { onChoose() }
         else -> Modifier.clickable(role = Role.Button, onClick = onChoose)
     }
     Row(
@@ -40,6 +42,9 @@ internal fun SettingsMenuRow(
             Text(label, color = ink, style = if (onChoose == null) MaterialTheme.typography.titleSmall
                 else MaterialTheme.typography.bodyLarge)
             if (detail != null) Text(detail, color = ink, style = MaterialTheme.typography.bodySmall)
+        }
+        if (trailing != null) {
+            Text(trailing, color = ink, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 8.dp))
         }
         if (checked != null || selected) {
             Box(Modifier.padding(start = 8.dp).size(28.dp), contentAlignment = Alignment.Center) {

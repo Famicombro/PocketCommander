@@ -1,5 +1,9 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+import com.famicombro.pocketcommander.workerError
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -92,12 +96,12 @@ internal class FileOperations {
         suspend fun count(node: OperationNode?, depth: Int, parents: MutableSet<Any>, info: PropertyInfo? = null) {
             try {
                 currentCoroutineContext().ensureActive()
-                if (depth > 128) throw IOException("Слишком глубокий каталог")
+                if (depth > 128) throw IOException(appText(Msg.pc_folder_nesting_too_deep))
                 val metadata = info ?: requireNotNull(node).propertyInfo()
                 if (metadata.directory) {
                     val directory = requireNotNull(node)
                     val identity = directory.identity
-                    if (!parents.add(identity)) throw IOException("Обнаружен цикл")
+                    if (!parents.add(identity)) throw IOException(appText(Msg.pc_cycle_detected))
                     if (depth > 0) folders++
                     try {
                         directory.visitPropertyChildren({ incomplete = true }) { child, details ->
@@ -143,7 +147,7 @@ internal class FileOperations {
         keepCompletedOnCancel: Boolean = false,
         onBytes: (Int) -> Unit = {}
     ) = withContext(Dispatchers.IO) {
-        if (destination is AdbNode) throw SecurityException("Только чтение")
+        if (destination is AdbNode) throw SecurityException(appText(Msg.pc_read_only))
         if (move && source is AdbNode) source.requireRemovalPermit()
         if (destination is ProtectedTarget) {
             if (source is AdbNode) {
@@ -152,20 +156,20 @@ internal class FileOperations {
                 val folder = requireNotNull(destination.address.external)
                 val output = folder.copy(parts = folder.parts + (targetName ?: source.name).lowercase())
                 if (output.containsChild(origin) || output == origin && move)
-                    throw IOException("Назначение пересекается с источником")
+                    throw IOException(appText(Msg.pc_destination_overlaps_source))
             } else if (source is ProtectedTarget || source.address.rootSource ||
                 source.address.protectedAdb || !source.address.appPrivate && source.address.external == null ||
                 source.address.external?.parts?.firstOrNull() == "android")
-                throw SecurityException("Разрешено только копирование из обычного каталога вне Android")
+                throw SecurityException(appText(Msg.pc_only_copying_from_a_regular_folder))
             destination.checkLive()
         }
-        if (move && sameParent) throw IOException("Объект уже находится в каталоге назначения")
+        if (move && sameParent) throw IOException(appText(Msg.pc_item_is_already_in_the_destination))
         source.requireSeparate(destination)
         val snapshot = captureForOperation(source, observer.takeIf { reportTreeTotals })
         val destinationDocument = destination.address.document
         if (snapshot.directory && destinationDocument != null &&
             destinationDocument in directoryIdentities(snapshot) { it.address.document ?: it.identity }
-        ) throw IOException("Назначение находится в исходном каталоге")
+        ) throw IOException(appText(Msg.pc_destination_is_inside_the_source_folder))
         val transfer = Transfer(move, onConflict, directoryIdentity, onMergedEntry, canReplaceTarget, observer, onBytes,
             verifyZipDestination, keepCompletedOnCancel)
         copyEntry(snapshot, destination, transfer, onCompleted, sameParent, targetName,
@@ -214,8 +218,8 @@ internal class FileOperations {
                 when (onConflict(TransferConflict(item, item, canReplace = false, sameObject = true))) {
                     ConflictChoice.KEEP_BOTH -> createSiblingCopy(source, destination)
                     ConflictChoice.SKIP -> return 0
-                    ConflictChoice.CANCEL -> throw CancellationException("Операция отменена")
-                    ConflictChoice.REPLACE, ConflictChoice.MERGE -> throw IOException("Нельзя заменить или объединить объект с самим собой")
+                    ConflictChoice.CANCEL -> throw CancellationException(appText(Msg.pc_operation_canceled))
+                    ConflictChoice.REPLACE, ConflictChoice.MERGE -> throw IOException(appText(Msg.pc_cannot_replace_an_item_with_itself))
                 }
             }
             else -> try {
@@ -239,7 +243,7 @@ internal class FileOperations {
                 } else null
                 if (branch != null && isDirectory && existing.isDirectory) {
                     return mergeDirectories(snapshot, existing, transfer,
-                        merge ?: throw IOException("Каталоги пересекаются"), onCompleted)
+                        merge ?: throw IOException(appText(Msg.pc_folders_overlap)), onCompleted)
                 }
                 val details = conflictItem(existing)
                 val replacement = if (!isDirectory && (!source.address.rootSource || existing is ProtectedTarget) && transfer.canReplaceTarget(existing) &&
@@ -251,13 +255,13 @@ internal class FileOperations {
                     sourceFolders = branch?.sourceFolders.orEmpty(),
                     destinationFolders = branch?.destinationFolders.orEmpty()
                 ))) {
-                    ConflictChoice.CANCEL -> throw CancellationException("Операция отменена")
+                    ConflictChoice.CANCEL -> throw CancellationException(appText(Msg.pc_operation_canceled))
                     ConflictChoice.SKIP -> return 0
                     ConflictChoice.MERGE -> return mergeDirectories(snapshot, existing, transfer,
-                        merge ?: throw IOException("Безопасное объединение недоступно"), onCompleted)
+                        merge ?: throw IOException(appText(Msg.pc_safe_merge_unavailable)), onCompleted)
                     ConflictChoice.KEEP_BOTH -> createSiblingCopy(source, destination)
                     ConflictChoice.REPLACE -> {
-                        if (!canReplace) throw IOException("Безопасная замена недоступна")
+                        if (!canReplace) throw IOException(appText(Msg.pc_safe_replacement_unavailable))
                         replace = replacement
                         destination.create(".pocket-commander-${UUID.randomUUID()}.tmp", false)
                     }
@@ -276,7 +280,7 @@ internal class FileOperations {
                 if (reportTreeTotals) transfer.observer?.discoveredTotals(snapshot.fileCount, bytes)
                 val directory = destination.path.toFile()
                 if (bytes != null && directory.totalSpace > 0 && bytes > directory.usableSpace) {
-                    throw IOException("Недостаточно места")
+                    throw IOException(appText(Msg.pc_not_enough_space))
                 }
             }
             if (transfer.move) checkDeletion(snapshot)
@@ -311,7 +315,7 @@ internal class FileOperations {
                 }
             }
             if (error !is CancellationException && cleanupFailed) {
-                throw IOException("${error.message.orEmpty()} Не удалось полностью убрать незавершённую копию.", error)
+                throw IOException(appText(Msg.pc_could_not_fully_remove_the_incomplete, workerError(error.message.orEmpty())), error)
             }
             throw error
         }
@@ -323,7 +327,7 @@ internal class FileOperations {
                 withContext(NonCancellable) { remove(snapshot) }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                throw IOException("Копия сохранена. Исходный объект удалён не полностью: ${error.message.orEmpty()}", error)
+                throw IOException(appText(Msg.pc_copy_saved_source_removal_incomplete, workerError(error.message.orEmpty())), error)
             }
         }
         if (branch != null) transfer.onMergedEntry()
@@ -356,7 +360,7 @@ internal class FileOperations {
         if (allCompleted) {
             currentCoroutineContext().ensureActive()
             if (transfer.move) {
-                if (source.node.children().isNotEmpty()) throw IOException("Исходный каталог изменился и не пуст")
+                if (source.node.children().isNotEmpty()) throw IOException(appText(Msg.pc_source_folder_changed_and_is_not))
                 source.node.deleteEmpty()
             }
             onCompleted(destination)
@@ -481,7 +485,7 @@ internal class FileOperations {
             }
         }
         if (target is ProtectedTarget && source.size != null && source.size != target.size)
-            throw IOException("Размер копии не совпадает")
+            throw IOException(appText(Msg.pc_copy_size_mismatch))
         tree.digest = sum
         transfer.observer?.fileWritten()
         retained?.keep(target)
@@ -521,7 +525,7 @@ internal class FileOperations {
                 // Creation itself detects a competing file, including after a directory was listed.
             }
         }
-        throw IOException("Не удалось подобрать свободное имя для копии")
+        throw IOException(appText(Msg.pc_could_not_find_an_available_name))
     }
 
     private suspend fun conflictItem(node: OperationNode, snapshot: Tree? = null): ConflictItem {
@@ -545,7 +549,7 @@ internal class FileOperations {
         currentCoroutineContext().ensureActive()
         if (tree.node.isDirectory) {
             if (tree.node.children().map { it.identity }.toSet() != tree.children.map { it.node.identity }.toSet()) {
-                throw IOException("Содержимое каталога изменилось")
+                throw IOException(appText(Msg.pc_folder_contents_changed))
             }
             retained?.parents?.addLast(tree.node)
             try {
@@ -560,7 +564,7 @@ internal class FileOperations {
                     if (observer == null) digest(input)
                     else digest(input) { observer.bytesVerified(it.toLong()) }
                 })) {
-                throw IOException("Проверка содержимого файла не пройдена")
+                throw IOException(appText(Msg.pc_file_content_verification_failed))
             }
             retained?.keep(tree.node)
             observer?.fileProcessed()
@@ -585,7 +589,7 @@ internal class FileOperations {
 
     private suspend fun checkTree(node: OperationNode, depth: Int, parents: Set<Any>) {
         currentCoroutineContext().ensureActive()
-        if (depth > 128 || node.identity in parents) throw IOException("Обнаружен цикл или слишком глубокий каталог")
+        if (depth > 128 || node.identity in parents) throw IOException(appText(Msg.pc_cycle_detected_or_folder_nesting_too))
     }
 
     private suspend fun digest(

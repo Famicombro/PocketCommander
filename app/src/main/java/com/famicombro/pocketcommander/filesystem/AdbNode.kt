@@ -1,5 +1,8 @@
 package com.famicombro.pocketcommander.filesystem
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
+
 import android.os.ParcelFileDescriptor
 import com.famicombro.pocketcommander.model.FileItem
 import com.famicombro.pocketcommander.model.LocalResource
@@ -26,16 +29,16 @@ private class BinderReader(private val mode: ReadMode) : AdbReader {
     private val service = AdbSession.service(mode)
     override fun writeCommand(request: ByteArray): ByteArray = service.writeCommand(request)
     override fun checkSession() {
-        if (AdbSession.service(mode) !== service) throw SecurityException("Сеанс Shizuku изменился")
+        if (AdbSession.service(mode) !== service) throw SecurityException(appText(Msg.pc_shizuku_session_changed))
     }
 
     override fun list(parts: List<String>, device: Long, inode: Long): InputStream =
         ParcelFileDescriptor.AutoCloseInputStream(service.list(parts.toTypedArray(), device, inode)
-            ?: throw IOException("Каталог недоступен"))
+            ?: throw IOException(appText(Msg.pc_folder_unavailable)))
 
     override fun read(parts: List<String>, device: Long, inode: Long): InputStream =
         ParcelFileDescriptor.AutoCloseInputStream(service.read(parts.toTypedArray(), device, inode)
-            ?: throw IOException("Файл недоступен"))
+            ?: throw IOException(appText(Msg.pc_file_unavailable)))
 }
 
 internal class AdbNode private constructor(
@@ -66,7 +69,7 @@ internal class AdbNode private constructor(
                 throw e
             } catch (e: IllegalStateException) {
                 Result.failure(if (e.message == MISSING_ENTRY)
-                    java.io.FileNotFoundException("Каталог отсутствует") else IOException("Ошибка службы"))
+                    java.io.FileNotFoundException(appText(Msg.pc_folder_not_found)) else IOException(appText(Msg.pc_service_error)))
             } catch (e: Exception) { Result.failure(e) }
         }
     }
@@ -82,7 +85,7 @@ internal class AdbNode private constructor(
         val response = try {
             service.writeCommand(request.encode())
         } catch (_: android.os.RemoteException) {
-            throw IOException("Нет ответа службы Shizuku (${request.op})")
+            throw IOException(appText(Msg.pc_no_response_from_shizuku, request.op))
         }
         return try {
             decodeWriteResult(response)
@@ -117,7 +120,7 @@ internal class AdbNode private constructor(
 
     private fun entries(strict: Boolean, checkCancellation: () -> Unit): List<AdbNode> {
         checkSession()
-        if (!isDirectory) throw IOException("Не каталог")
+        if (!isDirectory) throw IOException(appText(Msg.pc_not_a_folder))
         val result = mutableListOf<AdbNode>()
         DataInputStream(service.list(parts, device, inode).buffered()).use { input ->
             while (input.readBoolean()) {
@@ -125,7 +128,7 @@ internal class AdbNode private constructor(
                 if (result.size % 256 == 0) checkSession()
                 val child = input.readUTF()
                 if (child.isEmpty()) {
-                    if (strict) throw IOException("Каталог содержит ссылки или недоступные объекты")
+                    if (strict) throw IOException(appText(Msg.pc_folder_contains_links_or_inaccessible_items))
                     continue
                 }
                 validateOperationName(child)
@@ -144,7 +147,7 @@ internal class AdbNode private constructor(
 
     override fun openRead(): InputStream {
         checkSession()
-        if (isDirectory) throw IOException("Выбран каталог")
+        if (isDirectory) throw IOException(appText(Msg.pc_a_folder_is_selected))
         return object : FilterInputStream(service.read(parts, device, inode)) {
             private var remaining = 0
             private fun guard() {
@@ -167,7 +170,7 @@ internal class AdbNode private constructor(
         }
     }
 
-    private fun denied(): Nothing = throw SecurityException("Каталог доступен только для чтения")
+    private fun denied(): Nothing = throw SecurityException(appText(Msg.pc_folder_is_read_only))
     override fun openWrite() = denied()
     override fun create(name: String, directory: Boolean) = denied()
     fun requireRemovalPermit() = writePermits.require(mode, removalToken)
@@ -188,7 +191,7 @@ internal class AdbNode private constructor(
         val actual = send(request)
         if (device != actual.dev || inode != actual.ino || isDirectory != (actual.mode and 0xf000 == 0x4000) ||
             !isDirectory && (size != actual.size || lastModified != actual.modified * 1000))
-            throw IOException("Объект изменился. Обновите список")
+            throw IOException(appText(Msg.pc_item_changed_refresh_the_list))
         removal = request.copy(op = WriteOp.REMOVE, expected = actual)
     }
 
@@ -198,7 +201,7 @@ internal class AdbNode private constructor(
         val current = if (isDirectory) {
             // Removing the children changes the directory's size and modification time.
             val now = send(request.copy(op = WriteOp.INSPECT))
-            if (!now.sameNode(requireNotNull(request.expected))) throw IOException("Каталог изменился")
+            if (!now.sameNode(requireNotNull(request.expected))) throw IOException(appText(Msg.pc_folder_changed))
             request.copy(expected = now)
         } else request
         writePermits.require(mode, removalToken)
