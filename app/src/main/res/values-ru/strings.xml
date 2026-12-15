@@ -385,6 +385,8 @@
     <string name="pc_item_was_replaced">Объект был заменён</string>
     <string name="pc_item_is_not_a_folder">Объект не является каталогом</string>
     <string name="pc_unknown_copy_type">Неизвестный тип копии</string>
+    <string name="pc_native_move_validation_failed">Не удалось подтвердить пути или результат системного переноса (errno %1$d)</string>
+    <string name="pc_native_move_failed">Системное перемещение не завершилось штатно (errno %1$d)</string>
     <string name="pc_destination_item_changed">Объект назначения изменился</string>
     <string name="pc_item_is_not_a_file">Объект не является файлом</string>
     <string name="pc_storage_root_is_protected">Корень накопителя защищён</string>

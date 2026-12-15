@@ -164,6 +164,14 @@ internal class FileOperations {
             destination.checkLive()
         }
         if (move && sameParent) throw IOException(appText(Msg.pc_item_is_already_in_the_destination))
+        if (move && source is LocalOperationNode && destination is LocalOperationNode) {
+            val moved = source.trySystemMove(destination, targetName ?: source.name)
+            if (moved != null) {
+                onCompleted(moved)
+                if (!moved.isDirectory) observer?.fileProcessed()
+                return@withContext 0
+            }
+        }
         source.requireSeparate(destination)
         val snapshot = captureForOperation(source, observer.takeIf { reportTreeTotals })
         val destinationDocument = destination.address.document

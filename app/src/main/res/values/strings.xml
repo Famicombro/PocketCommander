@@ -385,6 +385,8 @@
     <string name="pc_item_was_replaced">Item was replaced</string>
     <string name="pc_item_is_not_a_folder">Item is not a folder</string>
     <string name="pc_unknown_copy_type">Unknown copy type</string>
+    <string name="pc_native_move_validation_failed">Could not verify paths or the system move result (errno %1$d)</string>
+    <string name="pc_native_move_failed">System move did not complete normally (errno %1$d)</string>
     <string name="pc_destination_item_changed">Destination item changed</string>
     <string name="pc_item_is_not_a_file">Item is not a file</string>
     <string name="pc_storage_root_is_protected">Storage root is protected</string>

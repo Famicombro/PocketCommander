@@ -31,7 +31,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
 import java.nio.channels.Channels
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.NoSuchFileException
@@ -142,9 +145,20 @@ internal class OperationStorage(private val context: Context) {
                 return requireNotNull(changed)
             } finally { target.release() }
         }
+        return renameInDirectory(node, parent, name)
+    }
+
+    internal suspend fun renameInDirectory(node: OperationNode, parent: OperationNode, name: String): NameChange {
         val caseOnly = node.name.equals(name, ignoreCase = true) &&
             (parent !is LocalOperationNode || Files.exists(parent.path.resolve(name), NOFOLLOW_LINKS))
-        if (caseOnly && parent.children().any { it.name == name }) throw FileAlreadyExistsException(name)
+        if (caseOnly) {
+            if (node is LocalOperationNode && parent is LocalOperationNode) {
+                val target = parent.path.resolve(name)
+                if (Files.isSymbolicLink(target) || !Files.isSameFile(node.path, target))
+                    throw FileAlreadyExistsException(name)
+            }
+            if (parent.children().any { it.name == name }) throw FileAlreadyExistsException(name)
+        }
         val engine = FileOperations()
         var result: OperationNode = node
         if (caseOnly) {
@@ -682,6 +696,142 @@ internal class LocalOperationNode(
     private val stagedArchive: Boolean = false,
     private val appPrivate: Boolean = false
 ) : OperationNode {
+    private companion object {
+        val privateNamespace = Any()
+    }
+
+    private inline fun <T> mutateNamespace(action: () -> T): T =
+        if (appPrivate) synchronized(privateNamespace, action) else action()
+
+    internal suspend fun trySystemMove(
+        destination: LocalOperationNode,
+        name: String,
+        moveNative: (String, String, String, String, LongArray) -> Int = NativeRename::move
+    ): LocalOperationNode? {
+        // Shared Android mounts may report failure for native rename with provider-specific
+        // semantics. Select verified transfer before any native mutation on these mounts.
+        if (!appPrivate || !destination.appPrivate || root != destination.root ||
+            stagedArchive || destination.stagedArchive
+        ) return null
+        if (!NativeRename.available) return tryPrivateMove(destination, name)
+        validateOperationName(name)
+        val coroutine = currentCoroutineContext()
+        val sourceParent = path.parent ?: throw SecurityException(appText(Msg.pc_storage_root_is_protected))
+        val target = destination.path.resolve(name)
+        if (target.parent != destination.path) throw IOException(appText(Msg.pc_invalid_file_name))
+
+        checkDeletion()
+        requireSeparate(destination)
+        if (!destination.checked(true).isDirectory || !Files.isWritable(destination.path))
+            throw java.nio.file.AccessDeniedException(destination.path.toString())
+        val sourceDirectory = NativeRename.identity(sourceParent.toString())
+        val targetDirectory = NativeRename.identity(destination.path.toString())
+        val original = NativeRename.identity(path.toString())
+        val beforeTarget = NativeRename.destinationStamp(target.toString())
+        checked(true)
+        destination.checked(true)
+        coroutine.ensureActive()
+        val errno = moveNative(sourceParent.toString(), this.name, destination.path.toString(), name,
+            longArrayOf(sourceDirectory[0], sourceDirectory[1], targetDirectory[0], targetDirectory[1], original[0], original[1], original[2]))
+        return when (NativeRename.outcome(errno)) {
+            NativeMoveOutcome.MOVED -> {
+                destination.checked(false)
+                val moved = destination.at(target)
+                if (!NativeRename.sameObject(original, NativeRename.identity(target.toString())) ||
+                    !NativeRename.sameObject(targetDirectory, NativeRename.identity(destination.path.toString())))
+                    throw IOException(appText(Msg.pc_destination_item_changed))
+                moved
+            }
+            NativeMoveOutcome.CONFLICT -> null
+            NativeMoveOutcome.FALLBACK -> {
+                checked(true)
+                destination.checked(true)
+                requireSeparate(destination)
+                val afterTarget = NativeRename.destinationStamp(target.toString())
+                if (!original.contentEquals(NativeRename.identity(path.toString())) ||
+                    !NativeRename.sameObject(sourceDirectory, NativeRename.identity(sourceParent.toString())) ||
+                    !NativeRename.sameObject(targetDirectory, NativeRename.identity(destination.path.toString())) ||
+                    !beforeTarget.contentEquals(afterTarget))
+                    throw IOException(appText(Msg.pc_destination_item_changed))
+                if (errno == NativeRename.INVALID_ARGUMENT) {
+                    android.util.Log.i("PocketNativeRename", "renameat2 rejected RENAME_NOREPLACE (errno 22); verified transfer")
+                    return null
+                }
+                tryPrivateMove(destination, name)
+            }
+            NativeMoveOutcome.FAILED -> {
+                val message = if (errno < 0) Msg.pc_native_move_validation_failed else Msg.pc_native_move_failed
+                throw IOException(appText(message, kotlin.math.abs(errno)))
+            }
+        }
+    }
+
+    // ATOMIC_MOVE may overwrite. Only the app-owned namespace can be checked and mutated under one lock.
+    internal suspend fun tryPrivateMove(
+        destination: LocalOperationNode,
+        name: String,
+        moveAtomically: (Path, Path) -> Unit = { from, to -> Files.move(from, to, ATOMIC_MOVE) }
+    ): LocalOperationNode? {
+        if (!appPrivate || !destination.appPrivate || root != destination.root) return null
+        validateOperationName(name)
+        val coroutine = currentCoroutineContext()
+        return mutateNamespace {
+            checkDeletion()
+            requireSeparate(destination)
+            if (!destination.checked(true).isDirectory || !Files.isWritable(destination.path))
+                throw java.nio.file.AccessDeniedException(destination.path.toString())
+            val target = destination.path.resolve(name)
+            if (target.parent != destination.path) throw IOException(appText(Msg.pc_invalid_file_name))
+            if (entryExists(target)) return null // The existing conflict policy handles this case.
+            val before = checked(true)
+            if (before.isDirectory) {
+                Files.walkFileTree(path, object : SimpleFileVisitor<Path>() {
+                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        coroutine.ensureActive()
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        coroutine.ensureActive()
+                        if (attrs.isSymbolicLink)
+                            throw SecurityException(appText(Msg.pc_symbolic_links_are_not_supported))
+                        if (!attrs.isRegularFile) throw IOException(appText(Msg.pc_unsupported_item_type))
+                        return FileVisitResult.CONTINUE
+                    }
+                })
+            }
+            coroutine.ensureActive()
+            checked(true)
+            destination.checked(true)
+            if (entryExists(target)) return null
+            try {
+                moveAtomically(path, target)
+            } catch (error: AtomicMoveNotSupportedException) {
+                // Retry by copying only after an explicit unsupported result and an unchanged namespace.
+                destination.checked(true)
+                if (sameMoveObject(before, checked(true)) && !entryExists(target)) return null
+                throw error
+            }
+            val after = destination.attributes(false, target)
+            if (entryExists(path) || !sameMoveObject(before, after))
+                throw IOException(appText(Msg.pc_destination_item_changed))
+            destination.at(target)
+        }
+    }
+
+    private fun entryExists(candidate: Path): Boolean = try {
+        Files.readAttributes(candidate, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        true
+    } catch (_: NoSuchFileException) {
+        false
+    }
+
+    private fun sameMoveObject(before: BasicFileAttributes, after: BasicFileAttributes): Boolean =
+        before.fileKey()?.let { it == after.fileKey() } ?: (
+            before.isDirectory == after.isDirectory && before.size() == after.size() &&
+                before.creationTime() == after.creationTime() && before.lastModifiedTime() == after.lastModifiedTime()
+            )
+
     private fun at(candidate: Path) = LocalOperationNode(root, candidate, access, volumeId, appPrivate = appPrivate)
     val segments: List<String> get() = if (path == root) emptyList() else root.relativize(path).map { it.toString() }
     override val name: String get() = path.fileName.toString()
@@ -850,13 +1000,13 @@ internal class LocalOperationNode(
     private fun replacementStamp(): ReplacementStamp =
         checked(false).let { ReplacementStamp(it.size(), it.lastModifiedTime(), it.creationTime()) }
 
-    private fun replaceWith(prepared: LocalOperationNode, expected: ReplacementStamp): OperationNode {
+    private fun replaceWith(prepared: LocalOperationNode, expected: ReplacementStamp): OperationNode = mutateNamespace {
         checkDeletion()
         if (prepared.path.parent != path.parent || !prepared.checked(true).isRegularFile ||
             !checked(true).isRegularFile || replacementStamp() != expected
         ) throw IOException(appText(Msg.pc_destination_item_changed))
         Files.move(prepared.path, path, ATOMIC_MOVE, REPLACE_EXISTING)
-        return at(path)
+        at(path)
     }
 
     override fun openRead(): java.io.InputStream {
@@ -892,12 +1042,12 @@ internal class LocalOperationNode(
         return path != root && Files.isWritable(path.parent)
     }
 
-    override fun create(name: String, directory: Boolean): OperationNode {
+    override fun create(name: String, directory: Boolean): OperationNode = mutateNamespace {
         validateOperationName(name)
         checked(true)
         val child = path.resolve(name)
         if (directory) Files.createDirectory(child) else Files.createFile(child)
-        return at(child)
+        at(child)
     }
 
     override fun checkDeletion() { prepareDeletion() }
@@ -909,7 +1059,7 @@ internal class LocalOperationNode(
         return directory
     }
 
-    override fun deleteEmpty() {
+    override fun deleteEmpty(): Unit = mutateNamespace {
         checkDeletion()
         Files.delete(path)
     }

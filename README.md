@@ -8,6 +8,7 @@
 - Системные требования приложения — Android 8.0 и новее, `minSdk 26`. `compileSdk` и `targetSdk` равны 37.
 - Модуль `app` использует Kotlin, Jetpack Compose и Material 3. Пакет приложения — `com.famicombro.pocketcommander`.
 - Сборка использует Gradle Wrapper 9.6.0 и AGP 9.5.3. Для демона Gradle в проекте задан JDK 25. Уровень совместимости Java-кода — 11. Точные версии зафиксированы в `gradle/` и `app/build.gradle.kts`.
+- Для JNI-переноса установи Android NDK r28c (28.2.13676358) и CMake 3.22.1 из SDK Manager. AGP может установить их автоматически после принятия лицензий. [Установка компонентов Android SDK](https://developer.android.com/studio/projects/install-ndk).
 - При первом запуске сборки могут потребоваться доступ к репозиториям Gradle и установка SDK и JDK. Локальные настройки, кэши и APK в Git не входят.
 
 ## Сборка и проверки
