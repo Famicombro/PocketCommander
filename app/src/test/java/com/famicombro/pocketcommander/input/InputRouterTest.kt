@@ -136,21 +136,43 @@ class InputRouterTest {
         val down = InputPress(1, null, InputBinding(1, KeyEvent.KEYCODE_DPAD_DOWN))
         val up = InputPress(1, null, InputBinding(1, KeyEvent.KEYCODE_DPAD_UP))
         router.handle(down, true, 0, 0)
-        assertNull(router.verticalRepeatDeadline())
+        assertEquals(0, router.verticalRepeatDirection())
         router.repeat(350)
-        assertEquals(440L, router.verticalRepeatDeadline())
+        assertEquals(440L, router.nextRepeatAt())
+        assertEquals(1, router.verticalRepeatDirection())
         router.handle(up, true, 0, 400)
         assertEquals(490L, router.nextRepeatAt())
         router.repeat(440)
         router.repeat(490)
         router.handle(up, false, 0, 491)
         assertNull(router.nextRepeatAt())
-        assertNull(router.verticalRepeatDeadline())
+        assertEquals(0, router.verticalRepeatDirection())
         router.handle(down, true, 1, 770)
         router.repeat(1000)
         router.handle(down, false, 0, 1001)
         assertEquals(listOf(InputAction.MOVE_DOWN, InputAction.MOVE_DOWN, InputAction.MOVE_UP, InputAction.MOVE_UP), actions)
         assertFalse(router.hasRepeat())
+    }
+
+    @Test
+    fun touchOrPanelSwitchStopsVerticalRepeatUntilASeparatePress() {
+        val actions = mutableListOf<InputAction>()
+        val router = InputRouter(InputLayout()) { actions.add(it); true }
+        val down = InputPress(1, null, InputBinding(1, KeyEvent.KEYCODE_DPAD_DOWN))
+        router.handle(down, true, 0, 0)
+        router.repeat(350)
+        router.stopVerticalRepeating()
+        router.repeat(440)
+        router.handle(down, true, 1, 450)
+        assertEquals(0, router.verticalRepeatDirection())
+        assertFalse(router.hasRepeat())
+        assertEquals(listOf(InputAction.MOVE_DOWN, InputAction.MOVE_DOWN), actions)
+        router.handle(down, false, 0, 460)
+        router.handle(down, true, 0, 500)
+        router.repeat(850)
+        assertEquals(1, router.verticalRepeatDirection())
+        router.reset(1)
+        assertEquals(0, router.verticalRepeatDirection())
     }
 
     @Test

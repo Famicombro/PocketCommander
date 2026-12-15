@@ -80,7 +80,7 @@ internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapt
             .focusable()
     ) {
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)
-            .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer, radius = 50.dp).pocketScrollIndicator(list, sideGutter = 4.dp), state = list) {
+            .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(list, sideGutter = 4.dp), state = list) {
             item("details") {
             Text(appText(Msg.pc_name_conflict), style = MaterialTheme.typography.titleLarge)
             ConflictDetails(appText(Msg.pc_source), conflict.details.source, conflict.source, conflict.details.sourceFolders)

@@ -118,6 +118,9 @@
     <string name="group_unknown_size">Unknown size</string>
     <string name="browser_toolbar_labels">Icon labels</string>
     <string name="browser_show_hidden">Show hidden files</string>
+    <string name="panel_rounding">Rounded interface</string>
+    <string name="panel_corner_radius">Corner radius</string>
+    <string name="panel_corner_radius_value">%1$d dp</string>
     <string name="browser_show_dates">Show date</string>
     <string name="browser_selection_pending">Selected…</string>
     <string name="browser_selection_unknown_size">Unknown size</string>

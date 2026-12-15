@@ -2,7 +2,6 @@ package com.famicombro.pocketcommander.ui
 
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
-import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.DisposableEffect
@@ -20,14 +19,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
+import com.famicombro.pocketcommander.input.DIRECTION_REPEAT_INTERVAL_MS
+import kotlin.math.abs
 
-internal val LocalPocketRepeatDeadline = staticCompositionLocalOf<() -> Long?> { { null } }
+internal val LocalPocketRepeatDirection = staticCompositionLocalOf<() -> Int> { { 0 } }
 
 private data class EdgeHighlight(val direction: Int, val height: Int)
 
@@ -54,7 +56,16 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
         (key == null || presentedKey == key)
 
     fun canActivate(index: Int, key: Any? = null): Boolean {
-        if (edge != null) return false
+        edge?.let { anchor ->
+            if (target() != index) return false
+            val layout = list.layoutInfo
+            val row = layout.visibleItemsInfo.firstOrNull { it.index == index && (key == null || it.key == key) }
+                ?: return false
+            val height = rowHeights[row.key] ?: row.size
+            val bottom = row.offset + row.size
+            return height == anchor.height && if (anchor.direction > 0) bottom == layout.viewportEndOffset
+                else bottom - height == layout.viewportStartOffset
+        }
         if (accepts(index, key)) return true
         if (list.isScrollInProgress) return false
         val layout = list.layoutInfo
@@ -100,7 +111,7 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
             slides = !list.isScrollInProgress && target() == index && layout.offsetTo(index) == 0)
     }
 
-    suspend fun follow(automatic: () -> Boolean, speed: Float, repeatDeadline: () -> Long?) {
+    suspend fun follow(automatic: () -> Boolean, speed: Float, repeatDirection: () -> Int) {
         snapshotFlow {
             if (!automatic()) return@snapshotFlow null
             val index = target() ?: return@snapshotFlow null
@@ -117,7 +128,14 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
             }
             try {
                 if (offset == null || !android.animation.ValueAnimator.areAnimatorsEnabled()) jump(initial, layout)
-                else glide(automatic, speed, repeatDeadline)
+                else {
+                    glide(automatic, speed, repeatDirection)
+                    val latest = target()
+                    val currentLayout = list.layoutInfo
+                    if (automatic() && latest != null && latest in 0 until currentLayout.totalItemsCount &&
+                        currentLayout.visibleItemsInfo.isNotEmpty() && currentLayout.offsetTo(latest) == null
+                    ) jump(latest, currentLayout)
+                }
             } catch (_: CancellationException) {
                 currentCoroutineContext().ensureActive()
             } finally {
@@ -137,37 +155,60 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
         if (list.layoutInfo.offsetTo(index) == 0) lastPlaced = index
     }
 
-    private suspend fun glide(automatic: () -> Boolean, speed: Float, repeatDeadline: () -> Long?) {
+    private suspend fun glide(automatic: () -> Boolean, speed: Float, repeatDirection: () -> Int) {
         list.scroll {
-            var previousFrame = 0L
+            val pace = CursorScrollPace(speed)
             while (automatic()) {
+                val frame = withFrameNanos { it }
+                val elapsed = pace.elapsed(frame)
+                if (!automatic()) break
                 val index = target() ?: break
                 val layout = list.layoutInfo
                 val offset = layout.offsetTo(index) ?: break
+                val repeat = repeatDirection()
                 if (offset == 0) {
                     lastPlaced = index
-                    break
+                    val anchor = edge ?: break
+                    val canContinue = if (anchor.direction > 0) list.canScrollForward else list.canScrollBackward
+                    if (repeat != anchor.direction || !canContinue) break
+                    // Keep the scroll mutation and edge highlight while waiting for the next logical row.
+                    continue
                 }
                 val direction = if (offset > 0) 1 else -1
+                if (direction > 0 && !list.canScrollForward || direction < 0 && !list.canScrollBackward) break
                 val row = layout.visibleItemsInfo.firstOrNull { it.index == index }
                     ?: if (direction > 0) layout.visibleItemsInfo.last() else layout.visibleItemsInfo.first()
-                if (edge?.direction != direction) edge = EdgeHighlight(direction, rowHeights[row.key] ?: row.size)
-                val frame = withFrameNanos { it }
-                // A new target can be published while waiting for the frame.
-                if (target() != index || !automatic()) continue
-                val elapsed = if (previousFrame == 0L) 1f / 120 else
-                    ((frame - previousFrame) / 1_000_000_000f).coerceIn(0f, 1f / 45)
-                previousFrame = frame
-                // During repeat, spread the remaining pixels over the time until the next input step.
-                val deadline = repeatDeadline()
-                val distance = if (deadline == null) speed * elapsed else {
-                    val remaining = ((deadline - SystemClock.uptimeMillis()) / 1000f).coerceAtLeast(elapsed)
-                    kotlin.math.abs(offset) * elapsed / remaining
-                }
-                val limit = distance.coerceAtLeast(1f)
-                if (scrollBy(offset.toFloat().coerceIn(-limit, limit)) == 0f) break
+                val height = rowHeights[row.key] ?: row.size
+                if (edge?.direction != direction || edge?.height != height) edge = EdgeHighlight(direction, height)
+                scrollBy(pace.displacement(index, offset, repeat, elapsed))
             }
         }
+    }
+}
+
+internal class CursorScrollPace(private val speed: Float) {
+    private var previousFrame: Long? = null
+    private var previousTarget: Int? = null
+    private var previousDirection = 0
+    private var velocity = speed
+
+    fun elapsed(frame: Long): Float {
+        val duration = previousFrame?.let { (frame - it) / 1_000_000_000f } ?: (1f / 120)
+        previousFrame = frame
+        return duration.coerceIn(0f, 1f / 45)
+    }
+
+    fun displacement(index: Int, offset: Int, repeat: Int, elapsed: Float): Float {
+        val direction = offset.compareTo(0)
+        if (direction == 0) return 0f
+        val followingRepeat = repeat == direction
+        if (index != previousTarget || direction != previousDirection) {
+            velocity = (abs(offset.toFloat()) * 1_000f / DIRECTION_REPEAT_INTERVAL_MS).coerceAtMost(speed)
+            previousTarget = index
+            previousDirection = direction
+        }
+        val step = (if (followingRepeat) velocity else speed) * elapsed
+        return offset.toFloat().coerceIn(-step, step)
     }
 }
 
@@ -181,11 +222,13 @@ internal fun ReportPocketListCursor(cursor: PocketListCursor, report: (PocketLis
 }
 
 @Composable
-internal fun Modifier.pocketEdge(cursor: PocketListCursor, color: Color, radius: androidx.compose.ui.unit.Dp = 0.dp): Modifier {
+internal fun Modifier.pocketEdge(cursor: PocketListCursor, color: Color): Modifier {
     val action by rememberUpdatedState(LocalPocketCursorAction.current)
+    val appearance = LocalPanelAppearance.current
     return drawBehind {
-        val placement = cursor.placement()
-        cursor.motion.draw(this, placement, action(), color, if (placement?.index == -1) 0.dp else radius)
+        clipRect {
+            cursor.motion.draw(this, cursor.placement(), action(), color, appearance.value.cursorRadius)
+        }
     }
 }
 
@@ -207,11 +250,11 @@ internal fun rememberPocketListCursor(
 ): PocketListCursor {
     val target by rememberUpdatedState(index)
     val follow by rememberUpdatedState(automatic)
-    val repeatDeadline by rememberUpdatedState(LocalPocketRepeatDeadline.current)
+    val repeatDirection by rememberUpdatedState(LocalPocketRepeatDirection.current)
     val speed = with(LocalDensity.current) { PocketMotion.ScrollDpPerSecond.dp.toPx() }
     val cursor = remember(list, firstRow) { PocketListCursor(list, firstRow) { target } }
     val action by rememberUpdatedState(LocalPocketCursorAction.current)
     LaunchedEffect(cursor) { cursor.motion.follow(cursor::placement) { action() } }
-    LaunchedEffect(cursor, speed) { cursor.follow({ follow }, speed) { repeatDeadline() } }
+    LaunchedEffect(cursor, speed) { cursor.follow({ follow }, speed) { repeatDirection() } }
     return cursor
 }

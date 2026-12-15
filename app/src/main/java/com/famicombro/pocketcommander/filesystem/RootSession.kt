@@ -19,7 +19,12 @@ private fun suPath(executable: (String) -> Boolean) =
 internal fun probeRoot(executable: (String) -> Boolean): RootStatus =
     if (suPath(executable) == null) RootStatus.MISSING else RootStatus.AVAILABLE
 
-internal object RootSession {
+internal object RootSession : RootConnection()
+
+internal open class RootConnection(
+    private val startProcess: (String) -> Process = ::startRootProcess,
+    private val executable: (String) -> Boolean = { File(it).canExecute() }
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val state = MutableStateFlow(RootStatus.OFF)
     val status = state.asStateFlow()
@@ -27,54 +32,56 @@ internal object RootSession {
     @Volatile private var process: Process? = null
     @Volatile private var current: RootReader? = null
 
-    private fun executable(path: String) = File(path).canExecute()
+    private var timeout: Job? = null
+    private var connection: Job? = null
 
     // Only inspect trusted executable locations. No su process is started by a probe.
     @Synchronized fun probe() {
         val token = generation
         scope.launch {
-            val detected = probeRoot(::executable)
-            synchronized(this@RootSession) {
+            val detected = probeRoot(executable)
+            synchronized(this@RootConnection) {
                 if (token == generation && state.value in listOf(RootStatus.OFF, RootStatus.MISSING, RootStatus.AVAILABLE))
                     state.value = detected
             }
         }
     }
 
-    // The fixed bootstrap reads the installed APK location as data, then replaces the shell.
-    // No directory or file selected in the browser ever enters the command line.
-    private const val START = "IFS= read -r CLASSPATH || exit 1; export CLASSPATH; " +
-        "exec /system/bin/app_process /system/bin com.famicombro.pocketcommander.filesystem.RootWorker"
-
     @Synchronized fun enable(apk: String) {
         if (state.value == RootStatus.STARTING || state.value == RootStatus.READY) return
         val token = ++generation
         state.value = RootStatus.STARTING
-        scope.launch {
+        timeout = scope.launch {
             delay(30000)
-            synchronized(this@RootSession) {
+            synchronized(this@RootConnection) {
                 if (generation == token && state.value == RootStatus.STARTING) end(token, RootStatus.DENIED)
             }
         }
-        scope.launch {
+        connection = scope.launch {
             try {
                 require(apk.startsWith("/") && apk.endsWith(".apk") && apk.none { it.isISOControl() || it == ':' })
-                val su = suPath(::executable) ?: return@launch end(token, RootStatus.MISSING)
-                val child = ProcessBuilder(su, "-c", START).redirectError(File("/dev/null")).start()
-                synchronized(this@RootSession) {
-                    if (generation != token) {
-                        child.destroy()
-                        return@launch
+                val su = suPath(executable) ?: return@launch end(token, RootStatus.MISSING)
+                val child = startProcess(su)
+                val attached = synchronized(this@RootConnection) {
+                    if (generation != token) false
+                    else {
+                        process = child
+                        true
                     }
-                    process = child
+                }
+                if (!attached) {
+                    closeRootProcess(child)
+                    return@launch
                 }
                 val output = DataOutputStream(child.outputStream.buffered())
                 output.write((apk + "\n").toByteArray())
                 output.flush()
                 val input = DataInputStream(child.inputStream.buffered())
                 if (!rootHandshake(input.readInt(), input.readInt())) return@launch end(token, RootStatus.DENIED)
-                synchronized(this@RootSession) {
+                synchronized(this@RootConnection) {
                     if (generation != token) return@launch
+                    timeout?.cancel()
+                    timeout = null
                     current = RootReader(input, output, { process === child && child.isAlive },
                         { end(token, RootStatus.LOST) })
                     state.value = RootStatus.READY
@@ -91,24 +98,38 @@ internal object RootSession {
         if (generation != token) return
         writePermits.disable(ReadMode.SU)
         generation++
+        timeout?.cancel()
+        timeout = null
+        connection?.cancel()
+        connection = null
         val old = process
         current = null
         process = null
         state.value = reason
-        if (old != null) scope.launch {
-            old.destroy()
-            runCatching { old.outputStream.close() }
-            runCatching { old.inputStream.close() }
-        }
+        if (old != null) scope.launch { closeRootProcess(old) }
     }
 
     @Synchronized fun disable() = end(generation, RootStatus.OFF)
 
     // External viewers use an independent, verified snapshot and never hold su open.
     @Synchronized fun onStop() {
-        if (current != null) disable()
+        if (state.value == RootStatus.STARTING || current != null) disable()
     }
 
     fun reader(): RootReader = current?.also { it.checkSession() }
         ?: throw SecurityException(appText(Msg.pc_connect_to_root_in_advanced_access))
+}
+
+// The fixed bootstrap reads the installed APK location as data, then replaces the shell.
+// No directory or file selected in the browser ever enters the command line.
+private const val START = "IFS= read -r CLASSPATH || exit 1; export CLASSPATH; " +
+        "exec /system/bin/app_process /system/bin com.famicombro.pocketcommander.filesystem.RootWorker"
+
+private fun startRootProcess(su: String): Process =
+    ProcessBuilder(su, "-c", START).redirectError(File("/dev/null")).start()
+
+private fun closeRootProcess(process: Process) {
+    runCatching { process.destroy() }
+    runCatching { process.outputStream.close() }
+    runCatching { process.inputStream.close() }
 }

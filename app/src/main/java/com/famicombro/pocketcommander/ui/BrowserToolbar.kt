@@ -1,6 +1,5 @@
 package com.famicombro.pocketcommander.ui
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -75,7 +73,6 @@ internal fun BrowserToolbar(
                     val code = stringResource(id.shortName)
                     val label = stringResource(R.string.browser_panel_name, code)
                     val selected = active == id
-                    val shape = RoundedCornerShape(6.dp)
                     Box(
                         Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .selectable(selected, enabled = panelsEnabled, role = Role.Tab, onClick = {
@@ -84,8 +81,8 @@ internal fun BrowserToolbar(
                             .semantics { contentDescription = label }
                             .pocketCursorTarget(indicators, if (id == PanelId.FIRST) ToolbarItem.FIRST else ToolbarItem.SECOND)
                             .padding(3.dp)
-                            .pocketCursor(selected, MaterialTheme.colorScheme.secondaryContainer, shape = shape)
-                            .border(if (selected) 2.dp else 1.dp, panelColor(id), shape)
+                            .pocketCursor(selected, MaterialTheme.colorScheme.secondaryContainer)
+                            .pocketCursor(true, panelColor(id), stroke = if (selected) 2.dp else 1.dp)
                             .padding(horizontal = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -95,7 +92,7 @@ internal fun BrowserToolbar(
             }
         }
 
-        Column(Modifier.pocketCursorGroup(indicators, MaterialTheme.colorScheme.primary, radius = 6.dp, stroke = 2.dp)) {
+        Column(Modifier.pocketCursorGroup(indicators, MaterialTheme.colorScheme.primary, stroke = 2.dp)) {
             if (width >= targetWidth * toolbarActions.size + 96.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     actions(toolbarActions, Modifier.weight(1f))

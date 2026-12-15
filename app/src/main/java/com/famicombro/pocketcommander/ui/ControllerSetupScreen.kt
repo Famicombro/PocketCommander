@@ -281,7 +281,7 @@ private fun SetupLayout(
 ) {
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)
         .pocketEnter(PocketMotion.Screen)
-        .pocketCursorGroup(indicators, MaterialTheme.colorScheme.secondaryContainer, 50.dp)) {
+        .pocketCursorGroup(indicators, MaterialTheme.colorScheme.secondaryContainer)) {
         val fontScale = LocalDensity.current.fontScale
         val compact = maxHeight < (350 * fontScale).dp || maxWidth < 360.dp
         val scrollWholeScreen = maxHeight < (275 * fontScale).dp

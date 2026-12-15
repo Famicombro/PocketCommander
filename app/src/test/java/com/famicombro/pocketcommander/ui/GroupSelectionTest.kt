@@ -88,6 +88,30 @@ class GroupSelectionTest {
     }
 
     @Test
+    fun preparedTargetsAndLargeSelectionSnapshotSurviveFurtherEdits() = runBlocking {
+        val browser = browser(this)
+        browser.selectAt(1)
+        browser.moveCursor(rows, 2)
+        val snapshot = browser.state.value.panel(first)
+        val buffer = FileBuffer(contextTargets(snapshot, rows[3]), move = false)
+        browser.moveCursor(rows, 2)
+        browser.endSelectionHold()
+        browser.selectAt(3)
+        browser.moveCursor(rows, -2)
+        assertEquals(setOf("d", "e"), browser.selected())
+        assertEquals(setOf("a", "b", "c"), snapshot.selectedIds)
+        assertEquals(listOf("a", "b", "c"), buffer.items.map { it.item.resource.id })
+
+        val editor = SelectionEditor()
+        val initial = (0 until 50_000).mapTo(hashSetOf(), Int::toString)
+        val next = editor.set(initial, "49999", false)
+        assertSame(next, editor.set(next, "49999", false))
+        val restored = editor.set(next, "49999", true)
+        assertEquals(50_000, restored.size)
+        assertFalse("49999" in next)
+    }
+
+    @Test
     fun serviceRowsStayUnselectedAndPanelSwitchStopsAnActiveHold() = runBlocking {
         val browser = browser(this)
         browser.selectAt(0)

@@ -11,7 +11,8 @@ import com.famicombro.pocketcommander.filesystem.OperationSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -121,14 +122,20 @@ internal sealed interface SearchSession {
         var searching by mutableStateOf(true)
         var cursor by mutableIntStateOf(0)
         var pageSize = 1
-        var selectedIds by mutableStateOf<Set<String>>(emptySet())
-            private set
+        private val selectionEditor = SelectionEditor()
+        private var selection by mutableStateOf<Set<String>>(emptySet(), androidx.compose.runtime.referentialEqualityPolicy())
+        val selectedIds: Set<String> get() = selection
+
+        private fun replaceSelection(value: Set<String>) {
+            selectionEditor.clearIfReplaced(value)
+            selection = value
+        }
         private var selectionHold: Boolean? = null
 
         fun move(delta: Int) {
             val next = nextCursorIndex(cursor, delta, matches.size) ?: return
             selectionHold?.let { select ->
-                selectedIds = selectionThrough(selectedIds, cursor, next, select) { matches[it].id }
+                replaceSelection(selectionEditor.through(selectedIds, cursor, next, select) { matches[it].id })
             }
             cursor = next
         }
@@ -138,16 +145,17 @@ internal sealed interface SearchSession {
             if (index >= 0) cursor = index
         }
 
-        fun toggle(match: SearchMatch) {
-            pointTo(match)
-            selectedIds = if (match.id in selectedIds) selectedIds - match.id else selectedIds + match.id
+        fun toggle(match: SearchMatch, index: Int? = null) {
+            if (index != null && matches.getOrNull(index)?.id == match.id) cursor = index else pointTo(match)
+            replaceSelection(selectionEditor.set(selectedIds, match.id, match.id !in selectedIds))
         }
 
         fun beginSelectionHold() {
             val match = matches.getOrNull(cursor) ?: return
             if (selectionHold != null) return
-            selectionHold = match.id !in selectedIds
-            toggle(match)
+            val select = match.id !in selectedIds
+            selectionHold = select
+            replaceSelection(selectionEditor.set(selectedIds, match.id, select))
         }
 
         fun endSelectionHold() { selectionHold = null }
@@ -158,16 +166,16 @@ internal sealed interface SearchSession {
             selectAll()
         }
 
-        fun selectAll() { selectedIds = matches.mapTo(mutableSetOf()) { it.id } }
+        fun selectAll() { replaceSelection(matches.mapTo(mutableSetOf()) { it.id }) }
 
-        fun clearSelection() { selectedIds = emptySet() }
+        fun clearSelection() { replaceSelection(emptySet()) }
 
         fun clearCopiedSelection(copied: Set<OperationSource>) {
             if (selectedIds.isEmpty()) return
             val sourceKeys = copied.mapTo(hashSetOf()) { it.parent to it.item.resource.id }
             val copiedIds = matches.asSequence().filter { it.id in selectedIds && (it.parent to it.id) in sourceKeys }
                 .map { it.id }.toSet()
-            selectedIds -= copiedIds
+            replaceSelection(selectedIds - copiedIds)
         }
 
         fun targets(): List<SearchMatch> =
@@ -199,7 +207,7 @@ internal sealed interface SearchSession {
             val next = (oldIndex until matches.size).asSequence() + (oldIndex - 1 downTo 0).asSequence()
             cursor = next.firstNotNullOfOrNull { indexes[remap(matches[it].id)] }
                 ?: oldIndex.coerceAtMost(updated.lastIndex.coerceAtLeast(0))
-            selectedIds = selectedIds.map(::remap).filterTo(mutableSetOf()) { it in indexes }
+            replaceSelection(selectedIds.map(::remap).filterTo(mutableSetOf()) { it in indexes })
             matches.clear()
             matches.addAll(updated)
         }
@@ -213,6 +221,11 @@ internal class BrowserSearch(
     var session by mutableStateOf<SearchSession?>(null)
         private set
     private var job: Job? = null
+    private var ordering: Job? = null
+
+    fun sortChanged(panel: PanelId) {
+        if ((session as? SearchSession.Results)?.panel == panel) ordering?.cancel()
+    }
 
     fun open(panel: PanelId, root: BrowserLocation) {
         if (session != null) return
@@ -263,20 +276,44 @@ internal class BrowserSearch(
                 results.unreadable = batch.unreadable
             }
             val source = if (refresh) refreshed else results.matches.toList()
-            val sort = sortFor(results.panel)
-            // Keep streaming order across volumes and avoid rebuilding the default list.
-            if (!refresh && sort == PanelSort()) {
-                results.searching = false
-                return@launch
-            }
-            val (order, indexes) = withContext(Dispatchers.Default) {
-                val ordered = if (sort == PanelSort()) FileOrder(source) else sort.arrange(source) { it.item }
-                ordered to buildMap(ordered.items.size) {
-                    ordered.items.forEachIndexed { index, match -> put(match.id, index) }
+            while (session === results) {
+                val sort = sortFor(results.panel)
+                // Keep streaming order across volumes and avoid rebuilding the default list.
+                if (!refresh && sort == PanelSort()) {
+                    results.searching = false
+                    return@launch
                 }
+                val prepared = supervisorScope {
+                    val task = async(Dispatchers.Default) {
+                        var calls = 0
+                        val order = if (sort == PanelSort()) FileOrder(source) else sort.arrange(source) {
+                            if (++calls % 1024 == 0) ensureActive()
+                            it.item
+                        }
+                        order to buildMap(order.items.size) {
+                            order.items.forEachIndexed { index, match ->
+                                if (index % 1024 == 0) ensureActive()
+                                put(match.id, index)
+                            }
+                        }
+                    }
+                    ordering = task
+                    try {
+                        task.await()
+                    } catch (cancelled: CancellationException) {
+                        ensureActive()
+                        null
+                    } finally {
+                        if (ordering === task) ordering = null
+                    }
+                } ?: continue
+                ensureActive()
+                if (session !== results || sort != sortFor(results.panel)) continue
+                val (order, indexes) = prepared
+                results.replaceMatches(order.items, renamed, relocated, order.groups, indexes)
+                results.searching = false
+                break
             }
-            results.replaceMatches(order.items, renamed, relocated, order.groups, indexes)
-            results.searching = false
         }
     }
 

@@ -48,6 +48,18 @@ class FilePanelDetailsTest {
         assertEquals(SelectionSummary(1, 0, 0, 1), summarizeSelection(entries, setOf("unknown")))
     }
 
+    @Test
+    fun indexedSummaryReadsOnlySelectedIdsAndKeepsUnknownSizes() = runBlocking {
+        val items = listOf(file("known", 42), file("unknown", null), file("other", 99))
+        val requested = mutableListOf<String>()
+        val result = summarizeSelection(emptyList(), linkedSetOf("known", "unknown", "missing")) { id ->
+            requested += id
+            items.firstOrNull { it.resource.id == id }
+        }
+        assertEquals(SelectionSummary(2, 0, 42, 1), result)
+        assertEquals(listOf("known", "unknown", "missing"), requested)
+    }
+
     @Test fun exactNamesSurviveMenuAndRenameButtonNavigation() {
         val directory = BrowserLocation.Private()
         val long = "пример_".repeat(16) + ".PcE"
@@ -55,7 +67,7 @@ class FilePanelDetailsTest {
             val saf = FileItem(DocumentResource("content://example/42", name, false, null, 1, null, "42"))
             for (item in listOf(file(name, 1), saf)) {
                 val panel = PanelState(files = listOf(item), status = ReadStatus.READY)
-                val subject = ContextSubject.from(panel, PanelEntry.File(item)) as ContextSubject.Item
+                val subject = ContextSubject.from(panel, listOf(OperationSource(directory, item))) as ContextSubject.Item
                 assertEquals(name, subject.name)
                 if (name == long) assertEquals("PcE", subject.extension)
                 val operations = BrowserOperations()

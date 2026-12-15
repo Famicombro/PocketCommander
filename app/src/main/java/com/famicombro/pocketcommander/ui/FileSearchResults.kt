@@ -89,7 +89,7 @@ internal fun FileSearchResults(
                         Box(
                             Modifier.size(48.dp).combinedClickable(
                                 enabled = !blocked, onLongClick = { onContext(match) },
-                                onClick = { results.endSelectionHold(); results.toggle(match) }
+                                onClick = { results.endSelectionHold(); results.toggle(match, index) }
                             ).semantics {
                                 contentDescription = label
                                 selected = checked

@@ -94,6 +94,20 @@ class BrowserControlsTest {
     }
 
     @Test
+    fun repeatedScrollingKeepsPaceAcrossFramesAndCapsLateFrames() {
+        val pace = CursorScrollPace(speed = 1_050f)
+        pace.elapsed(1_000_000_000L)
+        val frame = pace.elapsed(1_010_000_000L)
+        assertEquals(5f, pace.displacement(7, 45, 1, frame), 0.001f)
+        assertEquals(5f, pace.displacement(7, 40, 1, frame), 0.001f)
+        assertEquals(2f, pace.displacement(7, 2, 1, frame), 0.001f)
+        val late = pace.elapsed(1_510_000_000L)
+        assertEquals(1f / 45, late, 0.001f)
+        assertEquals(-5f, pace.displacement(6, -45, -1, frame), 0.001f)
+        assertEquals(-10.5f, pace.displacement(6, -40, 0, frame), 0.001f)
+    }
+
+    @Test
     fun adjacentCursorEstimatesUseOnlyTheNearestViewportEdge() {
         assertEquals(48, adjacentCursorOffset(6, 5, 192, 48, 0, 0, 240))
         assertEquals(-48, adjacentCursorOffset(4, 5, 0, 48, 0, 0, 240))
@@ -157,6 +171,26 @@ class BrowserControlsTest {
             val sorted = cache.read(id, state.withPanel(id, panel.copy(files = files.reversed())))
             assertEquals(1, sorted.cursorIndex("file:test-${size - 1}"))
         }
+    }
+
+    @Test
+    fun directoryRowsIgnoreVolumeAndHomeChangesButFollowListingAndAccess() {
+        val id = PanelId.FIRST
+        val cache = PanelEntriesCache()
+        val location = BrowserLocation.Private(listOf("test"))
+        fun listing(name: String): PreparedPanelFiles = PreparedPanelFiles.build(
+            listOf(FileItem(LocalResource(name, name, false, null, 1, null))), location, true)
+        val old = listing("old")
+        val panel = PanelState(visit = BrowserVisit(location), status = ReadStatus.READY, files = old.files, prepared = old)
+        val state = BrowserState(first = panel)
+        assertSame(old.rows, cache.read(id, state.copy(volumeStatus = ReadStatus.NO_ACCESS)))
+        assertSame(old.rows, cache.read(id, state.withPanel(id, panel.copy(cursorId = "file:old", selectedIds = setOf("old")))))
+        val refreshed = listing("new")
+        val updated = state.withPanel(id, panel.copy(files = refreshed.files, prepared = refreshed))
+        assertNull(panel.copy(visit = BrowserVisit(BrowserLocation.Private(listOf("other")))).preparedRows())
+        assertSame(refreshed.rows, cache.read(id, updated))
+        assertNull(cache.read(id, updated).fileById("old"))
+        assertNull(cache.read(id, updated.withPanel(id, updated.first.copy(status = ReadStatus.UNAVAILABLE))).fileById("new"))
     }
 
     @Test

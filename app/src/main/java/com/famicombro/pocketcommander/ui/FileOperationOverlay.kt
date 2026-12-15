@@ -223,7 +223,7 @@ internal fun ConfirmationContent(
             if (interactive && revealFocused) (if (confirmFocused) confirm else cancel).bringIntoView()
         }
         val indicators = rememberPocketCursorGroup(confirmFocused, listOf(true, false))
-        Column(Modifier.pocketCursorGroup(indicators, MaterialTheme.colorScheme.secondaryContainer, 50.dp)) {
+        Column(Modifier.pocketCursorGroup(indicators, MaterialTheme.colorScheme.secondaryContainer)) {
             OperationButton(confirmLabel, confirmFocused,
                 Modifier.pocketCursorTarget(indicators, true)
                     .then(if (revealFocused) Modifier.bringIntoViewRequester(confirm) else Modifier),
@@ -295,8 +295,7 @@ private fun OperationButton(label: String, focused: Boolean, modifier: Modifier 
     showBackground: Boolean = true, action: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val interactive = LocalPocketInteractive.current
-    val button = modifier.fillMaxWidth().pocketCursor(focused && showBackground, scheme.secondaryContainer,
-        shape = MaterialTheme.shapes.extraLarge)
+    val button = modifier.fillMaxWidth().pocketCursor(focused && showBackground, scheme.secondaryContainer)
     if (interactive) {
         TextButton(onClick = action, modifier = button,
             colors = ButtonDefaults.textButtonColors(

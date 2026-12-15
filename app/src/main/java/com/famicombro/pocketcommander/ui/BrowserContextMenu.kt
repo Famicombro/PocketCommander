@@ -25,10 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
-import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
@@ -40,7 +37,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material3.HorizontalDivider
@@ -54,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.delay
 import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.R
+import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.input.InputAction
 import com.famicombro.pocketcommander.input.isBindableKey
 
@@ -112,17 +109,27 @@ internal sealed interface ContextSubject {
     data object Volumes : ContextSubject
 
     companion object {
-        fun from(panel: PanelState, entry: PanelEntry?): ContextSubject {
+        fun from(panel: PanelState, targets: List<OperationSource>): ContextSubject {
             if (panel.location == BrowserLocation.Volumes) return Volumes
-            if (panel.status != ReadStatus.READY) return Directory
-            if (panel.selectedIds.isNotEmpty()) {
-                val count = panel.files.count { it.resource.id in panel.selectedIds }
-                if (count > 0) return Selection(count)
-            }
-            val item = (entry as? PanelEntry.File)?.item
-            return if (item != null && panel.files.any { it.resource.id == item.resource.id }) {
-                Item(item.name, item.fileExtension())
-            } else Directory
+            if (targets.isEmpty()) return Directory
+            if (panel.selectedIds.isNotEmpty()) return Selection(targets.size)
+            val item = targets.single().item
+            return Item(item.name, item.fileExtension())
+        }
+    }
+}
+
+internal fun contextTargets(panel: PanelState, entry: PanelEntry?): List<OperationSource> {
+    val directory = panel.location ?: return emptyList()
+    if (panel.status != ReadStatus.READY || directory == BrowserLocation.Volumes) return emptyList()
+    val selected = panel.selectedIds
+    if (selected.isEmpty()) {
+        val item = (entry as? PanelEntry.File)?.item ?: return emptyList()
+        return listOf(OperationSource(directory, item))
+    }
+    return buildList {
+        for (item in panel.files) {
+            if (item.resource.id in selected) add(OperationSource(directory, item))
         }
     }
 }
@@ -147,9 +154,9 @@ internal data class ContextMenuState(
     val access: ContextAccess = ContextAccess()
 ) {
     val top get() = if (archiveSubmenu) emptyList() else topCommands
-    val lowerSlots get() = copy(access = ContextAccess(create = true, rename = true)).commands.size.coerceAtMost(4)
-    val commands get() = if (archiveSubmenu) archiveActions.filter(::available)
-        else ContextCommand.entries.filter { it !in topCommands && available(it) }
+    val lowerSlots get() = commands.size.coerceAtMost(4)
+    val commands get() = if (archiveSubmenu) archiveActions.filter(::applicable)
+        else ContextCommand.entries.filter { it !in topCommands && applicable(it) }
 
     val selected: ContextCommand?
         get() {
@@ -165,33 +172,40 @@ internal data class ContextMenuState(
     private fun nearest(command: ContextCommand, options: List<ContextCommand>, order: List<ContextCommand>) =
         options.firstOrNull { order.indexOf(it) >= order.indexOf(command) } ?: options.lastOrNull()
 
-    fun available(command: ContextCommand): Boolean {
-        if (archiveSubmenu) return command in archiveActions && (command != ContextCommand.ZIP_CREATE || access.create)
+    private fun applicable(command: ContextCommand): Boolean {
+        if (archiveSubmenu) return command in archiveActions && (command != ContextCommand.ZIP_CREATE || canCreate)
         if (insideArchive && command !in listOf(ContextCommand.ARCHIVER, ContextCommand.PROPERTIES,
                 ContextCommand.SELECT_ALL, ContextCommand.CLEAR_SELECTION)) return false
         val hasItems = subject is ContextSubject.Item || subject is ContextSubject.Selection
         return when (command) {
             ContextCommand.COPY, ContextCommand.PROPERTIES -> hasItems
-            ContextCommand.MOVE, ContextCommand.DELETE -> hasItems && (practice || access.delete)
-            ContextCommand.PASTE -> !searchResults && (practice || access.paste)
+            ContextCommand.MOVE, ContextCommand.DELETE -> hasItems
+            ContextCommand.PASTE -> !searchResults
             ContextCommand.SELECT_ALL -> canSelectAll
             ContextCommand.SELECT_EXTENSION -> canSelectExtension
             ContextCommand.CLEAR_SELECTION -> subject is ContextSubject.Selection
-            ContextCommand.CREATE_FOLDER -> !searchResults && canCreate && (practice || access.create)
+            ContextCommand.CREATE_FOLDER -> !searchResults && canCreate
             ContextCommand.QUICK_FOLDERS -> practice && !searchResults
             ContextCommand.GO_TO_FOLDER -> searchResults && canGoToFolder
             ContextCommand.ADD_FAVORITE -> canAddFavorite && !searchResults
-            ContextCommand.RENAME -> hasItems && canRename && (practice || access.rename)
+            ContextCommand.RENAME -> hasItems && canRename
             ContextCommand.OPEN_WITH -> hasItems && canOpenWith
-            ContextCommand.ARCHIVER -> archiveActions.any { it != ContextCommand.ZIP_CREATE || access.create }
+            ContextCommand.ARCHIVER -> archiveActions.any { it != ContextCommand.ZIP_CREATE || canCreate }
             else -> false
         }
     }
 
+    fun available(command: ContextCommand): Boolean = applicable(command) && when (command) {
+        ContextCommand.MOVE, ContextCommand.DELETE -> practice || access.delete
+        ContextCommand.PASTE -> practice || access.paste
+        ContextCommand.CREATE_FOLDER, ContextCommand.ZIP_CREATE -> practice || access.create
+        ContextCommand.RENAME -> practice || access.rename
+        else -> true
+    }
+
     fun updateAccess(forSession: Long, available: ContextAccess): ContextMenuState {
         if (session != forSession) return this
-        val updated = copy(access = available)
-        return if (cursor == null) updated else updated.copy(cursor = updated.selected)
+        return copy(access = available, cursor = selected)
     }
 
     fun quickAvailable(command: ContextCommand) =
@@ -253,32 +267,23 @@ internal data class ContextAccess(
     val quickMove: Boolean = quick
 )
 
+// One pass only: a refusal is reused just like a grant.
+internal class ContextDirectoryAccess(private val probe: suspend (BrowserLocation) -> Boolean) {
+    private val checked = mutableMapOf<BrowserLocation, Boolean>()
+
+    suspend fun canWrite(location: BrowserLocation?): Boolean =
+        location != null && checked.getOrPut(location) { probe(location) }
+}
+
 internal data class ContextMenuResult(val menu: ContextMenuState?, val invocation: ContextInvocation? = null)
 
 internal data class ContextInvocation(val command: ContextCommand, val quick: Boolean = false)
 
-private class ContextOpeningAnchor(var firstCommand: ContextCommand?) {
-    var active = true
-}
-
 @Composable
-private fun rememberContextList(menu: ContextMenuState, opening: ContextOpeningAnchor,
-    firstCommand: ContextCommand?): LazyListState {
-    // Before interaction, a newly prepended command must be at offset zero on
-    // its first measure. Never let LazyColumn anchor to the old first key.
-    val initial = opening.active && menu.cursor == null && !menu.archiveSubmenu
-    val anchor = if (initial) firstCommand else opening.firstCommand
-    val main = remember(anchor) { LazyListState() }
-    SideEffect {
-        opening.firstCommand = anchor
-        if (!initial) opening.active = false
-    }
-    LaunchedEffect(main) {
-        snapshotFlow { main.isScrollInProgress }.first { it }
-        opening.active = false
-    }
+private fun rememberContextList(archiveSubmenu: Boolean): LazyListState {
+    val main = remember { LazyListState() }
     // Keep the parent's exact index and pixel offset while browsing archive actions.
-    return if (menu.archiveSubmenu) remember { LazyListState() } else main
+    return if (archiveSubmenu) remember { LazyListState() } else main
 }
 
 @Composable
@@ -300,9 +305,7 @@ internal fun BrowserContextMenu(
     }
     val current = menu.selected
     val lower = menu.commands
-    val firstCommand = lower.firstOrNull()
-    val opening = remember { ContextOpeningAnchor(firstCommand) }
-    val list = rememberContextList(menu, opening, firstCommand)
+    val list = rememberContextList(menu.archiveSubmenu)
     val rowIndex = lower.indexOf(current)
     val focusedIcon = current?.takeIf { it in menu.top }
     val icons = rememberPocketCursorGroup(focusedIcon, menu.top.filter(menu::available))
@@ -329,12 +332,7 @@ internal fun BrowserContextMenu(
                 .then(if (interactive) Modifier.focusRequester(focus)
                     .onPreviewKeyEvent { isBindableKey(it.nativeKeyEvent.keyCode) }
                     .focusable().pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                if (event.changes.any { it.pressed }) opening.active = false
-                            }
-                        }
+                        awaitPointerEventScope { while (true) awaitPointerEvent() }
                     } else Modifier)
         ) {
             Column(Modifier.padding(8.dp).pocketEnter(PocketMotion.Screen, menu.archiveSubmenu, animateInitial = false)) {
@@ -402,21 +400,23 @@ internal fun BrowserContextMenu(
                             .testTag("file-context-commands")) {
                         itemsIndexed(lower, key = { _, command -> command.name }) { index, command ->
                             val chosen by remember(navigation, index) { derivedStateOf { navigation.accepts(index) } }
+                            val enabled = menu.available(command)
+                            val color = MaterialTheme.colorScheme.onSurface.let { if (enabled) it else it.copy(alpha = 0.35f) }
                             Row(
                                 Modifier.fillMaxWidth().height(rowHeight)
                                     .testTag("context-row-${command.name}")
                                     .semantics { selected = chosen }
-                                    .then(if (interactive) Modifier.clickable { onChoose(command, false) } else Modifier)
+                                    .then(if (interactive) Modifier.clickable(enabled = enabled) { onChoose(command, false) } else Modifier)
                                     .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(painterResource(command.icon), null, Modifier.size(24.dp))
+                                Icon(painterResource(command.icon), null, Modifier.size(24.dp), tint = color)
                                 Text(
                                     stringResource(command.label),
                                     Modifier.padding(start = 8.dp).then(if (chosen) Modifier.basicMarquee(
                                         iterations = Int.MAX_VALUE, initialDelayMillis = 850, repeatDelayMillis = 1_500
                                     ) else Modifier),
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    color = color, maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }

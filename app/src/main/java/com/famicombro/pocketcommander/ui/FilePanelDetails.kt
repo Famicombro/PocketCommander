@@ -16,18 +16,28 @@ internal data class SelectionSummary(
 )
 
 /** Counts selected rows of a single directory without inspecting descendants. */
-internal suspend fun summarizeSelection(items: List<FileItem>, selectedIds: Set<String>): SelectionSummary? {
+internal suspend fun summarizeSelection(
+    items: List<FileItem>, selectedIds: Set<String>, lookup: ((String) -> FileItem?)? = null
+): SelectionSummary? {
     if (selectedIds.isEmpty()) return null
     val context = currentCoroutineContext()
-    val counted = HashSet<String>()
+    val selected = if (lookup != null) selectedIds.asSequence().mapNotNull { id ->
+        context.ensureActive()
+        lookup(id)
+    } else {
+        val counted = HashSet<String>()
+        items.asSequence().filter {
+            context.ensureActive()
+            val id = it.resource.id
+            id in selectedIds && counted.add(id)
+        }.take(selectedIds.size)
+    }
     var files = 0
     var folders = 0
     var bytes: Long? = 0
     var unknown = 0
-    for (item in items) {
+    for (item in selected) {
         context.ensureActive()
-        val id = item.resource.id
-        if (id !in selectedIds || !counted.add(id)) continue
         if (item.isDirectory) {
             folders++
         } else {
@@ -39,7 +49,6 @@ internal suspend fun summarizeSelection(items: List<FileItem>, selectedIds: Set<
                 bytes = bytes?.takeIf { it <= Long.MAX_VALUE - size }?.plus(size)
             }
         }
-        if (counted.size == selectedIds.size) break
     }
     if (files == 0 && folders == 0) return null
     return SelectionSummary(files, folders, bytes, unknown)

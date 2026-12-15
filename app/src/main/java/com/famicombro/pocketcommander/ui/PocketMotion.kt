@@ -5,7 +5,6 @@ import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
@@ -14,13 +13,12 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -32,9 +30,30 @@ internal enum class PocketMotion(val enter: Int, val exit: Int, val startScale: 
 
     companion object {
         const val CursorMillis = 75
+        const val PanelSwitchMillis = 150
+        val PanelSlide = 8.dp
         const val ScrollDpPerSecond = 1_050
     }
 }
+
+@Composable
+internal fun rememberPocketPanelSwitch(active: PanelId): State<Float> {
+    val target = if (active == PanelId.FIRST) 0f else 1f
+    if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return rememberUpdatedState(target)
+    return animateFloatAsState(target, tween(PocketMotion.PanelSwitchMillis, easing = LinearOutSlowInEasing),
+        label = "Active panel")
+}
+
+internal fun State<Float>.panelEmphasis(id: PanelId): Float =
+    if (id == PanelId.FIRST) 1f - value else value
+
+internal fun Modifier.pocketPanelSlide(id: PanelId, transition: State<Float>): Modifier =
+    clipToBounds().graphicsLayer {
+        val remaining = 1f - transition.panelEmphasis(id)
+        val direction = if (id == PanelId.FIRST) -1 else 1
+        translationX = direction * remaining * PocketMotion.PanelSlide.toPx()
+        alpha = 1f - remaining * 0.18f
+    }
 
 /** Only the layer changes on a frame. Layout and logical focus stay in the caller. */
 internal fun Modifier.pocketEnter(style: PocketMotion, target: Any = Unit, animateInitial: Boolean = true): Modifier = composed {
@@ -53,11 +72,6 @@ internal fun Modifier.pocketEnter(style: PocketMotion, target: Any = Unit, anima
         translationY = style.offset.dp.toPx() * (1f - fraction)
     }
 }
-
-/** A selected row has a constant fill. The list moves under the edge indicator during scrolling. */
-internal fun Modifier.pocketCursor(
-    focused: Boolean, highlight: Color, shape: Shape = RectangleShape
-): Modifier = if (focused) background(highlight, shape) else this
 
 /**
  * Keeps an overlay composed while it leaves. Its caller removes input modifiers and effects

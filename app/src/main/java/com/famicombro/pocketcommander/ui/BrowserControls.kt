@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import androidx.compose.runtime.mutableStateSetOf
+
 import com.famicombro.pocketcommander.filesystem.SharedVolume
 import com.famicombro.pocketcommander.input.InputAction
 import com.famicombro.pocketcommander.model.FileItem
@@ -74,13 +76,37 @@ internal fun browserCommand(action: InputAction, menuOpen: Boolean): BrowserComm
 internal fun nextCursorIndex(current: Int, delta: Int, count: Int): Int? =
     if (count == 0) null else (current.coerceAtLeast(0) + delta).coerceIn(0, count - 1)
 
-internal fun selectionThrough(
-    selection: Set<String>, start: Int, end: Int, select: Boolean, keyAt: (Int) -> String?
-): Set<String> = selection.toMutableSet().apply {
-    for (index in minOf(start, end)..maxOf(start, end)) {
-        val key = keyAt(index) ?: continue
-        if (select) add(key) else remove(key)
+/** Compose exposes immutable, structurally shared snapshots through toSet(). */
+internal class SelectionEditor {
+    private val ids = mutableStateSetOf<String>()
+    private var published: Set<String> = emptySet()
+
+    fun clearIfReplaced(selection: Set<String>) {
+        if (selection !== published) {
+            if (ids.isNotEmpty()) ids.clear()
+            published = emptySet()
+        }
     }
+
+    fun through(
+        selection: Set<String>, start: Int, end: Int, select: Boolean, keyAt: (Int) -> String?
+    ): Set<String> {
+        if (selection !== published) {
+            ids.clear()
+            ids.addAll(selection)
+            published = selection
+        }
+        var changed = false
+        for (index in minOf(start, end)..maxOf(start, end)) {
+            val key = keyAt(index) ?: continue
+            if (if (select) ids.add(key) else ids.remove(key)) changed = true
+        }
+        if (changed) published = ids.toSet()
+        return published
+    }
+
+    fun set(selection: Set<String>, key: String, selected: Boolean): Set<String> =
+        through(selection, 0, 0, selected) { key }
 }
 
 internal enum class ToolbarItem {
@@ -97,9 +123,51 @@ internal fun toggleToolbarItem(
 internal fun entersToolbar(cursorIndex: Int, selectionPressed: Boolean): Boolean =
     cursorIndex <= 0 && !selectionPressed
 
-private class IndexedPanelEntries(private val rows: List<PanelEntry>) : List<PanelEntry> by rows {
-    val indicesById = rows.withIndex().associate { it.value.id to it.index }
+private class IndexedPanelEntries(
+    private val rows: List<PanelEntry>,
+    val indicesById: Map<String, Int> = HashMap<String, Int>(rows.size).apply {
+        rows.forEachIndexed { index, row -> put(row.id, index) }
+    }
+) : List<PanelEntry> by rows
+
+internal class PreparedPanelFiles private constructor(
+    val location: BrowserLocation?, val files: List<FileItem>, val rows: List<PanelEntry>, val hasHidden: Boolean
+) {
+    companion object {
+        fun build(items: List<FileItem>, location: BrowserLocation?, showHidden: Boolean,
+            checkpoint: () -> Unit = {}): PreparedPanelFiles {
+            val hasParent = location?.parent() != null
+            val offset = if (hasParent) 1 else 0
+            val rows = ArrayList<PanelEntry>(items.size + offset)
+            val index = HashMap<String, Int>(items.size)
+            var hasHidden = false
+            if (hasParent) rows.add(PanelEntry.Parent)
+            items.forEachIndexed { i, file ->
+                if (i % 1024 == 0) checkpoint()
+                val hidden = file.name.startsWith('.')
+                hasHidden = hasHidden || hidden
+                if (showHidden || !hidden) {
+                    val row = PanelEntry.File(file)
+                    index[row.id] = rows.size
+                    rows.add(row)
+                }
+            }
+            if (hasParent) index[PanelEntry.Parent.id] = 0
+            val visible = if (rows.size - offset == items.size) items else object : AbstractList<FileItem>() {
+                override val size get() = rows.size - offset
+                override fun get(index: Int): FileItem {
+                    if (index !in indices) throw IndexOutOfBoundsException(index.toString())
+                    return (rows[index + offset] as PanelEntry.File).item
+                }
+            }
+            return PreparedPanelFiles(location, visible, IndexedPanelEntries(rows, index), hasHidden)
+        }
+    }
 }
+
+internal fun List<PanelEntry>.currentEntry(id: String?): PanelEntry? = getOrNull(cursorIndex(id))
+
+internal fun List<PanelEntry>.fileById(id: String): FileItem? = (currentEntry("file:$id") as? PanelEntry.File)?.item
 
 internal fun List<PanelEntry>.cursorIndex(id: String?): Int = when {
     id == null -> -1
@@ -160,14 +228,21 @@ internal class PanelEntriesCache {
 
     fun read(id: PanelId, state: BrowserState, home: List<HomeEntry> = emptyList()): List<PanelEntry> {
         val panel = state.panel(id)
+        panel.preparedRows()?.let {
+            entries.remove(id)
+            return it
+        }
         val homeRows = if (panel.location == BrowserLocation.Home) home else emptyList()
+        val showsVolumes = panel.location == BrowserLocation.Volumes
+        val volumes = if (showsVolumes) state.volumes else emptyList()
+        val volumeStatus = if (showsVolumes) state.volumeStatus else ReadStatus.READY
         val old = entries[id]
         if (old != null && old.location == panel.location && old.status == panel.status &&
-            old.files === panel.files && old.volumes === state.volumes && old.volumeStatus == state.volumeStatus && old.home === homeRows
+            old.files === panel.files && old.volumes === volumes && old.volumeStatus == volumeStatus && old.home === homeRows
         ) return old.rows
 
-        val rows = IndexedPanelEntries(panel.entries(state.volumes, state.volumeStatus, homeRows))
-        entries[id] = Snapshot(panel.location, panel.status, panel.files, state.volumes, state.volumeStatus, homeRows, rows)
+        val rows = IndexedPanelEntries(panel.entries(volumes, volumeStatus, homeRows))
+        entries[id] = Snapshot(panel.location, panel.status, panel.files, volumes, volumeStatus, homeRows, rows)
         return rows
     }
 }

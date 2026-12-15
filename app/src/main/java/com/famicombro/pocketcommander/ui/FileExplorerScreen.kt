@@ -181,6 +181,7 @@ private fun FileExplorerContent(
     val operations = browser.operations
     val operationScope = rememberCoroutineScope()
     val state by browser.state.collectAsState()
+    val appearance by browser.appearance.collectAsState()
     val startupDestination by browser.startupDestination.collectAsState()
     var pickerPanel by rememberSaveable { mutableStateOf<String?>(null) }
     var requestedLegacyPermission by rememberSaveable { mutableStateOf(false) }
@@ -481,6 +482,7 @@ private fun FileExplorerContent(
     fun changeMenu(page: MenuPage?, item: Int) {
         if (contextMenu != null) return
         if (page != MenuPage.SHIZUKU) pendingAdb = null
+        if (menu == MenuPage.DISPLAY) browser.savePanelAppearance()
         if (page == MenuPage.EXTENDED || page == MenuPage.ROOT) RootSession.probe()
         input.stopRepeating()
         browser.endSelectionHold()
@@ -505,8 +507,13 @@ private fun FileExplorerContent(
         }
     }
 
-    fun extendedAccess(id: PanelId) {
+    fun activatePanel(id: PanelId) {
+        if (browser.state.value.active != id) input.stopVerticalRepeating()
         browser.activate(id)
+    }
+
+    fun extendedAccess(id: PanelId) {
+        activatePanel(id)
         settingsPanel = id
         AdbSession.refresh()
         show(MenuPage.EXTENDED)
@@ -593,8 +600,8 @@ private fun FileExplorerContent(
             }
             ToolbarItem.DISPLAY -> show(MenuPage.DISPLAY)
             ToolbarItem.SETTINGS -> show(MenuPage.SETTINGS)
-            ToolbarItem.FIRST -> if (menu == null) browser.activate(PanelId.FIRST)
-            ToolbarItem.SECOND -> if (menu == null) browser.activate(PanelId.SECOND)
+            ToolbarItem.FIRST -> if (menu == null) activatePanel(PanelId.FIRST)
+            ToolbarItem.SECOND -> if (menu == null) activatePanel(PanelId.SECOND)
         }
     }
 
@@ -602,6 +609,13 @@ private fun FileExplorerContent(
         input.stopRepeating()
         browser.search.close()
         restoreBrowserFocus = true
+    }
+
+    fun canOfferContextWrite(location: BrowserLocation?): Boolean = when (location) {
+        is BrowserLocation.Private, is BrowserLocation.Saf -> true
+        is BrowserLocation.Shared -> !location.volume.readOnly
+        is BrowserLocation.Adb -> writePermits.canWriteIn(location.mode, location.parts)
+        else -> false
     }
 
     fun openSearchContext(results: SearchSession.Results, target: SearchMatch? = null) {
@@ -620,7 +634,7 @@ private fun FileExplorerContent(
             subject = if (results.selectedIds.isNotEmpty()) ContextSubject.Selection(matches.size)
                 else matches.first().item.let { ContextSubject.Item(it.name, it.fileExtension()) },
             practice = practice,
-            canRename = single != null,
+            canRename = single != null && canOfferContextWrite(single.parent),
             canOpenWith = single?.item?.isDirectory == false,
             searchResults = true,
             canGoToFolder = single != null,
@@ -644,40 +658,41 @@ private fun FileExplorerContent(
         val id = if (activePanel.selectedIds.isNotEmpty()) active else touchedPanel ?: active
         val touched = snapshot.panel(id)
         val panel = if (id == active) touched else touched.copy(selectedIds = emptySet())
-        val entry = target.takeIf { id == touchedPanel } ?: rows.read(id, snapshot).let { entries ->
-            entries.firstOrNull { it.id == panel.cursorId } ?: entries.firstOrNull()
-        }
+        val entries = rows.read(id, snapshot, homeEntries)
+        val entry = if (target != null && id == touchedPanel) entries.currentEntry(target.id)
+            else entries.currentEntry(panel.cursorId) ?: entries.firstOrNull()
+        val item = (entry as? PanelEntry.File)?.item
         input.stopRepeating()
         browser.endSelectionHold()
         focusToolbar(null)
-        if (id != active) browser.activate(id)
+        if (id != active) activatePanel(id)
         contextPanel = id
-        contextExtensionItem = (entry as? PanelEntry.File)?.item?.resource?.id
+        contextExtensionItem = item?.resource?.id
         contextDirectory = panel.location.takeIf { it != BrowserLocation.Volumes && panel.status == ReadStatus.READY }
         val parent = contextDirectory
-        contextItems = if (parent == null) emptyList() else {
-            val items = if (panel.selectedIds.isNotEmpty()) panel.files.filter { it.resource.id in panel.selectedIds }
-                else panel.files.filter { it.resource.id == (entry as? PanelEntry.File)?.item?.resource?.id }
-            items.map { OperationSource(parent, it) }
-        }
+        val canWriteHere = canOfferContextWrite(parent)
+        contextItems = contextTargets(panel, entry)
         val insideArchive = parent is BrowserLocation.Archive
         val archiveActions = if (practice || parent is BrowserLocation.Adb) emptyList() else if (insideArchive) {
             listOfNotNull(ContextCommand.ZIP_SELECTED.takeIf { contextItems.isNotEmpty() }, ContextCommand.ZIP_ALL)
         } else if (contextItems.isNotEmpty()) {
-            listOf(ContextCommand.ZIP_CREATE) + if (contextItems.singleOrNull()?.item?.isZip() == true) zipFileActions else emptyList()
+            listOfNotNull(ContextCommand.ZIP_CREATE.takeIf { canWriteHere }) +
+                if (contextItems.singleOrNull()?.item?.isZip() == true) zipFileActions else emptyList()
         } else emptyList()
         contextMenu = ContextMenuState(
-            ContextSubject.from(panel, entry),
+            ContextSubject.from(panel, contextItems),
             session = ++nextContextSession,
             practice = practice,
             canSelectAll = contextDirectory != null && panel.files.isNotEmpty(),
-            canCreate = contextDirectory != null,
-            canRename = contextItems.size == 1,
+            canCreate = canWriteHere,
+            canRename = canWriteHere && contextItems.size == 1,
             canOpenWith = contextItems.singleOrNull()?.item?.isDirectory == false,
             canAddFavorite = !practice && FavoriteTarget.from(favoriteContextFolder()) != null,
-            canSelectExtension = !practice && panel.canSelectByExtension(contextExtensionItem),
+            canSelectExtension = !practice && panel.canSelectExtensionOf(item),
             insideArchive = insideArchive,
-            archiveActions = archiveActions
+            archiveActions = archiveActions,
+            access = ContextAccess(create = parent is BrowserLocation.Adb && canWriteHere,
+                paste = parent is BrowserLocation.Adb && canWriteHere && operations.buffer != null)
         )
     }
 
@@ -711,6 +726,7 @@ private fun FileExplorerContent(
     }
 
     fun openEntry(id: PanelId, entry: PanelEntry?) {
+        input.stopVerticalRepeating()
         if (entry is PanelEntry.HomeFolder) {
             val shortcut = entry.entry
             if (shortcut.primary && access.status() == SharedAccessStatus.PERMISSION_REQUIRED) {
@@ -841,29 +857,54 @@ private fun FileExplorerContent(
         val items = contextItems
         val target = contextDirectory
         val volumes = browser.state.value.volumes
+        val accessRevision = contextAccessRevision
+        val writeState = writing
+        fun publish(access: ContextAccess): Boolean {
+            val current = contextMenu
+            val latest = browser.state.value
+            if (current?.session != contextSession || contextDestination() != oppositeLocation ||
+                latest.panel(contextPanel).location != currentDirectory ||
+                latest.panel(contextPanel).status != currentStatus ||
+                latest.access != sharedAccess || latest.volumes != volumes ||
+                browser.search.session !== contextSearch || operations.buffer !== currentBuffer ||
+                operations.dialog != null || contextAccessRevision != accessRevision ||
+                writePermits.state.value != writeState
+            ) return false
+            contextMenu = current.updateAccess(contextSession, access)
+            return true
+        }
+
+        val knownCreate = target is BrowserLocation.Adb && canOfferContextWrite(target)
+        val ready = ContextAccess(create = knownCreate, paste = knownCreate && currentBuffer != null)
+        if (!publish(ready)) return@LaunchedEffect
+        val directories = ContextDirectoryAccess { location ->
+            contextProbe { canOfferContextWrite(location) && operationStorage.canCreateIn(location) }
+        }
+        val create = withContext(Dispatchers.IO) {
+            target is BrowserLocation.Adb && knownCreate ||
+                target !is BrowserLocation.Adb && directories.canWrite(target)
+        }
+        val destinationAccess = ready.copy(create = create, paste = currentBuffer != null && create)
+        if (!publish(destinationAccess)) return@LaunchedEffect
+        val quick = withContext(Dispatchers.IO) {
+            items.isNotEmpty() && !initial.insideArchive && if (oppositeLocation == target) {
+                create
+            } else {
+                directories.canWrite(oppositeLocation)
+            }
+        }
+        val transferAccess = destinationAccess.copy(quick = quick)
+        if (!publish(transferAccess)) return@LaunchedEffect
         val available = withContext(Dispatchers.IO) {
-            val create = contextProbe { target != null && operationStorage.canCreateIn(target) }
-            val quick = contextProbe { items.isNotEmpty() && !initial.insideArchive &&
-                oppositeLocation != null && operationStorage.canPasteIn(oppositeLocation) }
-            val delete = contextProbe { !initial.insideArchive && operationStorage.canRemoveSources(items) }
-            val rename = items.singleOrNull()?.let { source ->
-                delete && (source.parent == target && create || contextProbe {
-                    operationStorage.canCreateIn(source.parent)
-                })
-            } ?: false
-            ContextAccess(create = create, paste = currentBuffer != null && target != null &&
-                contextProbe { operationStorage.canPasteIn(target) },
-                delete = delete, rename = rename, quick = quick,
+            val delete = items.isNotEmpty() && !initial.insideArchive &&
+                contextProbe { operationStorage.canRemoveSources(items) }
+            val rename = initial.canRename && delete && items.singleOrNull()?.let { source ->
+                if (source.parent == target) create else directories.canWrite(source.parent)
+            } == true
+            transferAccess.copy(delete = delete, rename = rename,
                 quickMove = quick && delete && items.any { it.parent != oppositeLocation })
         }
-        val current = contextMenu
-        if (current?.session == contextSession && contextDestination() == oppositeLocation &&
-            browser.state.value.panel(contextPanel).location == currentDirectory &&
-            browser.state.value.panel(contextPanel).status == currentStatus &&
-            browser.state.value.access == sharedAccess &&
-            browser.state.value.volumes == volumes && browser.search.session === contextSearch &&
-            operations.buffer === currentBuffer && operations.dialog == null
-        ) contextMenu = current.updateAccess(contextSession, available)
+        publish(available)
     }
 
     fun dispatchContext(result: ContextMenuResult) {
@@ -1199,7 +1240,8 @@ private fun FileExplorerContent(
         }
     }
 
-    fun choices(page: MenuPage, snapshot: BrowserState = browser.state.value): List<MenuChoice> {
+    fun choices(page: MenuPage, snapshot: BrowserState = browser.state.value,
+        panelAppearance: PanelAppearance = browser.appearance.value): List<MenuChoice> {
         val active = snapshot.active
         val shizukuRoot = shizukuMode == ReadMode.SHIZUKU_ROOT
         fun writeChoice(mode: ReadMode) = MenuChoice(R.string.allow_write, selected = mode in writing,
@@ -1277,7 +1319,11 @@ private fun FileExplorerContent(
                 },
                 MenuChoice(R.string.browser_show_dates, selected = snapshot.showDates, toggle = true) {
                     browser.setShowDates(!browser.state.value.showDates)
-                }
+                },
+                MenuChoice(R.string.panel_rounding, selected = panelAppearance.rounded, toggle = true) {
+                    browser.togglePanelRounding()
+                },
+                MenuChoice(R.string.panel_corner_radius, enabled = panelAppearance.rounded) {}
             )
             MenuPage.PANELS -> listOf(
                 DisplayMode.AUTO to R.string.browser_mode_auto,
@@ -1393,11 +1439,13 @@ private fun FileExplorerContent(
                 if (adbStatus == AdbStatus.READY) add(writeChoice(ReadMode.ADB))
                 for ((folder, title) in listOf("data" to R.string.adb_data, "obb" to R.string.adb_obb)) {
                     add(MenuChoice(title, icon = R.drawable.ic_context_open_folder, detail = adbStatus.description()) {
-                        AdbSession.connect(ReadMode.ADB)
-                        val status = AdbSession.status.value
-                        if (status in setOf(AdbStatus.READY, AdbStatus.CONNECTING, AdbStatus.NEED_PERMISSION, AdbStatus.DENIED)) {
-                            pendingAdb = folder
-                        } else operations.notifyFailure("Shizuku", resources.getString(status.description()))
+                        AdbSession.connect(ReadMode.ADB) { status ->
+                            if (menu == MenuPage.SHIZUKU) {
+                                if (status in setOf(AdbStatus.READY, AdbStatus.CONNECTING, AdbStatus.NEED_PERMISSION, AdbStatus.DENIED)) {
+                                    pendingAdb = folder
+                                } else operations.notifyFailure("Shizuku", resources.getString(status.description()))
+                            }
+                        }
                     })
                 }
                 add(MenuChoice(R.string.adb_refresh, icon = R.drawable.ic_zip_unarchive, detail = adbStatus.description()) {
@@ -1594,10 +1642,22 @@ private fun FileExplorerContent(
         val previousMenuCursor = cursor
         if (page != null) {
             val options = choices(page)
-            when (command) {
-                BrowserCommand.MENU_UP -> cursor = (cursor - 1).coerceAtLeast(0)
-                BrowserCommand.MENU_DOWN -> cursor = (cursor + 1).coerceAtMost(options.lastIndex)
-                BrowserCommand.MENU_OPEN -> if (listReady(BrowserList.MAIN_MENU, cursor)) options.getOrNull(cursor)?.choose?.invoke()
+            val choice = options.getOrNull(cursor)
+            val delta = when (action) {
+                InputAction.PAGE_UP -> -1
+                InputAction.PAGE_DOWN -> 1
+                else -> 0
+            }
+            if (choice?.title == R.string.panel_corner_radius && delta != 0) {
+                browser.previewPanelRadius(browser.appearance.value.radius + delta)
+            } else when (command) {
+                BrowserCommand.MENU_UP, BrowserCommand.MENU_DOWN -> {
+                    val step = if (command == BrowserCommand.MENU_UP) -1 else 1
+                    var next = cursor + step
+                    while (next in options.indices && !options[next].enabled) next += step
+                    if (next in options.indices) cursor = next
+                }
+                BrowserCommand.MENU_OPEN -> if (choice?.enabled == true && listReady(BrowserList.MAIN_MENU, cursor)) choice.choose()
                 BrowserCommand.MENU_CLOSE -> closeOrBack()
                 else -> Unit
             }
@@ -1612,8 +1672,8 @@ private fun FileExplorerContent(
                 InputAction.FOCUS_TOOLBAR -> toggleToolbarFocus()
                 InputAction.SELECT -> if (choosingFolder) chooseCurrentDestination()
                 InputAction.OPEN -> activateToolbar(previousToolbar)
-                InputAction.PANEL_ONE -> browser.activate(PanelId.FIRST)
-                InputAction.PANEL_TWO -> browser.activate(PanelId.SECOND)
+                InputAction.PANEL_ONE -> activatePanel(PanelId.FIRST)
+                InputAction.PANEL_TWO -> activatePanel(PanelId.SECOND)
                 InputAction.OPEN_APP_MENU -> show(MenuPage.MAIN)
                 else -> Unit
             }
@@ -1632,7 +1692,7 @@ private fun FileExplorerContent(
                                 panel.location is BrowserLocation.Saf)) extendedAccess(id)
                         else if (cursorReady(id, panel.request, target?.id)) openEntry(id, target)
                         BrowserCommand.SELECT -> if (choosingFolder) chooseCurrentDestination()
-                            else if (cursorReady(id, panel.request, target?.id)) browser.beginSelectionHold(id, target)
+                            else if (cursorReady(id, panel.request, target?.id)) browser.beginSelectionHold(id, target, entries)
                         BrowserCommand.UP -> {
                             if (entersToolbar(index, input.isSelectionPressed())) toggleToolbarFocus()
                             else browser.moveCursor(entries, -1)
@@ -1643,9 +1703,12 @@ private fun FileExplorerContent(
                         else -> Unit
                     }
                 }
-                BrowserCommand.HISTORY -> if (choosingFolder) onExit() else browser.goBack(id)
-                BrowserCommand.FIRST -> browser.activate(PanelId.FIRST)
-                BrowserCommand.SECOND -> browser.activate(PanelId.SECOND)
+                BrowserCommand.HISTORY -> {
+                    input.stopVerticalRepeating()
+                    if (choosingFolder) onExit() else browser.goBack(id)
+                }
+                BrowserCommand.FIRST -> activatePanel(PanelId.FIRST)
+                BrowserCommand.SECOND -> activatePanel(PanelId.SECOND)
                 BrowserCommand.MENU -> show(MenuPage.MAIN)
                 BrowserCommand.FOCUS_TOOLBAR -> toggleToolbarFocus()
                 BrowserCommand.CONTEXT_MENU -> {
@@ -1670,7 +1733,7 @@ private fun FileExplorerContent(
         val snapshot = browser.state.value
         val id = snapshot.active
         val panel = snapshot.panel(id)
-        val cursorItem = panel.files.firstOrNull { PanelEntry.File(it).id == panel.cursorId }
+        val cursorItem = (rows.read(id, snapshot, homeEntries).currentEntry(panel.cursorId) as? PanelEntry.File)?.item
         val usesCursor = when (action) {
             HotkeyAction.SELECT_EXTENSION, HotkeyAction.PROPERTIES -> true
             HotkeyAction.RENAME, HotkeyAction.DELETE, HotkeyAction.QUICK_COPY, HotkeyAction.QUICK_MOVE ->
@@ -1739,6 +1802,7 @@ private fun FileExplorerContent(
         input.browserTextEntry = { favoriteEdit != null ||
             (operations.dialog as? FileOperationDialog.Name)?.let { it.pendingExtension == null } == true ||
             browser.search.session is SearchSession.Draft }
+        input.onPageDirectionReleased = browser::savePanelAppearance
         input.onSelectionEnded = {
             favoriteMenu.endHold()
             (browser.search.session as? SearchSession.Results)?.endSelectionHold()
@@ -1762,6 +1826,8 @@ private fun FileExplorerContent(
             input.browserHotkeyHandler = null
             input.browserTextEntry = null
             input.browserTraceContext = null
+            input.onPageDirectionReleased = null
+            browser.savePanelAppearance()
             input.onSelectionEnded = null
             input.onSelectionHeld = null
             input.cancelSelectionTimer()
@@ -1790,7 +1856,10 @@ private fun FileExplorerContent(
             toolbarFocus != null -> focusToolbar(null)
             choosingFolder -> onExit()
             practice && browser.state.value.panel(browser.state.value.active).history.isEmpty() -> onExit()
-            else -> browser.goBack(browser.state.value.active)
+            else -> {
+                input.stopVerticalRepeating()
+                browser.goBack(browser.state.value.active)
+            }
         }
     }
     LaunchedEffect(restoreBrowserFocus, contextMenu, operations.dialog, searchSession, zipDestination, favoritePanel, menu) {
@@ -1880,7 +1949,7 @@ private fun FileExplorerContent(
                     onNavigation = { reportList(BrowserList.FAVORITES, it) }
                 )
             } else if (page != null) {
-                val options = choices(page, state)
+                val options = choices(page, state, appearance)
                 val menuList = rememberLazyListState()
                 val navigation = rememberPocketListCursor(menuList,
                     cursor.takeIf { it in options.indices && !promptVisible && operationDialog == null })
@@ -1897,6 +1966,15 @@ private fun FileExplorerContent(
                     .pocketEnter(PocketMotion.Screen, page)
                     .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(menuList, sideGutter = 4.dp)) {
                     itemsIndexed(options) { index, item ->
+                        if (item.title == R.string.panel_corner_radius) {
+                            PanelRadiusRow(appearance, state.active, navigation.accepts(index),
+                                onValueChange = { radius ->
+                                    cursor = index
+                                    browser.previewPanelRadius(radius)
+                                },
+                                onFinished = browser::savePanelAppearance)
+                            return@itemsIndexed
+                        }
                         val favorite = item.title == R.string.favorite_menu
                         if (favorite && restoreFavoriteFocus) LaunchedEffect(Unit) {
                             favoriteFocus.requestFocus()
@@ -1918,6 +1996,7 @@ private fun FileExplorerContent(
 
                 BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(bottom = 4.dp).focusRequester(browserFocus).focusable()) {
                     val dual = showTwoPanels(state.mode, maxWidth.value, maxHeight.value)
+                    val panelSwitch = rememberPocketPanelSwitch(state.active)
                     LaunchedEffect(dual, state.volumeStatus) {
                         twoPanelsVisible = dual
                         if (dual) browser.showBoth()
@@ -1931,6 +2010,8 @@ private fun FileExplorerContent(
                                     id = id,
                                     state = state.panel(id),
                                     active = state.active == id,
+                                    dual = dual,
+                                    panelSwitch = panelSwitch,
                                     practice = practice,
                                     entries = rows.read(id, state, homeEntries),
                                     volumes = state.volumes,
@@ -1946,14 +2027,14 @@ private fun FileExplorerContent(
                                         if (contextMenu == null && browser.search.session == null && browser.zipDestination == null) {
                                             input.cancelSelectionTimer()
                                             focusToolbar(null)
-                                            browser.activate(id)
+                                            activatePanel(id)
                                         }
                                     },
                                     onOpen = { entry ->
                                         if (contextMenu == null && browser.search.session == null && browser.zipDestination == null) {
                                             input.cancelSelectionTimer()
                                             focusToolbar(null)
-                                            browser.activate(id)
+                                            activatePanel(id)
                                             browser.setCursor(id, entry.id)
                                             openEntry(id, entry)
                                         }
@@ -1963,7 +2044,7 @@ private fun FileExplorerContent(
                                         if (contextMenu == null && browser.search.session == null && browser.zipDestination == null) {
                                             input.cancelSelectionTimer()
                                             focusToolbar(null)
-                                            browser.toggleSelection(id, entry)
+                                            browser.toggleSelection(id, entry, rows.read(id, browser.state.value, homeEntries))
                                         }
                                     },
                                     onKeepCursorVisible = { expected, replacement, request ->
@@ -2152,7 +2233,8 @@ private fun FileExplorerContent(
 
 private data class MenuChoice(
     val title: Int, val selected: Boolean = false, val toggle: Boolean = false,
-    val icon: Int = browserMenuIcon(title), val detail: Int? = null, val choose: () -> Unit
+    val icon: Int = browserMenuIcon(title), val detail: Int? = null, val enabled: Boolean = true,
+    val choose: () -> Unit
 )
 
 private fun browserMenuIcon(title: Int): Int = when (title) {
@@ -2175,6 +2257,7 @@ private fun browserMenuIcon(title: Int): Int = when (title) {
     R.string.browser_sort_extension -> R.drawable.ic_context_select_extension
     R.string.browser_show_hidden -> R.drawable.ic_toolbar_search
     R.string.browser_show_dates -> R.drawable.ic_settings_date
+    R.string.panel_rounding, R.string.panel_corner_radius -> R.drawable.ic_panel_rounded
     R.string.browser_sort_size, R.string.browser_private -> R.drawable.ic_toolbar_sources
     R.string.home_last_directories -> R.drawable.ic_context_info
     R.string.browser_sort_folders_first, R.string.browser_saf_advanced, R.string.zip_extract_choose_current ->

@@ -13,6 +13,9 @@ internal interface BrowserStartup {
     var showDates: Boolean
         get() = false
         set(_) {}
+    var panelAppearance: PanelAppearance
+        get() = PanelAppearance()
+        set(_) {}
     fun lastDirectory(panel: PanelId): FavoriteTarget?
     fun rememberDirectory(panel: PanelId, target: FavoriteTarget)
 }
@@ -32,6 +35,18 @@ internal class BrowserStartupPreferences(context: Context) : BrowserStartup {
     override var showDates: Boolean
         get() = preferences.getBoolean("show_dates", true)
         set(value) { preferences.edit { putBoolean("show_dates", value) } }
+
+    override var panelAppearance: PanelAppearance
+        get() = PanelAppearance(
+            rounded = preferences.getBoolean("rounded_active_panel", true),
+            radius = preferences.getInt("panel_corner_radius", DEFAULT_PANEL_RADIUS).coerceIn(0, MAX_PANEL_RADIUS)
+        )
+        set(value) {
+            preferences.edit {
+                putBoolean("rounded_active_panel", value.rounded)
+                putInt("panel_corner_radius", value.radius)
+            }
+        }
 
     override fun lastDirectory(panel: PanelId): FavoriteTarget? =
         FavoriteCodec.decode(preferences.getString("panel_${panel.number}", "").orEmpty()).singleOrNull()?.target

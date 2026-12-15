@@ -118,6 +118,9 @@
     <string name="group_unknown_size">Размер неизвестен</string>
     <string name="browser_toolbar_labels">Подписи иконок</string>
     <string name="browser_show_hidden">Показывать скрытые файлы</string>
+    <string name="panel_rounding">Скругление интерфейса</string>
+    <string name="panel_corner_radius">Радиус скругления</string>
+    <string name="panel_corner_radius_value">%1$d дп</string>
     <string name="browser_show_dates">Показывать дату</string>
     <string name="browser_selection_pending">Выделено…</string>
     <string name="browser_selection_unknown_size">Размер неизвестен</string>

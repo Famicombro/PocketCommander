@@ -12,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
@@ -93,6 +94,45 @@ class BrowserViewModelTest {
             assertTrue(state.history.isNotEmpty())
             assertEquals(ListPosition("file:a", 8), model.panelPosition(panel, state))
         }
+    }
+
+    @Test
+    fun panelRadiusPreviewPersistsOnlyWhenFinishedAndSurvivesDisabling() {
+        var writes = 0
+        val startup = object : BrowserStartup {
+            override var destination = StartupDestination.HOME
+            override var panelAppearance = PanelAppearance()
+                set(value) {
+                    field = value
+                    writes++
+                }
+            override fun lastDirectory(panel: PanelId): FavoriteTarget? = null
+            override fun rememberDirectory(panel: PanelId, target: FavoriteTarget) = Unit
+        }
+        fun browser() = BrowserViewModel(
+            readDirectory = { Result.success(emptyList()) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            startup = startup
+        )
+        val model = browser()
+        val files = model.state.value
+        assertEquals(PanelAppearance(rounded = true, radius = 8), model.appearance.value)
+        model.previewPanelRadius(-1)
+        assertEquals(0, model.appearance.value.radius)
+        model.previewPanelRadius(90)
+        assertEquals(32, model.appearance.value.radius)
+        assertEquals(0, writes)
+        model.savePanelAppearance()
+        model.savePanelAppearance()
+        assertEquals(1, writes)
+        model.togglePanelRounding()
+        model.previewPanelRadius(10)
+        assertEquals(PanelAppearance(rounded = false, radius = 32), browser().appearance.value)
+        model.togglePanelRounding()
+        assertEquals(PanelAppearance(rounded = true, radius = 32), browser().appearance.value)
+        assertSame(files, model.state.value)
     }
 
     @Test
@@ -394,6 +434,46 @@ class BrowserViewModelTest {
     }
 
     @Test
+    fun queuedListPreparationCannotReplaceNewDirectoryOrOtherPanel() = runBlocking {
+        val pending = ArrayDeque<Runnable>()
+        val dispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                pending.addLast(block)
+            }
+        }
+        val slow = BrowserLocation.Private(listOf("slow"))
+        val fast = BrowserLocation.Private(listOf("fast"))
+        val browser = BrowserViewModel(
+            readDirectory = { location ->
+                Result.success(when (location) {
+                    slow -> List(256) { item("old-$it") }
+                    fast -> listOf(item("new"))
+                    else -> listOf(item("other"))
+                })
+            },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this,
+            listDispatcher = dispatcher
+        )
+        browser.navigate(first, slow)
+        withTimeout(3_000) { while (pending.isEmpty()) yield() }
+        val obsolete = pending.removeFirst()
+        browser.navigate(second, BrowserLocation.Private())
+        browser.navigate(first, fast)
+        yield()
+        obsolete.run()
+        yield()
+        val state = browser.state.value
+        val cache = PanelEntriesCache()
+        assertEquals(fast, state.first.location)
+        assertEquals("new", cache.read(first, state).fileById("new")?.name)
+        assertNull(cache.read(first, state).fileById("old-0"))
+        assertEquals("other", cache.read(second, state).fileById("other")?.name)
+    }
+
+    @Test
     fun revocationClearsOnlyAffectedPanel() = runBlocking {
         var access = SharedAccessStatus.ALLOWED
         val browser = BrowserViewModel(
@@ -406,8 +486,14 @@ class BrowserViewModelTest {
         browser.navigate(first, BrowserLocation.Shared(volume))
         browser.navigate(second, BrowserLocation.Private())
         yield()
+        val cache = PanelEntriesCache()
+        val before = browser.state.value
+        val oppositeRows = cache.read(second, before)
+        assertNotNull(cache.read(first, before).fileById("visible"))
         access = SharedAccessStatus.PERMISSION_REQUIRED
         browser.checkSources()
+        assertNull(cache.read(first, browser.state.value).fileById("visible"))
+        assertSame(oppositeRows, cache.read(second, browser.state.value))
         assertEquals(ReadStatus.NO_ACCESS, browser.state.value.first.status)
         assertTrue(browser.state.value.first.files.isEmpty())
         assertEquals(ReadStatus.READY, browser.state.value.second.status)

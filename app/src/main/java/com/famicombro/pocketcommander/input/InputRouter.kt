@@ -5,6 +5,8 @@ import com.famicombro.pocketcommander.appText
 
 import android.view.KeyEvent
 
+internal const val DIRECTION_REPEAT_INTERVAL_MS = 90L
+
 internal enum class InputMode { BROWSER, SETTINGS, DIAGNOSTICS, LEARNING, REVIEW, PRACTICE }
 
 internal data class InputPress(
@@ -158,7 +160,7 @@ internal class InputRouter(
             val reversing = action.isVerticalNavigation() && held.any {
                 it.action != action && it.action.isVerticalNavigation() && it.nextRepeat != null
             }
-            next = time + if (reversing) 90 else 350
+            next = time + if (reversing) DIRECTION_REPEAT_INTERVAL_MS else 350L
             if (action.isVerticalNavigation()) {
                 held.forEach { if (it.action.isVerticalNavigation()) it.nextRepeat = null }
             }
@@ -188,7 +190,7 @@ internal class InputRouter(
             if (due != null && due <= time && it.action != null) {
                 val context = repeatContext
                 val executed = perform(it.action)
-                it.nextRepeat = if (executed && context == repeatContext) time + 90 else null
+                it.nextRepeat = if (executed && context == repeatContext) time + DIRECTION_REPEAT_INTERVAL_MS else null
                 it.repeating = it.nextRepeat != null
             }
         }
@@ -218,11 +220,21 @@ internal class InputRouter(
         held.forEach { it.nextRepeat = null }
     }
 
-    fun verticalRepeatDeadline(): Long? {
+    fun verticalRepeatDirection(): Int {
         for (press in held) {
-            if (press.repeating && press.action.isVerticalNavigation()) press.nextRepeat?.let { return it }
+            if (press.nextRepeat != null && press.repeating) {
+                when (press.action) {
+                    InputAction.MOVE_UP -> return -1
+                    InputAction.MOVE_DOWN -> return 1
+                    else -> Unit
+                }
+            }
         }
-        return null
+        return 0
+    }
+
+    fun stopVerticalRepeating() {
+        held.forEach { if (it.action.isVerticalNavigation()) it.nextRepeat = null }
     }
 
     fun hasRepeat(): Boolean = nextRepeatAt() != null

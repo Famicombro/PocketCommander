@@ -11,10 +11,10 @@ internal enum class PanelId(val number: Int) { FIRST(1), SECOND(2) }
 
 internal enum class DisplayMode { AUTO, SINGLE, DUAL }
 
-internal fun PanelState.canSelectByExtension(itemId: String?): Boolean =
+internal fun PanelState.canSelectExtensionOf(item: FileItem?): Boolean =
     status == ReadStatus.READY &&
         (location is BrowserLocation.Shared || location is BrowserLocation.Saf || location is BrowserLocation.Private) &&
-        files.firstOrNull { it.resource.id == itemId }?.fileExtension() != null
+        item?.fileExtension() != null
 
 internal fun FileItem.fileExtension(): String? {
     val dot = name.lastIndexOf('.')
@@ -108,9 +108,26 @@ internal data class PanelState(
     val groups: GroupIndex? = null,
     private val lastVisits: Map<BrowserLocation, BrowserVisit> = emptyMap(),
     val unfilteredFiles: List<FileItem> = files,
-    val forwardHistory: List<BrowserVisit> = emptyList()
+    val forwardHistory: List<BrowserVisit> = emptyList(),
+    val prepared: PreparedPanelFiles? = null
 ) {
     val location: BrowserLocation? get() = visit?.location
+
+    fun preparedRows(): List<PanelEntry>? = prepared?.rows?.takeIf {
+        status == ReadStatus.READY && prepared.files === files && prepared.location == location
+    }
+
+    private fun fileIndex(key: String?): Int? {
+        if (key == null || !key.startsWith("file:")) return null
+        val rows = preparedRows()
+        val index = if (rows != null) {
+            rows.cursorIndex(key) - if (rows.firstOrNull() == PanelEntry.Parent) 1 else 0
+        } else {
+            val id = key.removePrefix("file:")
+            files.indexOfFirst { it.resource.id == id }
+        }
+        return index.takeIf { it >= 0 }
+    }
 
     fun navigate(target: BrowserLocation): PanelState {
         if (target == location) return this
@@ -121,6 +138,11 @@ internal data class PanelState(
             history = (history + listOfNotNull(current)).takeLast(HISTORY_LIMIT - 1),
             forwardHistory = emptyList(),
             cursorId = previous?.cursorId,
+            status = ReadStatus.LOADING,
+            files = emptyList(),
+            unfilteredFiles = emptyList(),
+            prepared = null,
+            groups = null,
             selectedIds = emptySet(),
             lastVisits = remember(current)
         )
@@ -137,6 +159,11 @@ internal data class PanelState(
             history = if (forward) history + listOfNotNull(current) else history.dropLast(1),
             forwardHistory = if (forward) forwardHistory.drop(1) else listOfNotNull(current) + forwardHistory,
             cursorId = target.cursorId,
+            status = ReadStatus.LOADING,
+            files = emptyList(),
+            unfilteredFiles = emptyList(),
+            prepared = null,
+            groups = null,
             selectedIds = emptySet(),
             lastVisits = remember(current)
         )
@@ -146,15 +173,10 @@ internal data class PanelState(
         val current = visit ?: return null
         if (status == ReadStatus.LOADING) return current.copy(cursorId = cursorId)
         if (status != ReadStatus.READY) return current
-        fun indexOf(key: String?): Int? {
-            if (key == null || !key.startsWith("file:")) return null
-            val id = key.removePrefix("file:")
-            return files.indexOfFirst { it.resource.id == id }.takeIf { it >= 0 }
-        }
         return current.copy(
             cursorId = cursorId,
-            cursorIndex = indexOf(cursorId),
-            scrollIndex = indexOf(current.position?.firstVisibleId)
+            cursorIndex = fileIndex(cursorId),
+            scrollIndex = fileIndex(current.position?.firstVisibleId)
         )
     }
 
@@ -169,8 +191,7 @@ internal data class PanelState(
         val parent = PanelEntry.Parent.id.takeIf { current.location.parent() != null }
         fun resolve(key: String, index: Int?): String? {
             if (key == parent) return key
-            val id = key.removePrefix("file:")
-            if (id != key && files.any { it.resource.id == id }) return key
+            if (fileIndex(key) != null) return key
             val nearest = index?.let { files.getOrNull(it.coerceAtMost(files.lastIndex)) }
             return nearest?.let { "file:${it.resource.id}" } ?: parent ?: files.firstOrNull()?.let { "file:${it.resource.id}" }
         }
@@ -183,42 +204,42 @@ internal data class PanelState(
         )
     }
 
-    fun complete(expectedRequest: Long, items: List<FileItem>, readStatus: ReadStatus, showHidden: Boolean = true): PanelState {
-        if (request != expectedRequest) return this
-        val visible = items.visibleFiles(showHidden)
-        val existing = if (selectedIds.isEmpty()) emptySet() else
-            visible.asSequence().map { it.resource.id }.filter { it in selectedIds }.toSet()
-        return copy(
-            files = visible,
-            unfilteredFiles = items,
-            status = readStatus,
-            selectedIds = if (readStatus == ReadStatus.READY) existing else emptySet()
-        )
+    fun complete(items: List<FileItem>, listing: PreparedPanelFiles, readStatus: ReadStatus, groups: GroupIndex?, checkpoint: () -> Unit): PanelState =
+        copy(files = listing.files, unfilteredFiles = items, prepared = listing, status = readStatus, groups = groups,
+            selectedIds = if (readStatus == ReadStatus.READY) visibleSelection(listing, checkpoint) else emptySet())
+
+    fun withHiddenVisibility(showHidden: Boolean, listing: PreparedPanelFiles, checkpoint: () -> Unit): PanelState {
+        if (listing.files === files) return this
+        val changed = copy(files = listing.files, prepared = listing,
+            selectedIds = if (showHidden) selectedIds else visibleSelection(listing, checkpoint))
+        return if (showHidden || listing.files.size == files.size) changed else changed.restoreOperationPosition(this, checkpoint)
     }
 
-    fun withHiddenVisibility(showHidden: Boolean): PanelState {
-        val visible = unfilteredFiles.visibleFiles(showHidden)
-        if (visible === files) return this
-        val retained = if (showHidden || selectedIds.isEmpty()) selectedIds else
-            visible.asSequence().map { it.resource.id }.filter(selectedIds::contains).toSet()
-        val changed = copy(files = visible, selectedIds = retained)
-        return if (showHidden || visible.size == files.size) changed else changed.restoreOperationPosition(this)
+    private fun visibleSelection(listing: PreparedPanelFiles, checkpoint: () -> Unit = {}): Set<String> {
+        if (selectedIds.isEmpty()) return emptySet()
+        val retained = mutableSetOf<String>()
+        selectedIds.forEachIndexed { index, id ->
+            if (index % 1024 == 0) checkpoint()
+            if (listing.rows.fileById(id) != null) retained.add(id)
+        }
+        return retained
     }
 
-    fun restoreOperationPosition(previous: PanelState): PanelState {
+    fun restoreOperationPosition(previous: PanelState, checkpoint: () -> Unit = {}): PanelState {
         if (previous.location != location || previous.status != ReadStatus.READY) return this
-        val oldIds = previous.files.map { "file:${it.resource.id}" }
-        val newIds = files.map { "file:${it.resource.id}" }
-        val surviving = newIds.toHashSet()
         val parent = PanelEntry.Parent.id.takeIf { location?.parent() != null }
 
         fun resolve(anchor: String): String? {
-            if (anchor == parent || anchor in surviving) return anchor
-            val index = oldIds.indexOf(anchor)
-            if (index < 0) return null
-            for (i in index + 1 until oldIds.size) if (oldIds[i] in surviving) return oldIds[i]
-            for (i in index - 1 downTo 0) if (oldIds[i] in surviving) return oldIds[i]
-            return newIds.getOrNull(index.coerceAtMost(newIds.lastIndex)) ?: parent
+            if (anchor == parent || fileIndex(anchor) != null) return anchor
+            val index = previous.fileIndex(anchor) ?: return null
+            fun survivor(i: Int): String? {
+                if (i % 1024 == 0) checkpoint()
+                val key = "file:" + previous.files[i].resource.id
+                return key.takeIf { fileIndex(it) != null }
+            }
+            for (i in index + 1 until previous.files.size) survivor(i)?.let { return it }
+            for (i in index - 1 downTo 0) survivor(i)?.let { return it }
+            return files.getOrNull(index.coerceAtMost(files.lastIndex))?.let { "file:" + it.resource.id } ?: parent
         }
 
         val oldPosition = previous.visit?.position
@@ -269,6 +290,3 @@ internal data class BrowserState(
     fun withPanel(id: PanelId, panel: PanelState): BrowserState =
         if (id == PanelId.FIRST) copy(first = panel) else copy(second = panel)
 }
-
-internal fun List<FileItem>.visibleFiles(showHidden: Boolean): List<FileItem> =
-    if (showHidden || none { it.name.startsWith('.') }) this else filterNot { it.name.startsWith('.') }

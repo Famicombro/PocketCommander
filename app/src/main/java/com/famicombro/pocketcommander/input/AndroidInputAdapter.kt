@@ -38,6 +38,7 @@ internal class AndroidInputAdapter(
     var browserHandler: ((InputAction) -> Boolean)? = null
     var browserHotkeyHandler: ((HotkeyAction) -> Boolean)? = null
     var onSelectionEnded: (() -> Unit)? = null
+    var onPageDirectionReleased: (() -> Unit)? = null
     var onSelectionHeld: (() -> Unit)?
         get() = router.onSelectionHeld
         set(value) { router.onSelectionHeld = value }
@@ -82,6 +83,7 @@ internal class AndroidInputAdapter(
         }
         router.onActionReleased = { action ->
             if (action == InputAction.SELECT) onSelectionEnded?.invoke()
+            if (action == InputAction.PAGE_UP || action == InputAction.PAGE_DOWN) onPageDirectionReleased?.invoke()
         }
     }
 
@@ -119,7 +121,7 @@ internal class AndroidInputAdapter(
     var ambiguous by mutableStateOf(false)
         private set
 
-    fun verticalRepeatDeadline(): Long? = router.verticalRepeatDeadline()
+    fun verticalRepeatDirection(): Int = router.verticalRepeatDirection()
 
     private var repeatScheduledAt: Long? = null
     private val selectionTick = Runnable { router.fireSelectionTimer(SystemClock.uptimeMillis()) }
@@ -152,6 +154,7 @@ internal class AndroidInputAdapter(
                 }
 
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) stopVerticalRepeating()
                 if (event.actionMasked == MotionEvent.ACTION_UP) cursorAction++
                 return callback.dispatchTouchEvent(event)
             }
@@ -174,6 +177,7 @@ internal class AndroidInputAdapter(
         browserTextEntry = null
         reset()
         onSelectionEnded = null
+        onPageDirectionReleased = null
         manager?.unregisterInputDeviceListener(this)
         installedWindow?.let { window ->
             if (window.callback === interceptor) window.callback = original
@@ -294,6 +298,11 @@ internal class AndroidInputAdapter(
     fun stopRepeating() {
         router.stopRepeating()
         stopRepeat()
+    }
+
+    fun stopVerticalRepeating() {
+        router.stopVerticalRepeating()
+        scheduleRepeat()
     }
 
     fun isSelectionPressed(): Boolean = router.isActionHeld(InputAction.SELECT)

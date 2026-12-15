@@ -14,6 +14,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BrowserContextMenuTest {
+
+    @Test
+    fun directoryChecksReuseGrantsAndRefusalsOnlyWithinOnePass() = kotlinx.coroutines.runBlocking {
+        val allowed = BrowserLocation.Private()
+        val denied = BrowserLocation.Private(listOf("denied"))
+        val calls = mutableListOf<BrowserLocation>()
+        val access = ContextDirectoryAccess { calls.add(it); it == allowed }
+        repeat(2) {
+            assertTrue(access.canWrite(allowed))
+            assertFalse(access.canWrite(denied))
+            assertFalse(access.canWrite(null))
+        }
+        assertEquals(listOf(allowed, denied), calls)
+        assertFalse(ContextDirectoryAccess { false }.canWrite(allowed))
+    }
+
+    @Test
+    fun directoryAccessDoesNotEnableRemovalWithoutSourceChecks() {
+        val initial = ContextMenuState(ContextSubject.Selection(2), session = 10, canCreate = true)
+        val directoryReady = initial.updateAccess(10, ContextAccess(create = true))
+        assertTrue(directoryReady.available(ContextCommand.CREATE_FOLDER))
+        assertFalse(directoryReady.available(ContextCommand.MOVE))
+        assertFalse(directoryReady.available(ContextCommand.DELETE))
+        assertEquals(initial.commands, directoryReady.commands)
+        assertEquals(initial.selected, directoryReady.selected)
+    }
+
     @Test
     fun allContextCommandsHaveIconsWithoutChangingCyclicNavigation() {
         assertTrue(ContextCommand.entries.all { it.icon != 0 })
@@ -54,14 +81,27 @@ class BrowserContextMenuTest {
 
     @Test
     fun derivesContextFromCursorSelectionAndServiceRows() {
-        assertEquals(ContextSubject.Item("One"), ContextSubject.from(panel, PanelEntry.File(first)))
+        assertEquals(ContextSubject.Item("One"), ContextSubject.from(panel, contextTargets(panel, PanelEntry.File(first))))
         val selected = panel.copy(selectedIds = setOf("one", "two"))
-        assertEquals(ContextSubject.Selection(2), ContextSubject.from(selected, PanelEntry.File(first)))
-        assertEquals(ContextSubject.Directory, ContextSubject.from(panel, PanelEntry.Parent))
-        assertEquals(ContextSubject.Directory, ContextSubject.from(panel.copy(files = emptyList()), null))
+        assertEquals(ContextSubject.Selection(2), ContextSubject.from(selected, contextTargets(selected, PanelEntry.File(first))))
+        assertEquals(ContextSubject.Directory, ContextSubject.from(panel, contextTargets(panel, PanelEntry.Parent)))
+        assertEquals(ContextSubject.Directory, ContextSubject.from(panel.copy(files = emptyList()), emptyList()))
         assertEquals(ContextSubject.Volumes, ContextSubject.from(
-            panel.copy(visit = BrowserVisit(BrowserLocation.Volumes)), null
+            panel.copy(visit = BrowserVisit(BrowserLocation.Volumes)), emptyList()
         ))
+    }
+
+    @Test
+    fun singleTargetDoesNotScanFilesAndGroupKeepsDirectoryOrder() {
+        val unread = object : AbstractList<FileItem>() {
+            override val size = 50_000
+            override fun get(index: Int): FileItem = error("Single target must use the resolved row")
+        }
+        assertEquals(listOf(first), contextTargets(panel.copy(files = unread), PanelEntry.File(first)).map { it.item })
+        val selected = panel.copy(selectedIds = linkedSetOf("two", "missing", "one"))
+        val targets = contextTargets(selected, PanelEntry.Parent)
+        assertEquals(listOf(first, second), targets.map { it.item })
+        assertEquals(ContextSubject.Selection(2), ContextSubject.from(selected, targets))
     }
 
     @Test
@@ -81,7 +121,7 @@ class BrowserContextMenuTest {
         val menu = ContextMenuState(ContextSubject.Selection(2), cursor = ContextCommand.DELETE,
             access = ContextAccess(delete = true))
         val lower = menu.handle(InputAction.MOVE_DOWN).menu!!
-        assertEquals(ContextCommand.SELECT_ALL, lower.selected)
+        assertEquals(ContextCommand.CREATE_FOLDER, lower.selected)
         assertEquals(lower, lower.handle(InputAction.PAGE_DOWN).menu)
         assertEquals(ContextCommand.DELETE, lower.handle(InputAction.MOVE_UP).menu!!.selected)
         assertEquals(ContextCommand.PROPERTIES,
@@ -118,7 +158,7 @@ class BrowserContextMenuTest {
 
     @Test
     fun emptySearchAndReadOnlyContextsExposeOnlyApplicableCommands() {
-        val empty = ContextMenuState(ContextSubject.Directory, canSelectAll = false)
+        val empty = ContextMenuState(ContextSubject.Directory, canSelectAll = false, canCreate = false)
         assertNull(empty.selected)
         assertNull(empty.handle(InputAction.OPEN).invocation)
         assertEquals(ContextMenuResult(null), empty.handle(InputAction.BACK))
@@ -132,14 +172,23 @@ class BrowserContextMenuTest {
     }
 
     @Test
-    fun pendingAndResolvedAccessReserveTheSameLowerViewport() {
+    fun pendingGrantedAndDeniedAccessKeepTheSameRowsAndInitialFocus() {
         val pending = ContextMenuState(ContextSubject.Item("sample.txt"), canAddFavorite = true,
             archiveActions = listOf(ContextCommand.ZIP_CREATE))
         val writable = pending.updateAccess(pending.session, ContextAccess(create = true, rename = true))
-        assertTrue(writable.commands.size > pending.commands.size)
+        assertEquals(pending.commands, writable.commands)
         assertEquals(pending.lowerSlots, writable.lowerSlots)
+        assertEquals(pending.selected, writable.selected)
+        assertTrue(ContextCommand.CREATE_FOLDER in pending.commands)
+        assertNull(pending.choose(ContextCommand.CREATE_FOLDER).invocation)
+        assertNotNull(writable.choose(ContextCommand.CREATE_FOLDER).invocation)
+        val denied = writable.updateAccess(writable.session, ContextAccess())
+        assertEquals(writable.commands, denied.commands)
+        assertNull(denied.choose(ContextCommand.RENAME).invocation)
         val archive = pending.copy(archiveSubmenu = true)
-        assertEquals(archive.lowerSlots, archive.updateAccess(archive.session, ContextAccess(create = true)).lowerSlots)
+        assertEquals(archive.commands, archive.updateAccess(archive.session, ContextAccess(create = true)).commands)
+        assertNull(archive.choose(ContextCommand.ZIP_CREATE).invocation)
+        assertFalse(ContextCommand.CREATE_FOLDER in pending.copy(canCreate = false).commands)
     }
 
     @Test
@@ -204,7 +253,7 @@ class BrowserContextMenuTest {
                 val command = browserCommand(action, menuOpen = false)
                 routed.add(command)
                 if (command == BrowserCommand.CONTEXT_MENU) {
-                    menu = ContextMenuState(ContextSubject.from(browser.first, PanelEntry.File(first)))
+                    menu = ContextMenuState(ContextSubject.from(browser.first, contextTargets(browser.first, PanelEntry.File(first))))
                 }
             }
             true

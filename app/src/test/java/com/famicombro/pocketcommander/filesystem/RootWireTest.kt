@@ -8,6 +8,41 @@ import java.io.*
 import kotlin.concurrent.thread
 
 class RootWireTest {
+    @Test fun stoppingDuringRootLaunchDiscardsLateProcess() {
+        val starting = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val destroyed = java.util.concurrent.CountDownLatch(1)
+        val output = ByteArrayOutputStream()
+        val hello = ByteArrayOutputStream().also {
+            DataOutputStream(it).apply { writeInt(ROOT_HELLO); writeInt(0) }
+        }.toByteArray()
+        val child = object : Process() {
+            override fun getOutputStream(): OutputStream = output
+            override fun getInputStream(): InputStream = hello.inputStream()
+            override fun getErrorStream(): InputStream = byteArrayOf().inputStream()
+            override fun waitFor(): Int = 0
+            override fun exitValue(): Int = 0
+            override fun destroy() { destroyed.countDown() }
+        }
+        val root = RootConnection(startProcess = {
+            starting.countDown()
+            release.await(3, java.util.concurrent.TimeUnit.SECONDS)
+            child
+        }, executable = { true })
+        root.enable("/test.apk")
+        try {
+            assertTrue(starting.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(RootStatus.STARTING, root.status.value)
+            root.onStop()
+        } finally {
+            release.countDown()
+        }
+        assertTrue(destroyed.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(RootStatus.OFF, root.status.value)
+        assertEquals(0, output.size())
+    }
+
+
     @Test fun noRootWhenMissingDeniedOrWrongIdentity() {
         assertEquals(RootStatus.MISSING, probeRoot { false })
         assertEquals(RootStatus.AVAILABLE, probeRoot { true })

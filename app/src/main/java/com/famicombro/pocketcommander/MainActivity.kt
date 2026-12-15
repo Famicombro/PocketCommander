@@ -33,9 +33,11 @@ import com.famicombro.pocketcommander.ui.BrowserLocation
 import com.famicombro.pocketcommander.ui.BrowserStartupPreferences
 import com.famicombro.pocketcommander.ui.BrowserViewModel
 import com.famicombro.pocketcommander.ui.FileManagerScreen
-import com.famicombro.pocketcommander.ui.LocalPocketRepeatDeadline
+import com.famicombro.pocketcommander.ui.LocalPocketRepeatDirection
 import com.famicombro.pocketcommander.ui.LocalPocketCursorAction
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import com.famicombro.pocketcommander.ui.LocalPanelAppearance
 import com.famicombro.pocketcommander.ui.PanelSortPreferences
 import com.famicombro.pocketcommander.model.FileItem
 import com.famicombro.pocketcommander.filesystem.AdbNode
@@ -98,10 +100,12 @@ class MainActivity : ComponentActivity() {
                     applyOverrideConfiguration(language.configuration(base))
                 }
             }
+            val appearance = browser.appearance.collectAsState()
             CompositionLocalProvider(
+                LocalPanelAppearance provides appearance,
                 LocalContext provides localized,
                 LocalConfiguration provides localized.resources.configuration,
-                LocalPocketRepeatDeadline provides input::verticalRepeatDeadline,
+                LocalPocketRepeatDirection provides input::verticalRepeatDirection,
                 LocalPocketCursorAction provides input::cursorActionVersion
             ) {
                 PocketCommanderTheme {

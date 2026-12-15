@@ -8,6 +8,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -128,6 +129,40 @@ class PanelSortTest {
         result.complete(listOf(file("a", size = 1), file("b", size = 5)))
         val ready = withTimeout(3_000) { browser.state.first { it.first.status == ReadStatus.READY } }
         assertEquals(listOf("b", "a"), ready.first.files.names())
+    }
+
+    @Test
+    fun queuedGroupingIsCancelledWhenSortChangesDuringLoad() = runBlocking {
+        val queue = ArrayDeque<Runnable>()
+        val dispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                queue.addLast(block)
+            }
+        }
+        val browser = BrowserViewModel(
+            readDirectory = { Result.success(List(256) { file("file-$it", size = it.toLong()) }) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this,
+            listDispatcher = dispatcher
+        )
+        val panel = PanelId.FIRST
+        val initial = PanelSort(grouping = FileGrouping.TYPE)
+        browser.setSort(panel, initial)
+        browser.navigate(panel, BrowserLocation.Private())
+        withTimeout(3_000) { while (queue.isEmpty()) yield() }
+        val obsolete = queue.removeFirst()
+        val latest = PanelSort(key = SortKey.SIZE, ascending = false)
+        browser.setSort(panel, latest)
+        obsolete.run()
+        withTimeout(3_000) { while (queue.isEmpty()) yield() }
+        queue.removeFirst().run()
+        withTimeout(3_000) { while (browser.state.value.first.status != ReadStatus.READY) yield() }
+        assertEquals(latest, browser.state.value.first.sort)
+        assertEquals("file-255", browser.state.value.first.files.first().name)
+        assertNull(browser.state.value.first.groups)
+        assertEquals(PanelSort(), browser.state.value.second.sort)
     }
 
     private fun List<FileItem>.names() = map { it.name }

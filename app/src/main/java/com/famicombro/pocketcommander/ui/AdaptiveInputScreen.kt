@@ -318,7 +318,7 @@ private fun InputActions(
     val selected = navigation?.takeUnless { it.editing }?.confirm
     val buttons = rememberPocketCursorGroup(selected, listOf(false, true))
     Row(Modifier.fillMaxWidth().graphicsLayer {}.focusRequester(actions).focusable(navigation != null)
-        .pocketCursorGroup(buttons, MaterialTheme.colorScheme.secondaryContainer, 50.dp),
+        .pocketCursorGroup(buttons, MaterialTheme.colorScheme.secondaryContainer),
         horizontalArrangement = Arrangement.End) {
         TextButton(onClick = onCancel, enabled = !submitting,
             modifier = Modifier.pocketCursorTarget(buttons, false), colors = inputButtonColors(selected == false)) {

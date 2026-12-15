@@ -19,6 +19,7 @@ import java.nio.file.NoSuchFileException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -26,6 +27,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 
 internal class BrowserViewModel(
     private val readDirectory: suspend (BrowserLocation) -> Result<List<FileItem>>,
@@ -35,7 +38,8 @@ internal class BrowserViewModel(
     private val testScope: CoroutineScope? = null,
     private val sortPreferences: PanelSortPreferences? = null,
     private val readSearchDirectory: suspend (BrowserLocation) -> Result<List<FileItem>> = readDirectory,
-    private val startup: BrowserStartup? = null
+    private val startup: BrowserStartup? = null,
+    private val listDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : ViewModel() {
     private val scope get() = testScope ?: viewModelScope
     private val mutableState = MutableStateFlow(BrowserState(
@@ -48,21 +52,66 @@ internal class BrowserViewModel(
     private val mutableStartupDestination = MutableStateFlow(startup?.destination ?: StartupDestination.HOME)
     val startupDestination = mutableStartupDestination.asStateFlow()
 
+    private var savedAppearance = startup?.panelAppearance ?: PanelAppearance()
+    private val mutableAppearance = MutableStateFlow(savedAppearance)
+    val appearance = mutableAppearance.asStateFlow()
+
+    fun togglePanelRounding() {
+        val current = appearance.value
+        mutableAppearance.value = current.copy(rounded = !current.rounded)
+        savePanelAppearance()
+    }
+
+    fun previewPanelRadius(radius: Int) {
+        val current = appearance.value
+        if (current.rounded) mutableAppearance.value = current.copy(radius = radius.coerceIn(0, MAX_PANEL_RADIUS))
+    }
+
+    fun savePanelAppearance() {
+        val current = appearance.value
+        if (current == savedAppearance) return
+        startup?.panelAppearance = current
+        savedAppearance = current
+    }
+
     fun setStartupDestination(value: StartupDestination) {
         startup?.destination = value
         mutableStartupDestination.value = value
     }
 
+    private var visibilityJob: Job? = null
+
     fun setShowHiddenFiles(value: Boolean) {
-        val current = state.value
-        if (current.showHiddenFiles == value) return
-        endSelectionHold()
-        startup?.showHiddenFiles = value
-        mutableState.value = current.copy(showHiddenFiles = value,
-            first = withTrackedPosition(PanelId.FIRST, current.first).withHiddenVisibility(value),
-            second = withTrackedPosition(PanelId.SECOND, current.second).withHiddenVisibility(value))
-        trackedPositions.clear()
+        visibilityJob?.cancel()
+        if (state.value.showHiddenFiles == value) return
+        visibilityJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            while (true) {
+                val snapshot = state.value
+                val first = withTrackedPosition(PanelId.FIRST, snapshot.first)
+                val second = withTrackedPosition(PanelId.SECOND, snapshot.second)
+                val firstUpdated = changeVisibility(first, value)
+                val secondUpdated = changeVisibility(second, value)
+                ensureActive()
+                val current = state.value
+                if (!sameListing(snapshot.first, current.first) || !sameListing(snapshot.second, current.second)) continue
+                if (firstUpdated != null && (current.first !== snapshot.first ||
+                        withTrackedPosition(PanelId.FIRST, current.first).visit?.position != first.visit?.position)) continue
+                if (secondUpdated != null && (current.second !== snapshot.second ||
+                        withTrackedPosition(PanelId.SECOND, current.second).visit?.position != second.visit?.position)) continue
+                endSelectionHold()
+                startup?.showHiddenFiles = value
+                mutableState.value = current.copy(showHiddenFiles = value,
+                    first = firstUpdated ?: current.first, second = secondUpdated ?: current.second)
+                if (firstUpdated != null) trackedPositions.remove(PanelId.FIRST)
+                if (secondUpdated != null) trackedPositions.remove(PanelId.SECOND)
+                break
+            }
+        }
     }
+
+    private fun sameListing(old: PanelState, current: PanelState): Boolean =
+        old.request == current.request && old.location == current.location && old.status == current.status &&
+            old.prepared === current.prepared
 
     fun setShowDates(value: Boolean) {
         val current = state.value
@@ -71,12 +120,14 @@ internal class BrowserViewModel(
         mutableState.value = current.copy(showDates = value)
     }
     private val reads = mutableMapOf<PanelId, Job>()
+    private val sorts = mutableMapOf<PanelId, Job>()
     private data class TrackedPosition(val location: BrowserLocation, val request: Long, val value: ListPosition)
     private val trackedPositions = mutableMapOf<PanelId, TrackedPosition>()
     private var discovery: Job? = null
     private var discoveryRequest = 0L
     private data class SelectionHold(val panel: PanelId, val location: BrowserLocation, val select: Boolean)
     private var selectionHold: SelectionHold? = null
+    private val selectionEditors = PanelId.entries.associateWith { SelectionEditor() }
     private var pendingAccess: PanelId? = null
     val operations = BrowserOperations()
     var zipDestination by mutableStateOf<ZipDestinationRequest?>(null)
@@ -108,6 +159,7 @@ internal class BrowserViewModel(
             hasSafAccess = hasSafAccess,
             testScope = pickerScope
         ).also { picker ->
+            picker.mutableAppearance.value = appearance.value
             picker.mutableState.value = snapshot.copy(
                 first = PanelState(sort = snapshot.first.sort),
                 second = PanelState(sort = snapshot.second.sort)
@@ -216,13 +268,24 @@ internal class BrowserViewModel(
         if (panel.sort == sort) return
         sortPreferences?.write(id, sort)
         update(id, panel.copy(sort = sort))
+        sorts.remove(id)?.cancel()
+        search.sortChanged(id)
         if (panel.unfilteredFiles.isEmpty()) return
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val ordered = orderFiles(panel.unfilteredFiles, sort)
-            val current = state.value.panel(id)
-            if (current.sort == sort && current.request == panel.request && current.unfilteredFiles === panel.unfilteredFiles) {
-                update(id, current.copy(files = ordered.items.visibleFiles(state.value.showHiddenFiles),
-                    unfilteredFiles = ordered.items, groups = ordered.groups))
+        sorts[id] = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var order: FileOrder<FileItem>? = null
+            while (true) {
+                val showHidden = state.value.showHiddenFiles
+                val (ordered, listing) = prepareSorted(panel.unfilteredFiles, panel.location, sort, showHidden, order)
+                order = ordered
+                ensureActive()
+                val current = state.value.panel(id)
+                if (current.sort != sort || current.request != panel.request ||
+                    current.unfilteredFiles !== panel.unfilteredFiles
+                ) return@launch
+                if (state.value.showHiddenFiles != showHidden) continue
+                update(id, current.copy(files = listing.files, unfilteredFiles = ordered.items,
+                    groups = ordered.groups, prepared = listing))
+                break
             }
         }
     }
@@ -313,7 +376,7 @@ internal class BrowserViewModel(
 
     fun openDirectory(id: PanelId, item: FileItem) {
         val panel = state.value.panel(id)
-        val currentItem = panel.files.firstOrNull { it.resource.id == item.resource.id } ?: return
+        val currentItem = panel.preparedRows()?.fileById(item.resource.id) ?: return
         panel.location?.child(currentItem)?.let { navigate(id, it) }
     }
 
@@ -381,8 +444,9 @@ internal class BrowserViewModel(
 
     fun selectByExtension(id: PanelId, itemId: String): Boolean {
         val panel = state.value.panel(id)
-        if (!panel.canSelectByExtension(itemId)) return false
-        val extension = panel.files.first { it.resource.id == itemId }.fileExtension()
+        val item = panel.preparedRows()?.fileById(itemId)
+        if (!panel.canSelectExtensionOf(item)) return false
+        val extension = item?.fileExtension()
         val ids = panel.files.filter { it.fileExtension()?.equals(extension, ignoreCase = true) == true }
             .mapTo(mutableSetOf()) { it.resource.id }
         endSelectionHold()
@@ -401,7 +465,7 @@ internal class BrowserViewModel(
             return
         }
         val start = index.coerceAtLeast(0)
-        val selection = selectionThrough(panel.selectedIds, start, next, hold.select) {
+        val selection = selectionEditors.getValue(id).through(panel.selectedIds, start, next, hold.select) {
             (rows[it] as? PanelEntry.File)?.item?.resource?.id
         }
         update(id, panel.copy(cursorId = rows[next].id, selectedIds = selection))
@@ -422,13 +486,13 @@ internal class BrowserViewModel(
         }
     }
 
-    fun beginSelectionHold(id: PanelId, entry: PanelEntry?) {
+    fun beginSelectionHold(id: PanelId, entry: PanelEntry?, rows: List<PanelEntry>? = null) {
         if (id != state.value.active || selectionHold != null) return
         val panel = state.value.panel(id)
         val location = panel.location ?: return
         if (panel.status != ReadStatus.READY || location == BrowserLocation.Volumes || location == BrowserLocation.Home) return
         val file = (entry as? PanelEntry.File)?.item
-        if (file != null && panel.files.none { it.resource.id == file.resource.id }) return
+        if (file != null && !panel.containsSelectionFile(file.resource.id, rows)) return
         val select = file == null || file.resource.id !in panel.selectedIds
         selectionHold = SelectionHold(id, location, select)
         if (file != null) applySelection(id, file.resource.id, select)
@@ -459,17 +523,20 @@ internal class BrowserViewModel(
         if (panel.selectedIds.isNotEmpty()) update(id, panel.copy(selectedIds = emptySet()))
     }
 
-    fun toggleSelection(id: PanelId, entry: PanelEntry?) {
+    fun toggleSelection(id: PanelId, entry: PanelEntry?, rows: List<PanelEntry>? = null) {
         val file = (entry as? PanelEntry.File)?.item ?: return
         val panel = state.value.panel(id)
         val key = file.resource.id
-        if (panel.status != ReadStatus.READY || panel.files.none { it.resource.id == key }) return
+        if (panel.status != ReadStatus.READY || !panel.containsSelectionFile(key, rows)) return
         applySelection(id, key, key !in panel.selectedIds)
     }
 
+    private fun PanelState.containsSelectionFile(id: String, rows: List<PanelEntry>?): Boolean =
+        if (rows != null) rows.fileById(id) != null else files.any { it.resource.id == id }
+
     private fun applySelection(id: PanelId, key: String, selected: Boolean) {
         val panel = state.value.panel(id)
-        val selection = if (selected) panel.selectedIds + key else panel.selectedIds - key
+        val selection = selectionEditors.getValue(id).set(panel.selectedIds, key, selected)
         update(id, panel.copy(selectedIds = selection))
     }
 
@@ -584,10 +651,11 @@ internal class BrowserViewModel(
     private fun invalidate(id: PanelId, status: ReadStatus) {
         if (id == state.value.active) endSelectionHold()
         reads.remove(id)?.cancel()
+        sorts.remove(id)?.cancel()
         val panel = withTrackedPosition(id, state.value.panel(id))
         trackedPositions.remove(id)
         update(id, panel.copy(request = panel.request + 1, status = status, files = emptyList(),
-            unfilteredFiles = emptyList(), groups = null, selectedIds = if (status == ReadStatus.LOADING) panel.selectedIds else emptySet()))
+            unfilteredFiles = emptyList(), prepared = null, groups = null, selectedIds = if (status == ReadStatus.LOADING) panel.selectedIds else emptySet()))
     }
 
     private fun load(
@@ -630,44 +698,111 @@ internal class BrowserViewModel(
             val returned = result.getOrDefault(emptyList())
             val routed = returned as? RoutedFiles
             val items = routed?.entries ?: returned
-            var sort = current.sort
-            var ordered = orderFiles(items, sort)
-            current = state.value.panel(id)
-            while (current.request == request && current.sort != sort) {
-                sort = current.sort
-                ordered = orderFiles(items, sort)
-                current = state.value.panel(id)
-            }
-            if (current.request != request) return@launch
+            val parent = routed?.parent ?: location
             val previous = if (matchNames && status == ReadStatus.READY) {
-                remapChildren(panel, items)
+                prepareListWork(items.size + panel.files.size) { remapChildren(panel, items, it) }
             } else panel
-            if (routed != null) current = current.copy(visit = current.visit?.copy(location = routed.parent))
-            val loaded = (if (matchNames) current.copy(selectedIds = previous.selectedIds) else current)
-                .complete(request, ordered.items, status, state.value.showHiddenFiles).copy(groups = ordered.groups)
-            update(id, if (preserveOperationPosition && status == ReadStatus.READY) {
-                loaded.restoreOperationPosition(previous).let { restored ->
-                    if (current.cursorId != panel.cursorId && loaded.files.any { "file:${it.resource.id}" == current.cursorId }) {
-                        restored.copy(cursorId = current.cursorId)
-                    } else restored
+            var sortedFor: PanelSort? = null
+            var preparedForVisibility: Boolean? = null
+            var prepared: Pair<FileOrder<FileItem>, PreparedPanelFiles>? = null
+            while (true) {
+                val snapshot = state.value
+                current = snapshot.panel(id)
+                if (current.request != request) return@launch
+                val sort = current.sort
+                val showHidden = snapshot.showHiddenFiles
+                val cached = prepared?.takeIf { sortedFor == sort && preparedForVisibility == showHidden }
+                val ready = cached ?: prepareLoadSort(id, items.size) {
+                    prepareSorted(items, parent, sort, showHidden, prepared?.first?.takeIf { sortedFor == sort })
+                } ?: continue
+                val (ordered, listing) = ready
+                prepared = ready
+                sortedFor = sort
+                preparedForVisibility = showHidden
+                ensureActive()
+                current = state.value.panel(id)
+                if (current.request != request) return@launch
+                if (current.sort != sort || state.value.showHiddenFiles != showHidden) continue
+                val latest = current
+                val routedPanel = routed?.let { latest.copy(visit = latest.visit?.copy(location = it.parent)) } ?: latest
+                val source = if (matchNames) routedPanel.copy(selectedIds = previous.selectedIds) else routedPanel
+                val reconciliationSize = if (preserveOperationPosition) maxOf(source.selectedIds.size, previous.files.size)
+                    else source.selectedIds.size
+                val loaded = prepareListWork(reconciliationSize) { checkpoint ->
+                    val completed = source.complete(ordered.items, listing, status, ordered.groups, checkpoint)
+                    when {
+                        status != ReadStatus.READY -> completed
+                        preserveOperationPosition -> completed.restoreOperationPosition(previous, checkpoint).let { restored ->
+                            if (latest.cursorId != panel.cursorId && listing.rows.cursorIndex(latest.cursorId) >= 0)
+                                restored.copy(cursorId = latest.cursorId)
+                            else restored
+                        }
+                        startAtFavoriteCursor -> completed.withFirstFavoriteCursor()
+                        restoreHistoryAnchors -> completed.restoreHistoryPosition()
+                        else -> completed
+                    }
                 }
-            } else if (startAtFavoriteCursor && status == ReadStatus.READY) loaded.withFirstFavoriteCursor()
-            else if (restoreHistoryAnchors && status == ReadStatus.READY) loaded.restoreHistoryPosition()
-            else loaded)
-            if (status == ReadStatus.READY) FavoriteTarget.from(location)?.let { startup?.rememberDirectory(id, it) }
+                ensureActive()
+                if (state.value.panel(id) !== latest || state.value.showHiddenFiles != showHidden) continue
+                update(id, loaded)
+                if (status == ReadStatus.READY) FavoriteTarget.from(location)?.let { startup?.rememberDirectory(id, it) }
+                break
+            }
         }
     }
 
-    private suspend fun orderFiles(items: List<FileItem>, sort: PanelSort): FileOrder<FileItem> = when {
-        items.size < 256 -> sort.arrange(items) { it }
-        else -> withContext(Dispatchers.Default) { sort.arrange(items) { it } }
+    private suspend fun <T> prepareLoadSort(id: PanelId, size: Int, work: suspend () -> T): T? {
+        if (size < 256) return work()
+        return supervisorScope {
+            val task = async { work() }
+            sorts[id] = task
+            try {
+                task.await()
+            } catch (cancelled: CancellationException) {
+                ensureActive()
+                null
+            } finally {
+                if (sorts[id] === task) sorts.remove(id)
+            }
+        }
     }
 
-    private fun remapChildren(panel: PanelState, items: List<FileItem>): PanelState {
-        val byName = items.groupBy { it.name }
-        val ids = panel.files.mapNotNull { old ->
-            byName[old.name]?.singleOrNull()?.let { old.resource.id to it.resource.id }
-        }.toMap()
+    private suspend fun <T> prepareListWork(size: Int, work: (() -> Unit) -> T): T {
+        if (size < 256) return work {}
+        return withContext(listDispatcher) { work { ensureActive() } }
+    }
+
+    private suspend fun changeVisibility(panel: PanelState, showHidden: Boolean): PanelState? {
+        if (panel.status != ReadStatus.READY || panel.prepared?.hasHidden != true) return null
+        return prepareListWork(panel.unfilteredFiles.size) { checkpoint ->
+            val listing = PreparedPanelFiles.build(panel.unfilteredFiles, panel.location,
+                showHidden, checkpoint)
+            panel.withHiddenVisibility(showHidden, listing, checkpoint)
+        }
+    }
+
+    private suspend fun prepareSorted(items: List<FileItem>, location: BrowserLocation?, sort: PanelSort,
+        showHidden: Boolean, existing: FileOrder<FileItem>?) =
+        prepareListWork(items.size) { checkpoint ->
+            var calls = 0
+            val order = existing ?: sort.arrange(items) {
+                if (++calls % 1024 == 0) checkpoint()
+                it
+            }
+            order to PreparedPanelFiles.build(order.items, location, showHidden, checkpoint)
+        }
+
+    private fun remapChildren(panel: PanelState, items: List<FileItem>, checkpoint: () -> Unit): PanelState {
+        val byName = HashMap<String, FileItem?>(items.size)
+        items.forEachIndexed { index, item ->
+            if (index % 1024 == 0) checkpoint()
+            byName[item.name] = if (byName.containsKey(item.name)) null else item
+        }
+        val ids = HashMap<String, String>(panel.files.size)
+        panel.files.forEachIndexed { index, old ->
+            if (index % 1024 == 0) checkpoint()
+            byName[old.name]?.let { ids[old.resource.id] = it.resource.id }
+        }
         fun renamed(key: String) = ids[key.removePrefix("file:")]?.let { "file:$it" } ?: key
         val visit = panel.visit ?: return panel
         return panel.copy(
@@ -678,6 +813,7 @@ internal class BrowserViewModel(
     }
 
     private fun update(id: PanelId, panel: PanelState) {
+        selectionEditors.getValue(id).clearIfReplaced(panel.selectedIds)
         mutableState.value = state.value.withPanel(id, panel)
     }
 }

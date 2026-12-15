@@ -79,7 +79,7 @@ internal class PocketCursorMotion {
             start.right + (end.right - start.right) * t, start.bottom + (end.bottom - start.bottom) * t)
     }
 
-    fun draw(scope: DrawScope, next: CursorPlacement?, command: Long, color: Color, radius: Dp = 0.dp, stroke: Dp = 0.dp) = with(scope) {
+    fun draw(scope: DrawScope, next: CursorPlacement?, command: Long, color: Color, radius: Dp, stroke: Dp = 0.dp) = with(scope) {
         if (next == null) return@with
         val current = destination
         val bounds = when {
@@ -88,13 +88,27 @@ internal class PocketCursorMotion {
             current == next || canMove(current, next) -> currentBounds() ?: next.bounds
             else -> next.bounds
         }
-        val width = stroke.toPx()
-        val inset = width / 2
-        val top = Offset(bounds.left + inset, bounds.top + inset)
-        val dimensions = Size((bounds.width - width).coerceAtLeast(0f), (bounds.height - width).coerceAtLeast(0f))
-        val corners = CornerRadius(radius.toPx().coerceAtMost(dimensions.height / 2))
-        if (width > 0) drawRoundRect(color, top, dimensions, corners, style = Stroke(width))
-        else drawRoundRect(color, top, dimensions, corners)
+        drawPocketCursor(bounds, color, radius, stroke)
+    }
+}
+
+internal fun DrawScope.drawPocketCursor(bounds: Rect, color: Color, radius: Dp, stroke: Dp = 0.dp) {
+    val width = stroke.toPx()
+    val inset = width / 2f
+    val dimensions = Size(bounds.width - width, bounds.height - width)
+    if (dimensions.minDimension <= 0f) return
+    val top = Offset(bounds.left + inset, bounds.top + inset)
+    val corners = CornerRadius((radius.toPx() - inset).coerceIn(0f, dimensions.minDimension / 2f))
+    if (width > 0) drawRoundRect(color, top, dimensions, corners, style = Stroke(width))
+    else drawRoundRect(color, top, dimensions, corners)
+}
+
+@Composable
+internal fun Modifier.pocketCursor(focused: Boolean, highlight: Color, stroke: Dp = 0.dp): Modifier {
+    if (!focused) return this
+    val appearance = LocalPanelAppearance.current
+    return drawBehind {
+        drawPocketCursor(Rect(Offset.Zero, size), highlight, appearance.value.cursorRadius, stroke)
     }
 }
 
@@ -136,12 +150,13 @@ internal fun rememberPocketCursorGroup(selected: Any?, order: List<Any>): Pocket
 }
 
 @Composable
-internal fun Modifier.pocketCursorGroup(group: PocketCursorGroup, color: Color, radius: Dp = 0.dp, stroke: Dp = 0.dp): Modifier {
+internal fun Modifier.pocketCursorGroup(group: PocketCursorGroup, color: Color, stroke: Dp = 0.dp): Modifier {
     val motion = remember(group) { PocketCursorMotion() }
+    val appearance = LocalPanelAppearance.current
     val action by rememberUpdatedState(LocalPocketCursorAction.current)
     LaunchedEffect(motion) { motion.follow(group::placement) { action() } }
     return onGloballyPositioned(group::setParent).drawBehind {
-        motion.draw(this, group.placement(), action(), color, radius, stroke)
+        motion.draw(this, group.placement(), action(), color, appearance.value.cursorRadius, stroke)
     }
 }
 

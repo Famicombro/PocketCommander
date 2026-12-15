@@ -4,11 +4,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.ui.res.painterResource
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.gestures.stopScroll
@@ -26,9 +24,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -40,10 +40,12 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
@@ -76,6 +78,8 @@ internal fun FilePanel(
     id: PanelId,
     state: PanelState,
     active: Boolean,
+    dual: Boolean,
+    panelSwitch: State<Float>,
     inputBlocked: Boolean,
     cursorVisible: Boolean,
     selectionEnabled: Boolean = true,
@@ -106,13 +110,23 @@ internal fun FilePanel(
     } else location
     val isVolumes = location == BrowserLocation.Volumes
     val status = if (isVolumes) volumeStatus else state.status
+    val openNow = rememberUpdatedState(onOpen)
+    val toggleNow = rememberUpdatedState(onToggleSelection)
+    val contextNow = rememberUpdatedState(onContext)
+    val open = remember { { entry: PanelEntry -> openNow.value(entry) } }
+    val toggle = remember { { entry: PanelEntry.File -> toggleNow.value(entry) } }
+    val context = remember { { entry: PanelEntry.File -> contextNow.value(entry) } }
     Column(
         modifier.fillMaxHeight().pocketEnter(PocketMotion.Screen, location == BrowserLocation.Home, animateInitial = false)
-            .border(if (active) 2.dp else 1.dp, panelColor(id))
+            .filePanelOutline(id, active, dual, panelSwitch)
             .padding(6.dp)
+            .then(if (dual) Modifier else Modifier.pocketPanelSlide(id, panelSwitch))
     ) {
         val heading = if (selectionEnabled && status == ReadStatus.READY && state.selectedIds.isNotEmpty()) {
-            key(id, location) { panelSelectionLabel(state.files, state.selectedIds) }
+            key(id, location) {
+                val lookup = remember(entries) { entries::fileById }
+                panelSelectionLabel(state.files, state.selectedIds, lookup)
+            }
         } else locationLabel(displayLocation)
         PanelHeader(id, heading, Modifier.fillMaxWidth().clickable(onClick = onActivate))
 
@@ -182,6 +196,11 @@ internal fun FilePanel(
             }
             val selectedIds = rememberUpdatedState(state.selectedIds)
             val marqueeAllowed = rememberUpdatedState(cursorVisible)
+            val marqueeKey = remember(navigation, listState) {
+                derivedStateOf(structuralEqualityPolicy()) {
+                    if (marqueeAllowed.value && !listState.isScrollInProgress) navigation.presentedKey as? String else null
+                }
+            }
             LaunchedEffect(listState, entries) {
                 snapshotFlow {
                     val position = entries.getOrNull(listState.firstVisibleItemIndex)?.let {
@@ -244,12 +263,12 @@ internal fun FilePanel(
             ) {
                 itemsIndexed(entries, key = { _, entry -> entry.id }, contentType = { _, entry -> entry::class }) { rowIndex, entry ->
                     when (entry) {
-                        PanelEntry.Parent -> BrowserRow("..", true) { onOpen(entry) }
+                        PanelEntry.Parent -> BrowserRow("..", true) { open(entry) }
                         is PanelEntry.Volume -> {
                             val volume = entry.volume
                             val name = if (volume.primary) stringResource(R.string.primary_shared_storage) else volume.label
                             val label = if (volume.readOnly) stringResource(R.string.read_only_volume, name) else name
-                            BrowserRow(label, true) { onOpen(entry) }
+                            BrowserRow(label, true) { open(entry) }
                         }
                         is PanelEntry.HomeFolder -> {
                             Column {
@@ -265,7 +284,7 @@ internal fun FilePanel(
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .onSizeChanged { navigation.setHighlightHeight(entry.id, it.height) }
-                                        .clickable { onOpen(entry) }.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        .clickable { open(entry) }.padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(painterResource(entry.entry.icon), contentDescription = null,
@@ -278,27 +297,10 @@ internal fun FilePanel(
                             }
                         }
                         is PanelEntry.File -> {
-                            val cursor by remember(entry.id, navigation) {
-                                derivedStateOf { navigation.presentedKey == entry.id && !listState.isScrollInProgress }
-                            }
-                            val file = entry.item
-                            val selected by remember(entry.id) { derivedStateOf { file.resource.id in selectedIds.value } }
-                            val details = remember(file.isDirectory, file.size, file.lastModified, showDates) {
-                                fileRowDetails(file, showDates)
-                            }
                             val previous = if (groups == null) null else
                                 (entries.getOrNull(rowIndex - 1) as? PanelEntry.File)?.item?.resource?.id
-                            FileGroupRow(groups, file.resource.id, previous, entry.id, navigation) {
-                                BrowserRow(
-                                    file.name, file.isDirectory, details,
-                                    extension = remember(file.name, file.isDirectory) { file.fileExtension() },
-                                    selected = selected,
-                                    marquee = cursor && marqueeAllowed.value,
-                                    showIcon = true,
-                                    onToggleSelection = if (selectionEnabled) ({ onToggleSelection(entry) }) else null,
-                                    onLongPress = if (selectionEnabled) ({ onContext(entry) }) else null
-                                ) { onOpen(entry) }
-                            }
+                            FileEntryRow(entry, groups, previous, navigation, selectedIds, marqueeKey, showDates,
+                                selectionEnabled, open, toggle, context)
                         }
                     }
                 }
@@ -309,6 +311,41 @@ internal fun FilePanel(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FileEntryRow(
+    entry: PanelEntry.File,
+    groups: GroupIndex?,
+    previous: String?,
+    navigation: PocketListCursor,
+    selectedIds: State<Set<String>>,
+    marqueeKey: State<String?>,
+    showDates: Boolean,
+    selectionEnabled: Boolean,
+    open: (PanelEntry) -> Unit,
+    toggle: (PanelEntry.File) -> Unit,
+    context: (PanelEntry.File) -> Unit
+) {
+    val file = entry.item
+    val resourceId = file.resource.id
+    val selected by remember(resourceId, selectedIds) {
+        derivedStateOf(structuralEqualityPolicy()) { resourceId in selectedIds.value }
+    }
+    val marquee by remember(entry.id, marqueeKey) {
+        derivedStateOf(structuralEqualityPolicy()) { marqueeKey.value == entry.id }
+    }
+    val locale = LocalConfiguration.current.locales[0]
+    val details = remember(file.isDirectory, file.size, file.lastModified, showDates, locale) {
+        fileRowDetails(file, showDates)
+    }
+    val extension = remember(file.name, file.isDirectory) { file.fileExtension() }
+    FileGroupRow(groups, resourceId, previous, entry.id, navigation) {
+        BrowserRow(file.name, file.isDirectory, details, extension, selected, marquee, showIcon = true,
+            onToggleSelection = if (selectionEnabled) ({ toggle(entry) }) else null,
+            onLongPress = if (selectionEnabled) ({ context(entry) }) else null
+        ) { open(entry) }
     }
 }
 
@@ -328,12 +365,14 @@ internal fun PanelHeader(id: PanelId, title: String, modifier: Modifier = Modifi
 }
 
 @Composable
-internal fun panelSelectionLabel(items: List<FileItem>, selectedIds: Set<String>): String {
+internal fun panelSelectionLabel(
+    items: List<FileItem>, selectedIds: Set<String>, lookup: ((String) -> FileItem?)? = null
+): String {
     // Keep the last complete label while the replacement is calculated. Leaving
     // selection mode disposes this state, and a newer request cancels the old one.
     val result = remember { mutableStateOf<SelectionSummary?>(null) }
-    LaunchedEffect(items, selectedIds) {
-        result.value = withContext(Dispatchers.Default) { summarizeSelection(items, selectedIds) }
+    LaunchedEffect(items, selectedIds, lookup) {
+        result.value = withContext(Dispatchers.Default) { summarizeSelection(items, selectedIds, lookup) }
     }
     val summary = result.value
     return if (summary == null) {
@@ -342,11 +381,13 @@ internal fun panelSelectionLabel(items: List<FileItem>, selectedIds: Set<String>
         val files = pluralStringResource(R.plurals.browser_selected_files, summary.files, summary.files)
         val folders = pluralStringResource(R.plurals.browser_selected_folders, summary.folders, summary.folders)
         val bytes = summary.knownBytes
+        val locale = LocalConfiguration.current.locales[0]
+        val formatted = remember(bytes, locale) { bytes?.let(::formatFileSize) }
         val size = when {
             bytes == null || (summary.unknownFiles > 0 && summary.files == summary.unknownFiles) ->
                 stringResource(R.string.browser_selection_unknown_size)
-            summary.unknownFiles > 0 -> stringResource(R.string.browser_selection_partial_size, formatFileSize(bytes))
-            else -> formatFileSize(bytes)
+            summary.unknownFiles > 0 -> stringResource(R.string.browser_selection_partial_size, formatted.orEmpty())
+            else -> formatted.orEmpty()
         }
         stringResource(R.string.browser_selection_details, files, folders, size)
     }
@@ -357,17 +398,28 @@ internal fun locationLabel(location: BrowserLocation?): String = when (location)
     null -> ""
     BrowserLocation.Home -> stringResource(R.string.home_title)
     BrowserLocation.Volumes -> stringResource(R.string.shared_storage)
-    is BrowserLocation.Private ->
-        (listOf(stringResource(R.string.browser_private)) + location.segments).joinToString(" / ")
-    is BrowserLocation.Adb -> when (location.mode) {
-        ReadMode.ADB -> "Shizuku · Android/"
-        ReadMode.SHIZUKU_ROOT -> "Shizuku Root · /"
-        ReadMode.SU -> "Root · /"
-    } + location.parts.joinToString("/")
-    is BrowserLocation.Archive -> (listOf(location.source.item.name) + location.segments).joinToString(" / ")
-    is BrowserLocation.Shared -> (listOf(location.volume.root.path) + location.segments).joinToString("/")
-    is BrowserLocation.Saf ->
-        (listOf(stringResource(R.string.browser_saf_root)) + location.folders.map { it.name }).joinToString(" / ")
+    is BrowserLocation.Private -> {
+        val root = stringResource(R.string.browser_private)
+        remember(location, root) { (listOf(root) + location.segments).joinToString(" / ") }
+    }
+    is BrowserLocation.Adb -> remember(location) {
+        val prefix = when (location.mode) {
+            ReadMode.ADB -> "Shizuku · Android/"
+            ReadMode.SHIZUKU_ROOT -> "Shizuku Root · /"
+            ReadMode.SU -> "Root · /"
+        }
+        prefix + location.parts.joinToString("/")
+    }
+    is BrowserLocation.Archive -> remember(location) {
+        (listOf(location.source.item.name) + location.segments).joinToString(" / ")
+    }
+    is BrowserLocation.Shared -> remember(location) {
+        (listOf(location.volume.root.path) + location.segments).joinToString("/")
+    }
+    is BrowserLocation.Saf -> {
+        val root = stringResource(R.string.browser_saf_root)
+        remember(location, root) { (listOf(root) + location.folders.map { it.name }).joinToString(" / ") }
+    }
 }
 
 @Composable
@@ -444,14 +496,15 @@ internal fun FileNameText(
         ) else Modifier
         Text(name, Modifier.weight(1f, fill = false).clipToBounds().then(motion),
             style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-        if (pinned) Text(".$extension", style = style, color = accent, maxLines = 1, softWrap = false)
+        if (pinned) Text(remember(extension) { ".$extension" }, style = style, color = accent,
+            maxLines = 1, softWrap = false)
     }
 }
 
 @Composable
 internal fun EntryIcon(directory: Boolean, selected: Boolean) {
     val ink = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    Canvas(Modifier.size(20.dp)) {
+    Box(Modifier.size(20.dp).drawWithCache {
         val w = size.width
         val h = size.height
         val outline = Path().apply {
@@ -483,6 +536,7 @@ internal fun EntryIcon(directory: Boolean, selected: Boolean) {
                 }
             }
         }
-        drawPath(outline, ink, style = Stroke(if (selected) 2.4.dp.toPx() else 1.5.dp.toPx()))
-    }
+        val stroke = Stroke(if (selected) 2.4.dp.toPx() else 1.5.dp.toPx())
+        onDrawBehind { drawPath(outline, ink, style = stroke) }
+    })
 }
