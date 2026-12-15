@@ -27,6 +27,131 @@ class FileOperationsTest {
     private fun node(root: Path, name: String) = LocalOperationNode(root, root.resolve(name))
 
     @Test
+    fun singleFileTransfersReadSourceTwiceAndDestinationOnce() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        Files.createDirectory(root.resolve("dest"))
+        for (move in listOf(false, true)) {
+            val name = if (move) "move" else "copy"
+            val data = ByteArray(150_000) { 5 }
+            val original = Files.write(root.resolve(name), data)
+            val source = node(root, name)
+            val destination = node(root, "dest")
+            var sourceReads = 0
+            var destinationReads = 0
+            val countedSource = object : OperationNode by source {
+                override fun openRead() = source.openRead().also { sourceReads++ }
+                override fun deleteEmpty() {
+                    assertEquals(2, sourceReads)
+                    assertEquals(1, destinationReads)
+                    source.deleteEmpty()
+                }
+            }
+            val countedDestination = object : OperationNode by destination {
+                override fun create(name: String, directory: Boolean): OperationNode {
+                    val created = destination.create(name, directory)
+                    return object : OperationNode by created {
+                        override fun openRead() = created.openRead().also { destinationReads++ }
+                    }
+                }
+            }
+            FileOperations().copy(countedSource, countedDestination, move = move)
+            assertEquals(2, sourceReads)
+            assertEquals(1, destinationReads)
+            assertEquals(!move, Files.exists(original))
+            assertArrayEquals(data, Files.readAllBytes(root.resolve("dest").resolve(name)))
+        }
+    }
+
+    @Test
+    fun singleFileMoveRejectsChangedSourceWithIdenticalSizeAndMtimeOrCorruptedCopy() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val target = Files.createDirectory(root.resolve("dest")).resolve("sample")
+        val original = root.resolve("sample")
+        for (corruptDestination in listOf(false, true)) {
+            Files.write(original, byteArrayOf(1, 2, 3))
+            val modified = Files.getLastModifiedTime(original)
+            val destination = node(root, "dest")
+            val intercepted = object : OperationNode by destination {
+                override fun create(name: String, directory: Boolean): OperationNode {
+                    val created = destination.create(name, directory)
+                    return object : OperationNode by created {
+                        override fun openRead(): java.io.InputStream {
+                            val changed = if (corruptDestination) target else original
+                            Files.write(changed, byteArrayOf(3, 2, 1))
+                            if (!corruptDestination) Files.setLastModifiedTime(original, modified)
+                            return created.openRead()
+                        }
+                    }
+                }
+            }
+            val error = runCatching { FileOperations().copy(node(root, "sample"), intercepted, move = true) }
+            assertEquals(appText(Msg.pc_file_content_verification_failed), error.exceptionOrNull()?.message)
+            val expected = if (corruptDestination) byteArrayOf(1, 2, 3) else byteArrayOf(3, 2, 1)
+            assertArrayEquals(expected, Files.readAllBytes(original))
+            assertFalse(Files.exists(target))
+        }
+    }
+
+    @Test
+    fun cancelDuringFinalSourceCheckKeepsTheOriginal() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val original = Files.write(root.resolve("sample"), byteArrayOf(1, 2, 3))
+        val destination = Files.createDirectory(root.resolve("dest"))
+        var sourceReads = 0
+        coroutineScope {
+            val transfer = launch {
+                val source = node(root, "sample")
+                val intercepted = object : OperationNode by source {
+                    override fun openRead(): java.io.InputStream {
+                        if (++sourceReads == 2) {
+                            assertArrayEquals(byteArrayOf(1, 2, 3), Files.readAllBytes(destination.resolve("sample")))
+                            this@launch.cancel()
+                        }
+                        return source.openRead()
+                    }
+                }
+                FileOperations().copy(intercepted, node(root, "dest"), move = true)
+            }
+            transfer.join()
+            assertTrue(transfer.isCancelled)
+        }
+        assertEquals(2, sourceReads)
+        assertArrayEquals(byteArrayOf(1, 2, 3), Files.readAllBytes(original))
+        assertFalse(Files.exists(destination.resolve("sample")))
+    }
+
+    @Test
+    fun cancelDuringMoveRemovalStopsBeforeDeletingTheNextFile() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val original = Files.createDirectory(root.resolve("source"))
+        val destination = Files.createDirectory(root.resolve("dest"))
+        Files.writeString(original.resolve("first"), "first")
+        Files.writeString(original.resolve("second"), "second")
+        coroutineScope {
+            val transfer = launch {
+                val source = node(root, "source")
+                val intercepted = object : OperationNode by source {
+                    override fun children(): List<OperationNode> = source.children().sortedBy { it.name }.map { child ->
+                        object : OperationNode by child {
+                            override fun deleteEmpty() {
+                                child.deleteEmpty()
+                                this@launch.cancel()
+                            }
+                        }
+                    }
+                }
+                FileOperations().copy(intercepted, node(root, "dest"), move = true)
+            }
+            transfer.join()
+            assertTrue(transfer.isCancelled)
+        }
+        assertFalse(Files.exists(original.resolve("first")))
+        assertEquals("second", Files.readString(original.resolve("second")))
+        assertEquals("first", Files.readString(destination.resolve("source/first")))
+        assertEquals("second", Files.readString(destination.resolve("source/second")))
+    }
+
+    @Test
     fun privateRenameAndDirectoryMoveTransferNoFileBytes() = runBlocking {
         val root = temporary.root.toPath().toRealPath()
         val tree = Files.createDirectory(root.resolve("tree"))

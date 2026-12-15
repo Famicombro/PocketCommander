@@ -10,6 +10,22 @@ class OperationProgressTest {
     private val gib = 1L shl 30
 
     @Test
+    fun cleanupReportsActualAttemptsAndResetsForUnknownCacheCleanup() {
+        reporter.begin(ProgressStage.ZIP_EXTRACT)
+        reporter.cleanupStarted(4)
+        assertEquals(CleanupProgress(0, 4), updates.last().cleanup)
+        reporter.cleanupStep()
+        now = 249
+        reporter.sample()
+        assertEquals(CleanupProgress(0, 4), updates.last().cleanup)
+        now = 250
+        reporter.sample()
+        assertEquals(CleanupProgress(1, 4), updates.last().cleanup)
+        reporter.cleanupStarted()
+        assertNull(updates.last().cleanup)
+    }
+
+    @Test
     fun confirmationDefaultsToContinueAndCannotReopenAfterInterrupt() {
         val dialog = FileOperationDialog.Running("Распаковка ZIP")
         assertFalse(dialog.interrupt())

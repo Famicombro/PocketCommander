@@ -6,7 +6,6 @@ import com.famicombro.pocketcommander.workerError
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -280,6 +279,7 @@ internal class FileOperations {
         source.requireSeparate(target)
         val created = mutableListOf(target)
         val retained = if (transfer.keepCompletedOnCancel && !transfer.move && replace == null) RetainedFiles() else null
+        val verifySingleSourceBeforeRemoval = transfer.move && !snapshot.directory && replace == null
         var timestampsSkipped: Int
         var completedNode: OperationNode = target
         try {
@@ -294,24 +294,38 @@ internal class FileOperations {
             if (transfer.move) checkDeletion(snapshot)
             val immutableZip = snapshot.node.hasImmutableZipSnapshot()
             val verifyContents = transfer.move || !immutableZip || transfer.verifyZipDestination || replace != null
-            val result = copyTree(snapshot, target, created, transfer, retained.takeUnless { verifyContents })
+            val verifyAsWritten = immutableZip && verifyContents && retained != null
+            val result = copyTree(snapshot, target, created, transfer,
+                retained.takeIf { !verifyContents || verifyAsWritten }, verifyAsWritten)
             // Verify source and destination structure before committing a copy.
             if (verifyContents) transfer.observer?.verificationStarted()
-            if (transfer.move || !immutableZip) {
+            if (!verifySingleSourceBeforeRemoval && (transfer.move || !immutableZip)) {
                 verify(snapshot, sourceObserver = transfer.observer)
             }
-            verify(result, transfer.observer, verifyContents = verifyContents, retained = retained.takeIf { verifyContents })
+            verify(result, transfer.observer, verifyContents = verifyContents && !verifyAsWritten,
+                retained = retained.takeIf { verifyContents && !verifyAsWritten })
             transfer.observer?.finishing()
             timestampsSkipped = restoreModifiedTimes(result)
             currentCoroutineContext().ensureActive()
             if (source is AdbNode) source.capabilities()
             if (destination is ProtectedTarget) destination.checkLive()
+            // A single new file can be rolled back until its final source check succeeds.
+            // Trees still need a preflight before any child is deleted, and replacements
+            // must verify the source before committing over the old destination.
+            if (verifySingleSourceBeforeRemoval) {
+                source.requireSeparate(completedNode)
+                verify(snapshot, sourceObserver = transfer.observer)
+            }
             replace?.let { plan ->
                 completedNode = plan.commit(target)
             }
         } catch (error: Exception) {
-            transfer.observer?.cleanupStarted()
-            val keep = retained?.nodes.takeIf { error is CancellationException }
+            val keep = if (error is CancellationException && retained != null) {
+                transfer.observer?.filesKeptOnCancel(retained.fileCount)
+                retained.nodes
+            } else null
+            val cleanupCount = created.size - (keep?.size ?: 0)
+            if (cleanupCount > 0) transfer.observer?.cleanupStarted(cleanupCount)
             var cleanupFailed = false
             for (node in created.asReversed()) {
                 if (keep?.contains(node) == true) continue
@@ -320,6 +334,8 @@ internal class FileOperations {
                 } catch (failure: Exception) {
                     if (!cleanupFailed && failure !== error) error.addSuppressed(failure)
                     cleanupFailed = true
+                } finally {
+                    transfer.observer?.cleanupStep()
                 }
             }
             if (error !is CancellationException && cleanupFailed) {
@@ -329,10 +345,12 @@ internal class FileOperations {
         }
         if (transfer.move) {
             try {
-                source.requireSeparate(completedNode)
-                if (destination is ProtectedTarget) destination.checkLive()
+                if (!verifySingleSourceBeforeRemoval) {
+                    source.requireSeparate(completedNode)
+                    if (destination is ProtectedTarget) destination.checkLive()
+                }
                 currentCoroutineContext().ensureActive()
-                withContext(NonCancellable) { remove(snapshot) }
+                if (verifySingleSourceBeforeRemoval) snapshot.node.deleteEmpty() else remove(snapshot)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 throw IOException(appText(Msg.pc_copy_saved_source_removal_incomplete, workerError(error.message.orEmpty())), error)
@@ -439,8 +457,10 @@ internal class FileOperations {
     private class RetainedFiles {
         val nodes = hashSetOf<OperationNode>()
         val parents = ArrayDeque<OperationNode>()
+        var fileCount = 0
+            private set
         fun keep(file: OperationNode) {
-            nodes.add(file)
+            if (nodes.add(file)) fileCount++
             for (index in parents.lastIndex downTo 0) {
                 if (!nodes.add(parents[index])) break
             }
@@ -452,7 +472,8 @@ internal class FileOperations {
         target: OperationNode,
         created: MutableList<OperationNode>,
         transfer: Transfer,
-        retained: RetainedFiles? = null
+        retained: RetainedFiles? = null,
+        verifyAsWritten: Boolean = false
     ): Tree {
         currentCoroutineContext().ensureActive()
         val source = tree.node
@@ -465,7 +486,7 @@ internal class FileOperations {
                     val child = target.create(it.node.name, it.node.isDirectory)
                     it.node.requireSeparate(child)
                     created.add(child)
-                    copyTree(it, child, created, transfer, retained)
+                    copyTree(it, child, created, transfer, retained, verifyAsWritten)
                 }, originalModified = modified, directory = true)
             } finally {
                 retained?.parents?.removeLast()
@@ -496,8 +517,12 @@ internal class FileOperations {
             throw IOException(appText(Msg.pc_copy_size_mismatch))
         tree.digest = sum
         transfer.observer?.fileWritten()
-        retained?.keep(target)
-        return Tree(target, emptyList(), sum, modified)
+        val result = Tree(target, emptyList(), sum, modified)
+        if (verifyAsWritten) {
+            transfer.observer?.verificationStarted()
+            verify(result, transfer.observer, retained = retained)
+        } else retained?.keep(target)
+        return result
     }
 
     private suspend fun restoreModifiedTimes(tree: Tree): Int {
@@ -584,6 +609,7 @@ internal class FileOperations {
         tree.children.forEach { remove(it, observer) }
         currentCoroutineContext().ensureActive()
         if (tree.digest != null) verify(tree)
+        currentCoroutineContext().ensureActive()
         if (observer != null && !tree.directory) observer.fileStarted(tree.node.name)
         tree.node.deleteEmpty()
         if (!tree.directory) observer?.fileProcessed()

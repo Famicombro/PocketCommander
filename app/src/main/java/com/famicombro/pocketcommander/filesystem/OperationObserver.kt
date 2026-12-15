@@ -8,6 +8,9 @@ internal interface OperationObserver {
     fun deletionPrepared() {}
     fun finishing() {}
     fun cleanupStarted() {}
+    fun cleanupStarted(objects: Int) = cleanupStarted()
+    fun cleanupStep() {}
+    fun filesKeptOnCancel(count: Int) {}
     fun sourceReadStarted() {}
     fun verificationStarted() {}
     fun bytesVerified(count: Long) {}

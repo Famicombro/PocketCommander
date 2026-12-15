@@ -546,6 +546,8 @@
     <string name="pc_stop_operation">Stop operation?</string>
     <string name="pc_stop">Stop</string>
     <string name="pc_cleaning_up_temporary_files">Cleaning up temporary files…</string>
+    <string name="pc_cleanup_objects">Cleanup checked: %1$d / %2$d</string>
+    <string name="pc_files_kept_on_cancel">Files kept from interrupted extraction: %1$d</string>
     <string name="pc_canceling_operation">Canceling operation…</string>
     <string name="pc_finishing_operation">Finishing operation…</string>
     <string name="pc_counting">Counting…</string>

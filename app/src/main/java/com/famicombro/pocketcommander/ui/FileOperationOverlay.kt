@@ -135,7 +135,18 @@ internal fun FileOperationOverlay(
                         LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
                     } else {
                         val progress by operations.progress.collectAsState()
-                        RunningProgress(progress, status)
+                        if (dialog.cancelling || phase == OperationPhase.CLEANUP) {
+                            if (dialog.cancelling) ProgressLine(appText(Msg.pc_canceling_operation))
+                            if (phase == OperationPhase.CLEANUP) ProgressLine(appText(Msg.pc_cleaning_up_temporary_files))
+                            val cleanup = progress.cleanup.takeIf { phase == OperationPhase.CLEANUP }
+                            val bar = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                            if (cleanup == null) LinearProgressIndicator(bar, strokeCap = StrokeCap.Round, gapSize = 0.dp)
+                            else {
+                                ProgressLine(appText(Msg.pc_cleanup_objects, cleanup.processed, cleanup.total))
+                                LinearProgressIndicator(progress = { cleanup.processed.toFloat() / cleanup.total },
+                                    modifier = bar, strokeCap = StrokeCap.Round, gapSize = 0.dp, drawStopIndicator = {})
+                            }
+                        } else RunningProgress(progress, status)
                     }
                     if (dialog.cancellable && !dialog.cancelling && phase != OperationPhase.CLEANUP) {
                         OperationButton(cancelLabel, true, action = operations::close)

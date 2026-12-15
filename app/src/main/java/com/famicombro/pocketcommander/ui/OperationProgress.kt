@@ -39,8 +39,11 @@ internal data class OperationProgress(
     val filesPerSecond: Double? = null,
     val remainingMillis: Long? = null,
     val percent: Int? = null,
-    val checking: Boolean = false
+    val checking: Boolean = false,
+    val cleanup: CleanupProgress? = null
 )
+
+internal data class CleanupProgress(val processed: Int, val total: Int)
 
 /** Workers update counters; one sampler publishes UI state regardless of file or buffer count. */
 internal class ProgressReporter(
@@ -74,6 +77,9 @@ internal class ProgressReporter(
     private var files = 0L
     private var bytes = 0L
     private var stopped = false
+    private var cleanupTotal: Int? = null
+    private var cleanupProcessed = 0
+    private var retainedOnCancel = 0
 
     @Synchronized
     fun begin(stage: ProgressStage, totals: ProgressTotals = ProgressTotals(), item: String = "",
@@ -109,8 +115,19 @@ internal class ProgressReporter(
     }
     @Synchronized override fun finishing() { workPhase = OperationPhase.FINISHING }
     @Synchronized override fun cleanupStarted() {
+        startCleanup(null)
+    }
+    @Synchronized override fun cleanupStarted(objects: Int) {
+        startCleanup(objects)
+    }
+    @Synchronized override fun cleanupStep() { cleanupProcessed++ }
+    @Synchronized override fun filesKeptOnCancel(count: Int) { retainedOnCancel += count }
+    @Synchronized fun filesRetainedOnCancel(): Int = retainedOnCancel
+    private fun startCleanup(objects: Int?) {
+        cleanupTotal = objects
+        cleanupProcessed = 0
         workPhase = OperationPhase.CLEANUP
-        onPhase(workPhase)
+        emit(clockMillis())
     }
     @Synchronized fun deletionPreparing() { stage = ProgressStage.DELETE_PREPARING }
     @Synchronized override fun deletionPrepared() { stage = ProgressStage.WORK }
@@ -191,7 +208,8 @@ internal class ProgressReporter(
         publish(OperationProgress(stage, item, if (extracting) written else files, bytes, totals, now - started,
             byteRate.toLong().takeIf { it > 0 },
             (if (extracting) writtenRate else fileRate).takeIf { it >= 0.1 }, estimate, percent,
-            extracting && checking))
+            extracting && checking, cleanupTotal?.takeIf { workPhase == OperationPhase.CLEANUP }
+                ?.let { CleanupProgress(cleanupProcessed, it) }))
     }
 
     private fun extractionWork(writtenBytes: Long, writtenFiles: Long, checkedBytes: Long, checkedFiles: Long): Double? {

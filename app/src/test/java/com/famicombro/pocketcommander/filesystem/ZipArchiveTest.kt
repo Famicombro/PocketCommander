@@ -115,13 +115,16 @@ class ZipArchiveTest {
             val job = launch {
                 val operation = currentCoroutineContext().job
                 val observer = object : OperationObserver {
-                    var checking = false
+                    var current = ""
                     override fun fileStarted(name: String) {
-                        if (name == "second.txt" && checking == verify) operation.cancel()
+                        current = name
+                        if (name == "second.txt" && !verify) operation.cancel()
                     }
                     override fun bytesProcessed(count: Long) = Unit
                     override fun fileProcessed() = Unit
-                    override fun verificationStarted() { checking = true }
+                    override fun bytesVerified(count: Long) {
+                        if (current == "second.txt") operation.cancel()
+                    }
                     override fun cleanupStarted() { phases.add("destination") }
                 }
                 ZipArchive.withPrivateSnapshot(cache.toFile(), { Files.newInputStream(archive) },
@@ -138,6 +141,54 @@ class ZipArchiveTest {
             assertEquals(0L, Files.list(cache).use { it.count() })
         }
         assertTrue(Files.exists(archive))
+    }
+
+    @Test
+    fun cancelTenThousandEntryArchiveDuringLargeWriteKeepsVerifiedPrefix() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val archive = root.resolve("archive.zip")
+        val out = Files.createDirectory(root.resolve("out"))
+        val cache = Files.createDirectory(root.resolve("cache"))
+        val large = ByteArray(1024 * 1024) { 0x5a }
+        ZipOutputStream(Files.newOutputStream(archive)).use { zip ->
+            repeat(10_000) { index ->
+                zip.putNextEntry(ZipEntry("folder/$index.bin"))
+                if (index == 1_000) zip.write(large) else zip.write(42)
+                zip.closeEntry()
+            }
+        }
+        var verified = 0
+        var cleanupTotal = 0
+        var cleanupDone = 0
+        var saved = 0
+        val job = launch {
+            val operation = currentCoroutineContext().job
+            val observer = object : OperationObserver {
+                var name = ""
+                override fun fileStarted(name: String) { this.name = name }
+                override fun bytesProcessed(count: Long) {
+                    if (name == "1000.bin") operation.cancel()
+                }
+                override fun fileProcessed() { verified++ }
+                override fun cleanupStarted(objects: Int) { cleanupTotal = objects }
+                override fun cleanupStep() { cleanupDone++ }
+                override fun filesKeptOnCancel(count: Int) { saved += count }
+            }
+            ZipArchive.withPrivateSnapshot(cache.toFile(), { Files.newInputStream(archive) }) { index, node ->
+                engine.copy(node(index.at(listOf("folder")), "folder"), LocalOperationNode(root, out),
+                    move = false, observer = observer, keepCompletedOnCancel = true)
+            }
+        }
+        job.join()
+        assertTrue(job.isCancelled)
+        assertEquals(1_000, verified)
+        assertEquals(verified, saved)
+        assertEquals(1, cleanupTotal)
+        assertEquals(cleanupTotal, cleanupDone)
+        assertEquals(1_000L, Files.list(out.resolve("folder")).use { it.count() })
+        assertFalse(Files.exists(out.resolve("folder/1000.bin")))
+        assertFalse(Files.exists(out.resolve("folder/1001.bin")))
+        assertEquals(0L, Files.list(cache).use { it.count() })
     }
 
     @Test

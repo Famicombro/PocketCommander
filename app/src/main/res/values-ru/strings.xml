@@ -546,6 +546,8 @@
     <string name="pc_stop_operation">Прервать операцию?</string>
     <string name="pc_stop">Прервать</string>
     <string name="pc_cleaning_up_temporary_files">Очистка временных файлов…</string>
+    <string name="pc_cleanup_objects">Проверено при очистке: %1$d / %2$d</string>
+    <string name="pc_files_kept_on_cancel">Сохранено файлов из прерванной распаковки: %1$d</string>
     <string name="pc_canceling_operation">Отмена операции…</string>
     <string name="pc_finishing_operation">Завершение операции…</string>
     <string name="pc_counting">Подсчёт…</string>

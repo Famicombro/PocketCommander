@@ -420,7 +420,7 @@ internal class BrowserOperations {
         running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val reporter = ProgressReporter(SystemClock::elapsedRealtime, { progress.value = it },
                 onPhase = { runningDialog.phase.value = it })
-            val ticker = reporter.startSampling(this)
+            val ticker = reporter.startSampling(scope)
             try {
                 val engine = FileOperations()
                 withContext(Dispatchers.IO) {
@@ -583,7 +583,7 @@ internal class BrowserOperations {
                 onPhase = { runningDialog.phase.value = it }) { stage ->
                 if (conflict == null) Log.w("PocketFileOps", "ZIP: no observed progress for 15 s, stage=${stage.name}")
             }
-            val ticker = reporter.startSampling(this)
+            val ticker = reporter.startSampling(scope)
             var work: ArchiveWork? = null
             var errorMessage: String? = null
             try {
@@ -606,7 +606,10 @@ internal class BrowserOperations {
                 refresh()
                 val skipped = work?.skipped ?: 0
                 val lines = buildList {
-                    add(appText(Msg.pc_completed, work?.completed ?: 0))
+                    val retained = reporter.filesRetainedOnCancel()
+                    val completed = work?.completed ?: 0
+                    if (completed > 0 || retained == 0) add(appText(Msg.pc_completed, completed))
+                    if (retained > 0) add(appText(Msg.pc_files_kept_on_cancel, retained))
                     if (skipped > 0) add(appText(Msg.pc_skipped, skipped))
                     work?.merged?.takeIf { it > 0 }?.let { add(appText(Msg.pc_items_processed_during_merge, it)) }
                     work?.timestampsSkipped?.takeIf { it > 0 }?.let { add(appText(Msg.pc_modification_times_not_preserved, it)) }
