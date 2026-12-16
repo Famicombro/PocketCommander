@@ -694,7 +694,8 @@ internal class LocalOperationNode(
     val volumeId: String? = null,
     private val stagedArchive: Boolean = false,
     private val appPrivate: Boolean = false,
-    private val sharedVolume: Boolean = volumeId != null
+    private val sharedVolume: Boolean = volumeId != null,
+    initialAttributes: BasicFileAttributes? = null
 ) : OperationNode {
     private companion object {
         val privateNamespace = Any()
@@ -756,11 +757,12 @@ internal class LocalOperationNode(
                 before.creationTime() == after.creationTime() && before.lastModifiedTime() == after.lastModifiedTime()
             )
 
-    private fun at(candidate: Path) =
-        LocalOperationNode(root, candidate, access, volumeId, appPrivate = appPrivate, sharedVolume = sharedVolume)
+    private fun at(candidate: Path, attributes: BasicFileAttributes? = null) =
+        LocalOperationNode(root, candidate, access, volumeId, appPrivate = appPrivate,
+            sharedVolume = sharedVolume, initialAttributes = attributes)
     val segments: List<String> get() = if (path == root) emptyList() else root.relativize(path).map { it.toString() }
     override val name: String get() = path.fileName.toString()
-    private val key = attributes(false).fileKey()
+    private val key = (initialAttributes ?: attributes(false)).fileKey()
     override val identity: Any get() = path
     override val address get() = ObjectAddress(local = path, appPrivate = appPrivate,
         isolatedArchiveSource = stagedArchive, external = volumeId?.let {
@@ -803,10 +805,10 @@ internal class LocalOperationNode(
         return ProviderAccess(ProviderKind.DIRECT, supported, if (writable) Grant.READ_WRITE else Grant.READ_ONLY, permitted)
     }
     override val isDirectory get() = checked(false).isDirectory
-    override val creationTime get() = checked(false).let { attrs ->
+    override val creationTime get() = creationTime(checked(false))
+    private fun creationTime(attrs: BasicFileAttributes): Long? =
         // Android's Unix attributes fall back to mtime when birth time is unavailable.
         attrs.creationTime().takeIf { it.toMillis() > 0 && it != attrs.lastModifiedTime() }?.toMillis()
-    }
     override val size get() = checked(false).takeIf { it.isRegularFile }?.size()
     override val lastModified get() = checked(false).lastModifiedTime().toMillis().takeIf { it > 0 }
     val listingModified get(): Long? {
@@ -823,17 +825,37 @@ internal class LocalOperationNode(
             parent = parent.resolve(segment)
             if (parent != candidate && Files.isSymbolicLink(parent)) throw SecurityException(appText(Msg.pc_symbolic_links_are_not_supported))
         }
-        return Files.readAttributes(candidate, BasicFileAttributes::class.java, NOFOLLOW_LINKS).also {
+        return readAttributes(candidate)
+    }
+
+    private fun readAttributes(candidate: Path): BasicFileAttributes =
+        Files.readAttributes(candidate, BasicFileAttributes::class.java, NOFOLLOW_LINKS).also {
             if (it.isSymbolicLink) throw SecurityException(appText(Msg.pc_symbolic_links_are_not_supported))
             if (!it.isDirectory && !it.isRegularFile) throw IOException(appText(Msg.pc_unsupported_item_type))
         }
-    }
 
     private fun checked(write: Boolean): BasicFileAttributes = attributes(write).also {
         if (key != null && it.fileKey() != key) throw IOException(appText(Msg.pc_item_was_replaced))
     }
 
     override fun children(): List<OperationNode> = listChildren()
+
+    suspend fun visitLocalChildren(write: Boolean, visit: suspend (LocalOperationNode, Boolean) -> Unit) {
+        val coroutine = currentCoroutineContext()
+        if (!checked(write).isDirectory) throw IOException(appText(Msg.pc_item_is_not_a_folder))
+        Files.newDirectoryStream(path).use { entries ->
+            val iterator = entries.iterator()
+            if (write && iterator.hasNext() && !Files.isWritable(path))
+                throw SecurityException(appText(Msg.pc_no_permission_to_modify_folder))
+            while (iterator.hasNext()) {
+                coroutine.ensureActive()
+                val child = iterator.next()
+                val attrs = readAttributes(child)
+                visit(at(child, attrs), attrs.isDirectory)
+            }
+        }
+        checked(write)
+    }
 
     override suspend fun visitDeletionChildren(visit: suspend (OperationNode) -> Unit) {
         val coroutine = currentCoroutineContext()
@@ -847,8 +869,12 @@ internal class LocalOperationNode(
     }
 
     override fun propertyInfo(): PropertyInfo = checked(false).let {
-        PropertyInfo(it.isDirectory, if (it.isRegularFile) it.size() else null)
+        details(it)
     }
+
+    private fun details(attrs: BasicFileAttributes): PropertyInfo =
+        PropertyInfo(attrs.isDirectory, attrs.size().takeIf { attrs.isRegularFile },
+            attrs.lastModifiedTime().toMillis().takeIf { it > 0 }, creationTime(attrs))
 
     override suspend fun visitPropertyChildren(
         onSkipped: () -> Unit, visit: suspend (OperationNode?, PropertyInfo) -> Unit
@@ -859,7 +885,7 @@ internal class LocalOperationNode(
             for (child in entries) {
                 coroutine.ensureActive()
                 val attrs = try {
-                    attributes(false, child)
+                    readAttributes(child)
                 } catch (_: IOException) {
                     onSkipped()
                     continue
@@ -867,20 +893,11 @@ internal class LocalOperationNode(
                     onSkipped()
                     continue
                 }
-                if (attrs.isDirectory) {
-                    val node = try {
-                        at(child)
-                    } catch (_: IOException) {
-                        onSkipped()
-                        continue
-                    } catch (_: SecurityException) {
-                        onSkipped()
-                        continue
-                    }
-                    visit(node, PropertyInfo(true))
-                } else visit(null, PropertyInfo(false, attrs.size()))
+                visit(if (attrs.isDirectory) at(child, attrs) else null,
+                    PropertyInfo(attrs.isDirectory, attrs.size().takeIf { attrs.isRegularFile }))
             }
         }
+        checked(false)
     }
 
     private fun listChildren(checkCancellation: () -> Unit = {}): List<OperationNode> {
@@ -888,8 +905,8 @@ internal class LocalOperationNode(
         return Files.newDirectoryStream(path).use { entries ->
             entries.map { child ->
                 checkCancellation()
-                at(child)
-            }
+                at(child, readAttributes(child))
+            }.also { checked(false) }
         }
     }
 

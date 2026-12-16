@@ -390,6 +390,29 @@ class FileOperationsTest {
     }
 
     @Test
+    fun preparedDirectDeletionRejectsAReplacementBeforeDeletingIt() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val folder = Files.createDirectory(root.resolve("folder"))
+        val item = Files.writeString(folder.resolve("file"), "original")
+        org.junit.Assume.assumeNotNull(Files.readAttributes(item,
+            java.nio.file.attribute.BasicFileAttributes::class.java).fileKey())
+        val original = root.resolve("saved")
+        val observer = object : OperationObserver {
+            override fun fileStarted(name: String) = Unit
+            override fun bytesProcessed(count: Long) = Unit
+            override fun fileProcessed() = Unit
+            override fun deletionPrepared() {
+                Files.move(item, original)
+                Files.writeString(item, "replacement")
+            }
+        }
+        val result = runCatching { FileOperations().delete(node(root, "folder"), observer) }
+        assertTrue(result.exceptionOrNull() is IOException)
+        assertEquals("replacement", Files.readString(item))
+        assertEquals("original", Files.readString(original))
+    }
+
+    @Test
     fun propertiesKeepAccessibleTotalsWhenOneDirectoryCannotBeRead() = runBlocking {
         val root = temporary.root.toPath().toRealPath()
         val folder = Files.createDirectory(root.resolve("source"))

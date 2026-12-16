@@ -60,7 +60,8 @@ internal interface OperationNode {
     fun setLastModified(value: Long): Boolean = false
 }
 
-internal data class PropertyInfo(val directory: Boolean, val size: Long? = null)
+internal data class PropertyInfo(val directory: Boolean, val size: Long? = null,
+    val modified: Long? = null, val created: Long? = null)
 
 internal data class FileProperties(
     val size: Long,
@@ -92,11 +93,14 @@ internal class FileOperations {
         var files = 0L
         var folders = 0L
         var incomplete = false
+        val single = items.singleOrNull()
+        var singleDetails: PropertyInfo? = null
         suspend fun count(node: OperationNode?, depth: Int, parents: MutableSet<Any>, info: PropertyInfo? = null) {
             try {
                 currentCoroutineContext().ensureActive()
                 if (depth > 128) throw IOException(appText(Msg.pc_folder_nesting_too_deep))
                 val metadata = info ?: requireNotNull(node).propertyInfo()
+                if (depth == 0 && single is LocalOperationNode) singleDetails = metadata
                 if (metadata.directory) {
                     val directory = requireNotNull(node)
                     val identity = directory.identity
@@ -124,9 +128,9 @@ internal class FileOperations {
         val parents = hashSetOf<Any>()
         items.forEach { count(it, 0, parents) }
         currentCoroutineContext().ensureActive()
-        val single = items.singleOrNull()
         FileProperties(bytes, files, folders, incomplete,
-            optionalTimestamp { single?.lastModified }, optionalTimestamp { single?.creationTime })
+            if (single is LocalOperationNode) singleDetails?.modified else optionalTimestamp { single?.lastModified },
+            if (single is LocalOperationNode) singleDetails?.created else optionalTimestamp { single?.creationTime })
     }
 
     suspend fun copy(
@@ -402,20 +406,23 @@ internal class FileOperations {
         remove(tree, observer)
     }
 
-    private suspend fun captureDeletion(node: OperationNode, depth: Int, parents: MutableSet<Any>): Tree {
+    private suspend fun captureDeletion(node: OperationNode, depth: Int, parents: MutableSet<Any>,
+        preparedDirectory: Boolean? = null): Tree {
         checkTree(node, depth, parents)
-        val directory = node.prepareDeletion()
+        val directory = preparedDirectory ?: node.prepareDeletion()
         if (!directory) return Tree(node, emptyList())
         val identity = node.identity
         parents.add(identity)
         try {
             var files = 0L
             val children = mutableListOf<Tree>()
-            node.visitDeletionChildren {
-                val child = captureDeletion(it, depth + 1, parents)
+            suspend fun add(item: OperationNode, prepared: Boolean? = null) {
+                val child = captureDeletion(item, depth + 1, parents, prepared)
                 children.add(child)
                 files += child.fileCount
             }
+            if (node is LocalOperationNode) node.visitLocalChildren(write = true) { item, folder -> add(item, folder) }
+            else node.visitDeletionChildren { add(it) }
             return Tree(node, children, directory = true, fileCount = files)
         } finally {
             parents.remove(identity)
@@ -437,18 +444,29 @@ internal class FileOperations {
         return tree
     }
 
-    private suspend fun capture(node: OperationNode, depth: Int, parents: Set<Any>, countFiles: Boolean = false): Tree {
+    private suspend fun capture(node: OperationNode, depth: Int, parents: Set<Any>, countFiles: Boolean,
+        listedDirectory: Boolean? = null): Tree {
         checkTree(node, depth, parents)
-        val directory = node.isDirectory
-        val children = if (directory) node.children().map { capture(it, depth + 1, parents + node.identity, countFiles) }
-            else emptyList()
+        val directory = listedDirectory ?: node.isDirectory
+        val children = if (directory) {
+            val ancestors = parents + node.identity
+            if (node is LocalOperationNode) {
+                val entries = mutableListOf<Tree>()
+                node.visitLocalChildren(write = false) { item, folder ->
+                    entries.add(capture(item, depth + 1, ancestors, countFiles, folder))
+                }
+                entries
+            } else node.children().map { capture(it, depth + 1, ancestors, countFiles) }
+        } else emptyList()
         return Tree(node, children, directory = directory,
             fileCount = if (directory && countFiles) children.sumOf { it.fileCount } else 1)
     }
 
     private suspend fun treeSize(tree: Tree): Long? {
         currentCoroutineContext().ensureActive()
-        if (!tree.node.isDirectory) return tree.node.size
+        val node = tree.node
+        val attributes = (node as? LocalOperationNode)?.propertyInfo()
+        if (!(attributes?.directory ?: node.isDirectory)) return if (attributes != null) attributes.size else node.size
         var total = 0L
         for (child in tree.children) total = Math.addExact(total, treeSize(child) ?: return null)
         return total
@@ -477,8 +495,9 @@ internal class FileOperations {
     ): Tree {
         currentCoroutineContext().ensureActive()
         val source = tree.node
-        val modified = optionalTimestamp { source.lastModified }
-        if (source.isDirectory) {
+        val attributes = (source as? LocalOperationNode)?.propertyInfo()
+        val modified = if (attributes != null) attributes.modified else optionalTimestamp { source.lastModified }
+        if (attributes?.directory ?: source.isDirectory) {
             retained?.parents?.addLast(target)
             try {
                 return Tree(target, tree.children.map {
