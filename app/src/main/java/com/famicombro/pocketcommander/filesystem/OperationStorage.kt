@@ -31,10 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
 import java.nio.channels.Channels
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.FileVisitResult
 import java.nio.file.Files
-import java.nio.file.SimpleFileVisitor
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.NoSuchFileException
@@ -328,7 +325,8 @@ internal class OperationStorage(private val context: Context) {
             is BrowserLocation.Adb -> AdbNode.directory(location.parts, mode = location.mode)
             is BrowserLocation.Shared -> localDirectory(
                 location.volume.root.toPath(), location.segments,
-                if (location.volume.primary) "primary" else location.volume.uuid
+                if (location.volume.primary) "primary" else location.volume.uuid,
+                sharedVolume = true
             ) { write ->
                 shared.requireReadable(location.volume)
                 if (write && (Environment.getExternalStorageState(location.volume.root) != Environment.MEDIA_MOUNTED ||
@@ -410,6 +408,7 @@ internal class OperationStorage(private val context: Context) {
         segments: List<String>,
         volumeId: String? = null,
         appPrivate: Boolean = false,
+        sharedVolume: Boolean = false,
         check: (Boolean) -> Unit
     ): LocalOperationNode {
         check(false)
@@ -418,7 +417,7 @@ internal class OperationStorage(private val context: Context) {
             validateOperationName(segment)
             parent.resolve(segment)
         }
-        return LocalOperationNode(base, path, check, volumeId, appPrivate = appPrivate).also {
+        return LocalOperationNode(base, path, check, volumeId, appPrivate = appPrivate, sharedVolume = sharedVolume).also {
             if (!it.isDirectory) throw IOException(appText(Msg.pc_folder_unavailable))
         }
     }
@@ -694,7 +693,8 @@ internal class LocalOperationNode(
     private val access: (Boolean) -> Unit = {},
     val volumeId: String? = null,
     private val stagedArchive: Boolean = false,
-    private val appPrivate: Boolean = false
+    private val appPrivate: Boolean = false,
+    private val sharedVolume: Boolean = volumeId != null
 ) : OperationNode {
     private companion object {
         val privateNamespace = Any()
@@ -703,76 +703,17 @@ internal class LocalOperationNode(
     private inline fun <T> mutateNamespace(action: () -> T): T =
         if (appPrivate) synchronized(privateNamespace, action) else action()
 
-    internal suspend fun trySystemMove(
+    internal suspend fun tryDirectMove(
         destination: LocalOperationNode,
         name: String,
-        moveNative: (String, String, String, String, LongArray) -> Int = NativeRename::move
+        move: (Path, Path) -> Unit = { from, to -> Files.move(from, to) }
     ): LocalOperationNode? {
-        // Shared Android mounts may report failure for native rename with provider-specific
-        // semantics. Select verified transfer before any native mutation on these mounts.
-        if (!appPrivate || !destination.appPrivate || root != destination.root ||
+        val samePrivateRoot = appPrivate && destination.appPrivate
+        val sameSharedVolume = sharedVolume && destination.sharedVolume &&
+            volumeId.equals(destination.volumeId, ignoreCase = true)
+        if ((!samePrivateRoot && !sameSharedVolume) || root != destination.root ||
             stagedArchive || destination.stagedArchive
         ) return null
-        if (!NativeRename.available) return tryPrivateMove(destination, name)
-        validateOperationName(name)
-        val coroutine = currentCoroutineContext()
-        val sourceParent = path.parent ?: throw SecurityException(appText(Msg.pc_storage_root_is_protected))
-        val target = destination.path.resolve(name)
-        if (target.parent != destination.path) throw IOException(appText(Msg.pc_invalid_file_name))
-
-        checkDeletion()
-        requireSeparate(destination)
-        if (!destination.checked(true).isDirectory || !Files.isWritable(destination.path))
-            throw java.nio.file.AccessDeniedException(destination.path.toString())
-        val sourceDirectory = NativeRename.identity(sourceParent.toString())
-        val targetDirectory = NativeRename.identity(destination.path.toString())
-        val original = NativeRename.identity(path.toString())
-        val beforeTarget = NativeRename.destinationStamp(target.toString())
-        checked(true)
-        destination.checked(true)
-        coroutine.ensureActive()
-        val errno = moveNative(sourceParent.toString(), this.name, destination.path.toString(), name,
-            longArrayOf(sourceDirectory[0], sourceDirectory[1], targetDirectory[0], targetDirectory[1], original[0], original[1], original[2]))
-        return when (NativeRename.outcome(errno)) {
-            NativeMoveOutcome.MOVED -> {
-                destination.checked(false)
-                val moved = destination.at(target)
-                if (!NativeRename.sameObject(original, NativeRename.identity(target.toString())) ||
-                    !NativeRename.sameObject(targetDirectory, NativeRename.identity(destination.path.toString())))
-                    throw IOException(appText(Msg.pc_destination_item_changed))
-                moved
-            }
-            NativeMoveOutcome.CONFLICT -> null
-            NativeMoveOutcome.FALLBACK -> {
-                checked(true)
-                destination.checked(true)
-                requireSeparate(destination)
-                val afterTarget = NativeRename.destinationStamp(target.toString())
-                if (!original.contentEquals(NativeRename.identity(path.toString())) ||
-                    !NativeRename.sameObject(sourceDirectory, NativeRename.identity(sourceParent.toString())) ||
-                    !NativeRename.sameObject(targetDirectory, NativeRename.identity(destination.path.toString())) ||
-                    !beforeTarget.contentEquals(afterTarget))
-                    throw IOException(appText(Msg.pc_destination_item_changed))
-                if (errno == NativeRename.INVALID_ARGUMENT) {
-                    android.util.Log.i("PocketNativeRename", "renameat2 rejected RENAME_NOREPLACE (errno 22); verified transfer")
-                    return null
-                }
-                tryPrivateMove(destination, name)
-            }
-            NativeMoveOutcome.FAILED -> {
-                val message = if (errno < 0) Msg.pc_native_move_validation_failed else Msg.pc_native_move_failed
-                throw IOException(appText(message, kotlin.math.abs(errno)))
-            }
-        }
-    }
-
-    // ATOMIC_MOVE may overwrite. Only the app-owned namespace can be checked and mutated under one lock.
-    internal suspend fun tryPrivateMove(
-        destination: LocalOperationNode,
-        name: String,
-        moveAtomically: (Path, Path) -> Unit = { from, to -> Files.move(from, to, ATOMIC_MOVE) }
-    ): LocalOperationNode? {
-        if (!appPrivate || !destination.appPrivate || root != destination.root) return null
         validateOperationName(name)
         val coroutine = currentCoroutineContext()
         return mutateNamespace {
@@ -782,36 +723,19 @@ internal class LocalOperationNode(
                 throw java.nio.file.AccessDeniedException(destination.path.toString())
             val target = destination.path.resolve(name)
             if (target.parent != destination.path) throw IOException(appText(Msg.pc_invalid_file_name))
-            if (entryExists(target)) return null // The existing conflict policy handles this case.
-            val before = checked(true)
-            if (before.isDirectory) {
-                Files.walkFileTree(path, object : SimpleFileVisitor<Path>() {
-                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        coroutine.ensureActive()
-                        return FileVisitResult.CONTINUE
-                    }
-
-                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        coroutine.ensureActive()
-                        if (attrs.isSymbolicLink)
-                            throw SecurityException(appText(Msg.pc_symbolic_links_are_not_supported))
-                        if (!attrs.isRegularFile) throw IOException(appText(Msg.pc_unsupported_item_type))
-                        return FileVisitResult.CONTINUE
-                    }
-                })
-            }
-            coroutine.ensureActive()
-            checked(true)
-            destination.checked(true)
             if (entryExists(target)) return null
-            try {
-                moveAtomically(path, target)
-            } catch (error: AtomicMoveNotSupportedException) {
-                // Retry by copying only after an explicit unsupported result and an unchanged namespace.
-                destination.checked(true)
-                if (sameMoveObject(before, checked(true)) && !entryExists(target)) return null
-                throw error
+            val before = checked(true)
+            // Files.move may copy across filesystems. Select verified transfer first there.
+            // Android blocks getFileStore for apps. Compare device ids without enumerating mounts.
+            val sameDevice = if ("unix" in path.fileSystem.supportedFileAttributeViews()) {
+                Files.getAttribute(path, "unix:dev", NOFOLLOW_LINKS) ==
+                    Files.getAttribute(destination.path, "unix:dev", NOFOLLOW_LINKS)
+            } else {
+                Files.getFileStore(path) == Files.getFileStore(destination.path)
             }
+            if (!sameDevice) return null
+            coroutine.ensureActive()
+            move(path, target)
             val after = destination.attributes(false, target)
             if (entryExists(path) || !sameMoveObject(before, after))
                 throw IOException(appText(Msg.pc_destination_item_changed))
@@ -832,7 +756,8 @@ internal class LocalOperationNode(
                 before.creationTime() == after.creationTime() && before.lastModifiedTime() == after.lastModifiedTime()
             )
 
-    private fun at(candidate: Path) = LocalOperationNode(root, candidate, access, volumeId, appPrivate = appPrivate)
+    private fun at(candidate: Path) =
+        LocalOperationNode(root, candidate, access, volumeId, appPrivate = appPrivate, sharedVolume = sharedVolume)
     val segments: List<String> get() = if (path == root) emptyList() else root.relativize(path).map { it.toString() }
     override val name: String get() = path.fileName.toString()
     private val key = attributes(false).fileKey()

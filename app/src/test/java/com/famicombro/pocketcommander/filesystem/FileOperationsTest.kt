@@ -179,32 +179,31 @@ class FileOperationsTest {
         val source = Files.write(tree.resolve("source"), byteArrayOf(1))
         val existing = Files.write(root.resolve("source"), byteArrayOf(2))
         fun owned(path: Path) = LocalOperationNode(root, path, appPrivate = true)
-        assertNull(owned(source).tryPrivateMove(owned(root), "source") { _, _ -> fail("Existing target") })
-        assertTrue(runCatching { owned(tree).tryPrivateMove(owned(nested), "tree") }.exceptionOrNull() is IOException)
+        assertNull(owned(source).tryDirectMove(owned(root), "source") { _, _ -> fail("Existing target") })
+        assertTrue(runCatching { owned(tree).tryDirectMove(owned(nested), "tree") }.exceptionOrNull() is IOException)
         val denied = LocalOperationNode(root, root, { if (it) throw AccessDeniedException("destination") },
             appPrivate = true)
-        assertTrue(runCatching { owned(source).tryPrivateMove(denied, "target") }.exceptionOrNull() is AccessDeniedException)
+        assertTrue(runCatching { owned(source).tryDirectMove(denied, "target") }.exceptionOrNull() is AccessDeniedException)
         val unavailable = owned(source)
         Files.delete(source)
-        assertTrue(runCatching { unavailable.tryPrivateMove(owned(root), "target") }.exceptionOrNull() is IOException)
+        assertTrue(runCatching { unavailable.tryDirectMove(owned(root), "target") }.exceptionOrNull() is IOException)
         assertArrayEquals(byteArrayOf(2), Files.readAllBytes(existing))
         assertFalse(Files.exists(root.resolve("target")))
     }
 
     @Test
-    fun privateMoveFallsBackOnlyAfterConfirmedUnsupportedAtomicMove() = runBlocking {
+    fun privateMoveDoesNotRetryAnAmbiguousFailure() = runBlocking {
         val root = temporary.root.toPath().toRealPath()
         val source = Files.write(root.resolve("source"), byteArrayOf(21))
         val target = root.resolve("target")
         val item = LocalOperationNode(root, source, appPrivate = true)
         val directory = LocalOperationNode(root, root, appPrivate = true)
-        assertNull(item.tryPrivateMove(directory, "target") { _, _ ->
-            throw java.nio.file.AtomicMoveNotSupportedException("source", "target", "cross-device")
-        })
+        val denied = runCatching { item.tryDirectMove(directory, "target") { _, _ -> throw IOException("Move denied") } }
+        assertEquals("Move denied", denied.exceptionOrNull()?.message)
         assertTrue(Files.exists(source))
         assertFalse(Files.exists(target))
         val error = runCatching {
-            item.tryPrivateMove(directory, "target") { from, to ->
+            item.tryDirectMove(directory, "target") { from, to ->
                 Files.move(from, to)
                 throw IOException("Uncertain syscall result")
             }
@@ -228,6 +227,66 @@ class FileOperationsTest {
         assertEquals(payload.size, transferred)
         assertFalse(Files.exists(source))
         assertArrayEquals(payload, Files.readAllBytes(second.resolve("test")))
+    }
+
+    @Test
+    fun sharedVolumeRenamesFileAndMovesLargeTreesWithoutCopying() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val destination = Files.createDirectory(root.resolve("destination"))
+        fun shared(path: Path) = LocalOperationNode(root, path, sharedVolume = true)
+        val engine = FileOperations()
+        val noCopy: (Int) -> Unit = { fail("Unexpected content copy") }
+        val original = Files.write(root.resolve("original.bin"), byteArrayOf(21, 34))
+        engine.copy(shared(original), shared(root), move = true, targetName = "renamed.bin", onBytes = noCopy)
+        assertFalse(Files.exists(original))
+        assertArrayEquals(byteArrayOf(21, 34), Files.readAllBytes(root.resolve("renamed.bin")))
+        for (size in listOf(1_000, 10_000)) {
+            val source = Files.createDirectory(root.resolve("source-$size"))
+            repeat(size) { Files.createFile(source.resolve("entry-$it")) }
+            Files.write(source.resolve("entry-0"), byteArrayOf(55))
+            val name = "renamed-$size"
+            engine.copy(shared(source), shared(root), move = true, targetName = name, onBytes = noCopy)
+            assertFalse(Files.exists(source))
+            engine.copy(shared(root.resolve(name)), shared(destination), move = true, onBytes = noCopy)
+            assertFalse(Files.exists(root.resolve(name)))
+            assertEquals(size.toLong(), Files.list(destination.resolve(name)).use { it.count() })
+            assertArrayEquals(byteArrayOf(55), Files.readAllBytes(destination.resolve("$name/entry-0")))
+        }
+    }
+
+    @Test
+    fun sharedVolumeConflictsAndUncertainFailuresDoNotReplaceOrRetry() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        fun shared(path: Path) = LocalOperationNode(root, path, volumeId = "primary")
+        val source = Files.write(root.resolve("source"), byteArrayOf(1))
+        val occupied = Files.write(root.resolve("occupied"), byteArrayOf(2))
+        val conflict = runCatching {
+            FileOperations().copy(shared(source), shared(root), move = true, targetName = "occupied")
+        }
+        assertTrue(conflict.exceptionOrNull() is java.nio.file.FileAlreadyExistsException)
+        assertArrayEquals(byteArrayOf(1), Files.readAllBytes(source))
+        assertArrayEquals(byteArrayOf(2), Files.readAllBytes(occupied))
+        val failure = IOException("Uncertain move")
+        assertSame(failure, runCatching {
+            shared(source).tryDirectMove(shared(root), "new") { _, _ -> throw failure }
+        }.exceptionOrNull())
+        assertTrue(Files.exists(source))
+        assertFalse(Files.exists(root.resolve("new")))
+    }
+
+    @Test
+    fun distinctSharedVolumesUseVerifiedCopy() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val first = Files.createDirectory(root.resolve("first"))
+        val second = Files.createDirectory(root.resolve("second"))
+        val payload = byteArrayOf(21, 34)
+        val source = Files.write(first.resolve("sample"), payload)
+        var transferred = 0
+        FileOperations().copy(LocalOperationNode(first, source, volumeId = "primary"),
+            LocalOperationNode(second, second, volumeId = "card"), move = true, onBytes = { transferred += it })
+        assertEquals(payload.size, transferred)
+        assertFalse(Files.exists(source))
+        assertArrayEquals(payload, Files.readAllBytes(second.resolve("sample")))
     }
 
     @Test fun directRenamePreservesExactRequestedName() = runBlocking {

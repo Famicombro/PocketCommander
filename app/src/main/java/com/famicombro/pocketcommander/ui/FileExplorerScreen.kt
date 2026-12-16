@@ -87,6 +87,7 @@ import com.famicombro.pocketcommander.filesystem.installIntent
 import com.famicombro.pocketcommander.filesystem.isApkFile
 import com.famicombro.pocketcommander.filesystem.isZip
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
+import com.famicombro.pocketcommander.filesystem.RenameDiagnosticVolume
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
 import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.filesystem.OperationStorage
@@ -180,6 +181,14 @@ private fun FileExplorerContent(
     val homeCatalog = remember(favoriteAccess) { HomeCatalog(favoriteAccess) }
     val operations = browser.operations
     val operationScope = rememberCoroutineScope()
+    var pendingRenameStress by rememberSaveable { mutableStateOf(false) }
+    val renameSafPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            result.data?.data?.let { tree ->
+                operations.compareSafRename(operationScope, context.contentResolver, tree, pendingRenameStress)
+            }
+        }
+    }
     val state by browser.state.collectAsState()
     val appearance by browser.appearance.collectAsState()
     val startupDestination by browser.startupDestination.collectAsState()
@@ -1401,6 +1410,11 @@ private fun FileExplorerContent(
                 })
             }
             MenuPage.EXTENDED -> buildList {
+                if (!choosingFolder) {
+                    add(MenuChoice(R.string.rename_diagnostics, detail = R.string.rename_diagnostics_description) {
+                        show(MenuPage.RENAME_DIAGNOSTICS, nested = true)
+                    })
+                }
                 add(MenuChoice(R.string.browser_saf_advanced,
                     detail = R.string.saf_limits.takeIf { Build.VERSION.SDK_INT >= 30 }) {
                     val panel = settingsPanel ?: active
@@ -1433,6 +1447,71 @@ private fun FileExplorerContent(
                     show(null)
                     browser.navigate(panel, BrowserLocation.Private())
                 })
+            }
+            MenuPage.RENAME_DIAGNOSTICS, MenuPage.RENAME_COMPARISON, MenuPage.RENAME_STRESS -> buildList {
+                val compare = page != MenuPage.RENAME_DIAGNOSTICS
+                val stress = page == MenuPage.RENAME_STRESS
+                if (!compare) add(MenuChoice(R.string.rename_compare) {
+                    show(MenuPage.RENAME_COMPARISON, nested = true)
+                })
+                if (compare && !stress) add(MenuChoice(R.string.rename_compare_stress, detail = R.string.rename_compare_stress_detail) {
+                    show(MenuPage.RENAME_STRESS, nested = true)
+                })
+                if (compare) add(MenuChoice(R.string.rename_compare_saf) {
+                    pendingRenameStress = stress
+                    try {
+                        renameSafPicker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                            .addFlags(TREE_MODES or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION))
+                    } catch (_: ActivityNotFoundException) {
+                        operations.notifyFailure(appText(Msg.rename_compare), appText(Msg.browser_saf_error))
+                    } catch (_: SecurityException) {
+                        operations.notifyFailure(appText(Msg.rename_compare), appText(Msg.browser_saf_error))
+                    }
+                })
+                fun runOn(kind: RenameDiagnosticVolume, parent: () -> java.nio.file.Path) {
+                    if (compare) operations.compareRename(operationScope, kind, stress, parent)
+                    else operations.diagnoseRename(operationScope, kind, parent)
+                }
+                val access = SharedStorageAccess(context)
+                val card = findFavoriteSdCard(snapshot.volumes)
+                for (volume in snapshot.volumes) {
+                    val kind = when {
+                        volume.primary -> RenameDiagnosticVolume.PRIMARY
+                        isFavoriteUsbLabel(volume.label) -> RenameDiagnosticVolume.USB
+                        volume == card -> RenameDiagnosticVolume.SD
+                        else -> RenameDiagnosticVolume.REMOVABLE
+                    }
+                    val label = when (kind) {
+                        RenameDiagnosticVolume.PRIMARY -> R.string.primary_shared_storage
+                        RenameDiagnosticVolume.USB -> R.string.rename_diagnostics_usb
+                        RenameDiagnosticVolume.SD -> R.string.favorite_sd
+                        else -> R.string.rename_diagnostics_removable
+                    }
+                    if (!volume.readOnly) add(MenuChoice(label, icon = R.drawable.ic_toolbar_sources, detailText = volume.label) {
+                        runOn(kind) {
+                            access.requireReadable(volume)
+                            val root = volume.root.toPath().toRealPath()
+                            val downloads = root.resolve(android.os.Environment.DIRECTORY_DOWNLOADS)
+                            if (volume.primary && java.nio.file.Files.isDirectory(downloads, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                                downloads else root
+                        }
+                    })
+                }
+                if (snapshot.access != SharedAccessStatus.ALLOWED) add(MenuChoice(R.string.allow_shared_storage) {
+                    requestAccess(settingsPanel ?: active)
+                })
+                add(MenuChoice(R.string.browser_private) {
+                    runOn(RenameDiagnosticVolume.PRIVATE) {
+                        context.filesDir.toPath()
+                    }
+                })
+                operations.renameDiagnosticReport?.let { report ->
+                    add(MenuChoice(R.string.rename_diagnostics_copy) {
+                        context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(
+                            android.content.ClipData.newPlainText(appText(Msg.rename_diagnostics), report)
+                        )
+                    })
+                }
             }
             MenuPage.ROOT -> rootChoices(ReadMode.SU)
             MenuPage.SHIZUKU -> if (shizukuRoot) rootChoices(ReadMode.SHIZUKU_ROOT) else buildList {
@@ -1983,7 +2062,7 @@ private fun FileExplorerContent(
                         SettingsMenuRow(
                             stringResource(item.title), item.icon, focused = navigation.accepts(index),
                             modifier = if (favorite) Modifier.focusRequester(favoriteFocus) else Modifier,
-                            detail = item.detail?.let { stringResource(it) },
+                            detail = item.detailText ?: item.detail?.let { stringResource(it) },
                             trailing = if (item.title == R.string.language) stringResource(AppLanguageSettings.current.title) else null,
                             singleChoice = page == MenuPage.LANGUAGE || page == MenuPage.GROUP,
                             checked = item.selected.takeIf { item.toggle }, selected = item.selected,
@@ -2234,7 +2313,7 @@ private fun FileExplorerContent(
 private data class MenuChoice(
     val title: Int, val selected: Boolean = false, val toggle: Boolean = false,
     val icon: Int = browserMenuIcon(title), val detail: Int? = null, val enabled: Boolean = true,
-    val choose: () -> Unit
+    val detailText: String? = null, val choose: () -> Unit
 )
 
 private fun browserMenuIcon(title: Int): Int = when (title) {
@@ -2299,9 +2378,12 @@ private enum class MenuPage(val title: Int) {
     SORT(R.string.browser_display_sort),
     GROUP(R.string.browser_display_group),
     EXTENDED(R.string.extended_access),
+    RENAME_DIAGNOSTICS(R.string.rename_diagnostics),
     SHIZUKU(R.string.shizuku_title),
     ROOT(R.string.root_title),
-    LANGUAGE(R.string.language)
+    LANGUAGE(R.string.language),
+    RENAME_COMPARISON(R.string.rename_compare),
+    RENAME_STRESS(R.string.rename_compare_stress)
 }
 
 private val rootFolders = listOf(

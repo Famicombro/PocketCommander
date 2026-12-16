@@ -164,7 +164,7 @@ internal class FileOperations {
         }
         if (move && sameParent) throw IOException(appText(Msg.pc_item_is_already_in_the_destination))
         if (move && source is LocalOperationNode && destination is LocalOperationNode) {
-            val moved = source.trySystemMove(destination, targetName ?: source.name)
+            val moved = source.tryDirectMove(destination, targetName ?: source.name)
             if (moved != null) {
                 onCompleted(moved)
                 if (!moved.isDirectory) observer?.fileProcessed()

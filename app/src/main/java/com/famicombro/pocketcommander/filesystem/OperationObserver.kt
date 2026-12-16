@@ -5,6 +5,7 @@ internal interface OperationObserver {
     fun bytesProcessed(count: Long)
     fun fileProcessed()
     fun fileWritten() {}
+    fun fixtureProgress(created: Int, total: Int) {}
     fun deletionPrepared() {}
     fun finishing() {}
     fun cleanupStarted() {}

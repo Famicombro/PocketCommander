@@ -8,6 +8,7 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import java.nio.file.FileAlreadyExistsException
@@ -17,6 +18,119 @@ import kotlin.concurrent.thread
 @RunWith(AndroidJUnit4::class)
 class NativeRenameAndroidTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test
+    fun androidApiComparisonShowsOverwriteRiskWithoutLeavingFixtures() = runBlocking {
+        withTree { root ->
+            val unrelated = Files.writeString(root.resolve("unrelated"), "leave intact")
+            var report = ""
+            val observer = object : OperationObserver {
+                override fun fileStarted(name: String) = Unit
+                override fun bytesProcessed(count: Long) = Unit
+                override fun fileProcessed() = Unit
+            }
+            DirectRenameBenchmark.run({ root }, RenameDiagnosticVolume.PRIVATE, false, observer) { report = it }
+            fun scenario(method: String, test: String) =
+                report.substringAfter("[$method $test]\n").substringBefore("\n[")
+            for (method in listOf("OS_RENAME", "FILES_MOVE", "ATOMIC_MOVE", "FILE_RENAME_TO")) {
+                assertTrue(report, scenario(method, "file").contains("moved=true"))
+                assertTrue(report, scenario(method, "directory_0").contains("moved=true"))
+                assertTrue(report, scenario(method, "directory_1000").contains("children=1000/1000"))
+                reportBenchmarkTime(method, "directory_1000", scenario(method, "directory_1000"))
+                assertTrue(report, scenario(method, "case_only").contains("moved=true"))
+                assertTrue(report, scenario(method, "missing_source").contains("moved=false"))
+                val contender = scenario(method, "concurrent_create")
+                assertTrue(report, contender.contains("target_before=absent target_at_call=present"))
+                assertTrue(report, contender.contains("incumbent_replaced=" + (method != "FILES_MOVE")))
+            }
+            assertFalse(report, report.contains("cleanup=INCOMPLETE"))
+            assertFalse(report.contains(root.toString()))
+            assertEquals("leave intact", Files.readString(unrelated))
+            assertEquals(1L, Files.list(root).use { it.count() })
+        }
+    }
+
+    @Test
+    fun androidApiStressComparisonChecksTenThousandFilesAndLogicalOneGib() = runBlocking {
+        withTree { root ->
+            assumeTrue(root.toFile().usableSpace > (1L shl 30) + (64L shl 20))
+            var report = ""
+            val observer = object : OperationObserver {
+                override fun fileStarted(name: String) = Unit
+                override fun bytesProcessed(count: Long) = Unit
+                override fun fileProcessed() = Unit
+            }
+            DirectRenameBenchmark.run({ root }, RenameDiagnosticVolume.PRIVATE, true, observer) { report = it }
+            for (method in listOf("OS_RENAME", "FILES_MOVE", "ATOMIC_MOVE", "FILE_RENAME_TO")) {
+                val tree = report.substringAfter("[$method directory_10000]\n").substringBefore("\n[")
+                val large = report.substringAfter("[$method file_1gib]\n").substringBefore("\n[")
+                assertTrue(report, tree.contains("children=10000/10000"))
+                assertTrue(report, large.contains("moved=true") && large.contains("bytes=1073741824"))
+                reportBenchmarkTime(method, "directory_10000", tree)
+                reportBenchmarkTime(method, "file_1gib", large)
+            }
+            assertFalse(report, report.contains("cleanup=INCOMPLETE"))
+            assertEquals(0L, Files.list(root).use { it.count() })
+        }
+    }
+
+    private fun reportBenchmarkTime(method: String, test: String, result: String) {
+        val duration = Regex("call_ns=([0-9]+)").find(result)?.groupValues?.get(1) ?: return
+        android.util.Log.i("PocketRenameBenchmark", "$method $test call_ns=$duration")
+    }
+
+    @Test
+    fun diagnosticReportSeparatesJniAndSyscallAndCleansOnlyItsFixtures() = runBlocking {
+        withTree { root ->
+            val untouched = Files.writeString(root.resolve("unrelated"), "unchanged")
+            var report = ""
+            val observer = object : OperationObserver {
+                override fun fileStarted(name: String) = Unit
+                override fun bytesProcessed(count: Long) = Unit
+                override fun fileProcessed() = Unit
+            }
+            NativeRenameDiagnostics.run({ root }, RenameDiagnosticVolume.PRIVATE, observer) { report = it }
+            assertTrue(report, report.contains("stage=COMPLETE jni_result=0"))
+            assertTrue(report, report.contains("syscall=-1 syscall_errno=17(EEXIST"))
+            assertTrue(report, report.contains("[directory_1000]"))
+            assertTrue(report, report.contains("children=1000/1000"))
+            assertTrue(report, report.contains("mode=after_preflight"))
+            assertTrue(report, report.contains("competitor_created=true"))
+            assertTrue(report, report.contains("check=CONFLICT_PRESERVED"))
+            assertTrue(report, report.contains("cleanup=OK"))
+            assertFalse(report.contains(root.toString()))
+            assertEquals("unchanged", Files.readString(untouched))
+            assertEquals(1L, Files.list(root).use { it.count() })
+
+            val malformed = root.resolve("missing-parent/source")
+            val failed = NativeRename.trace(malformed, root.resolve("target"), LongArray(7))
+            assertEquals("FROM_PARENT", failed.stage)
+            assertEquals(-OsConstants.ENOENT, failed.result)
+            assertNull(failed.syscall)
+            assertNull(failed.errno)
+        }
+    }
+
+    @Test
+    fun cancellingDiagnosticsStillPublishesPartialReportAndCleansFixtures() = runBlocking {
+        withTree { root ->
+            var report = ""
+            val job = launch {
+                val operation = coroutineContext[kotlinx.coroutines.Job]!!
+                val observer = object : OperationObserver {
+                    override fun fileStarted(name: String) = Unit
+                    override fun bytesProcessed(count: Long) = Unit
+                    override fun fileProcessed() { operation.cancel() }
+                }
+                NativeRenameDiagnostics.run({ root }, RenameDiagnosticVolume.PRIVATE, observer) { report = it }
+            }
+            job.join()
+            assertTrue(job.isCancelled)
+            assertTrue(report, report.contains("status=CANCELLED"))
+            assertTrue(report, report.contains("cleanup=OK"))
+            assertEquals(0L, Files.list(root).use { it.count() })
+        }
+    }
 
     @Test
     fun syscallMovesFilesAndNonemptyDirectoriesWithoutReplacingConcurrentTarget() = withTree { root ->
@@ -92,7 +206,7 @@ class NativeRenameAndroidTest {
     }
 
     @Test
-    fun sharedStorageUsesVerifiedRenameAndMoveWithoutCallingNative() = runBlocking {
+    fun sharedStorageUsesStandardRenameAndMove() = runBlocking {
         val base = context.getExternalFilesDir(null)?.canonicalFile?.toPath()
         assumeTrue(base != null)
         val root = Files.createTempDirectory(requireNotNull(base), "native-direct-").toRealPath()
@@ -102,9 +216,6 @@ class NativeRenameAndroidTest {
             val parent = node(root)
             val item = Files.write(root.resolve("sample (2).apk"), byteArrayOf(21))
             val uppercase = root.resolve("SAMPLE (2).apk")
-            assertNull(node(item).trySystemMove(parent, uppercase.fileName.toString()) { _, _, _, _, _ ->
-                error("Shared storage must bypass JNI before mutation")
-            })
             storage.renameInDirectory(node(item), parent, uppercase.fileName.toString())
             assertTrue(parent.children().any { it.name == uppercase.fileName.toString() })
             assertFalse(parent.children().any { it.name == item.fileName.toString() })
@@ -127,9 +238,7 @@ class NativeRenameAndroidTest {
             storage.renameInDirectory(node(uppercase), parent, renamed.fileName.toString())
             assertFalse(Files.exists(uppercase))
             val folder = Files.createDirectory(root.resolve("folder"))
-            var bytes = 0
-            FileOperations().copy(node(renamed), node(folder), move = true, onBytes = { bytes += it })
-            assertTrue(bytes > 0)
+            FileOperations().copy(node(renamed), node(folder), move = true, onBytes = { fail("Unexpected content copy") })
             assertFalse(Files.exists(renamed))
             storage.renameInDirectory(node(folder), parent, "renamed-folder")
             assertFalse(Files.exists(folder))
@@ -140,41 +249,22 @@ class NativeRenameAndroidTest {
     }
 
     @Test
-    fun rejectedFlagAllowsFallbackOnlyWithUnchangedSourceAndKnownDestination() = runBlocking {
+    fun privateStorageRenamesAndMovesWithoutCopyingOnAndroid() = runBlocking {
         withTree { root ->
-            val from = Files.createDirectory(root.resolve("from"))
-            val to = Files.createDirectory(root.resolve("to"))
-            val source = Files.write(from.resolve("source"), byteArrayOf(21))
-            val target = to.resolve("target")
-            val item = LocalOperationNode(root, source, appPrivate = true)
-            val folder = LocalOperationNode(root, to, appPrivate = true)
-            val invalidArguments = NativeRename.move(from.toString(), "../source", to.toString(), "target",
-                identity(source, to))
-            assertEquals(-OsConstants.EINVAL, invalidArguments)
-            assertTrue(runCatching {
-                item.trySystemMove(folder, "target") { _, _, _, _, _ -> invalidArguments }
-            }.isFailure)
-            assertNull(item.trySystemMove(folder, "target") { _, _, _, _, _ -> OsConstants.EINVAL })
-            // An occupied target remains a conflict if native support is unavailable.
-            Files.write(target, byteArrayOf(13))
-            assertNull(item.trySystemMove(folder, "target") { _, _, _, _, _ -> OsConstants.EOPNOTSUPP })
-            assertArrayEquals(byteArrayOf(13), Files.readAllBytes(target))
-            Files.delete(target)
-            assertTrue(runCatching {
-                item.trySystemMove(folder, "target") { _, _, _, _, _ ->
-                    Files.write(target, byteArrayOf(34))
-                    OsConstants.EINVAL
-                }
-            }.isFailure)
-            assertArrayEquals(byteArrayOf(34), Files.readAllBytes(target))
-            assertTrue(runCatching {
-                item.trySystemMove(folder, "another") { _, _, _, _, _ ->
-                    Files.write(source, byteArrayOf(55, 60))
-                    OsConstants.EINVAL
-                }
-            }.isFailure)
-            assertArrayEquals(byteArrayOf(55, 60), Files.readAllBytes(source))
-            assertFalse(Files.exists(to.resolve("another")))
+            fun node(path: Path) = LocalOperationNode(root, path, appPrivate = true)
+            val sourceFolder = Files.createDirectory(root.resolve("source-folder"))
+            val empty = Files.createDirectory(root.resolve("empty"))
+            val destination = Files.createDirectory(root.resolve("destination"))
+            Files.write(sourceFolder.resolve("sample"), byteArrayOf(21))
+            val noCopy: (Int) -> Unit = { fail("Unexpected content copy") }
+            val engine = FileOperations()
+            engine.copy(node(empty), node(root), move = true, targetName = "EMPTY", onBytes = noCopy)
+            engine.copy(node(sourceFolder.resolve("sample")), node(sourceFolder), move = true,
+                targetName = "SAMPLE", onBytes = noCopy)
+            engine.copy(node(sourceFolder), node(destination), move = true, onBytes = noCopy)
+            assertFalse(Files.exists(sourceFolder))
+            assertTrue(Files.isDirectory(root.resolve("EMPTY")))
+            assertArrayEquals(byteArrayOf(21), Files.readAllBytes(destination.resolve("source-folder/SAMPLE")))
         }
     }
 

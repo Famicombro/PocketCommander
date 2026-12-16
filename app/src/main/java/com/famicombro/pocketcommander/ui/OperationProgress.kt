@@ -9,7 +9,8 @@ import kotlinx.coroutines.launch
 
 internal enum class ProgressStage(val label: Int?) {
     PREPARING(Msg.pc_preparing), DELETE_PREPARING(Msg.pc_preparing_to_delete), WORK(null), ZIP_WRITE(Msg.pc_compressing), ZIP_READ(Msg.pc_reading_archive),
-    ZIP_VERIFY(Msg.pc_verifying_archive), ZIP_SAVE(Msg.pc_writing_archive), ZIP_EXTRACT(Msg.pc_extracting_files)
+    ZIP_VERIFY(Msg.pc_verifying_archive), ZIP_SAVE(Msg.pc_writing_archive), ZIP_EXTRACT(Msg.pc_extracting_files),
+    RENAME_DIAGNOSTICS(Msg.rename_diagnostics)
 }
 
 internal data class ProgressTotals(val files: Long? = null, val bytes: Long? = null)
@@ -40,7 +41,8 @@ internal data class OperationProgress(
     val remainingMillis: Long? = null,
     val percent: Int? = null,
     val checking: Boolean = false,
-    val cleanup: CleanupProgress? = null
+    val cleanup: CleanupProgress? = null,
+    val fixture: Pair<Int, Int>? = null
 )
 
 internal data class CleanupProgress(val processed: Int, val total: Int)
@@ -79,6 +81,7 @@ internal class ProgressReporter(
     private var stopped = false
     private var cleanupTotal: Int? = null
     private var cleanupProcessed = 0
+    private var fixture: Pair<Int, Int>? = null
     private var retainedOnCancel = 0
 
     @Synchronized
@@ -121,6 +124,9 @@ internal class ProgressReporter(
         startCleanup(objects)
     }
     @Synchronized override fun cleanupStep() { cleanupProcessed++ }
+    @Synchronized override fun fixtureProgress(created: Int, total: Int) {
+        fixture = if (total > 0) created to total else null
+    }
     @Synchronized override fun filesKeptOnCancel(count: Int) { retainedOnCancel += count }
     @Synchronized fun filesRetainedOnCancel(): Int = retainedOnCancel
     private fun startCleanup(objects: Int?) {
@@ -209,7 +215,7 @@ internal class ProgressReporter(
             byteRate.toLong().takeIf { it > 0 },
             (if (extracting) writtenRate else fileRate).takeIf { it >= 0.1 }, estimate, percent,
             extracting && checking, cleanupTotal?.takeIf { workPhase == OperationPhase.CLEANUP }
-                ?.let { CleanupProgress(cleanupProcessed, it) }))
+                ?.let { CleanupProgress(cleanupProcessed, it) }, fixture))
     }
 
     private fun extractionWork(writtenBytes: Long, writtenFiles: Long, checkedBytes: Long, checkedFiles: Long): Double? {

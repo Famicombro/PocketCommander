@@ -4,18 +4,11 @@ import com.famicombro.pocketcommander.R.string as Msg
 import com.famicombro.pocketcommander.appText
 import java.io.IOException
 
-internal enum class NativeMoveOutcome { MOVED, CONFLICT, FALLBACK, FAILED }
-
 internal object NativeRename {
-    // Linux errno values shared by Android's supported ABIs.
     private const val UNAVAILABLE = 38
-    private const val EXISTS = 17
-    private const val CROSS_DEVICE = 18
-    const val INVALID_ARGUMENT = 22
-    private const val NOT_SUPPORTED = 95
 
     val available: Boolean by lazy {
-        // The public libc wrapper was added in API 30. Older Android uses the existing transfer path.
+        // The public libc wrapper used by diagnostics was added in API 30.
         if (android.os.Build.VERSION.SDK_INT < 30) return@lazy false
         try {
             System.loadLibrary("pocket_rename")
@@ -25,13 +18,6 @@ internal object NativeRename {
         } catch (_: SecurityException) {
             false
         }
-    }
-
-    fun outcome(errno: Int): NativeMoveOutcome = when (errno) {
-        0 -> NativeMoveOutcome.MOVED
-        EXISTS -> NativeMoveOutcome.CONFLICT
-        UNAVAILABLE, CROSS_DEVICE, INVALID_ARGUMENT, NOT_SUPPORTED -> NativeMoveOutcome.FALLBACK
-        else -> NativeMoveOutcome.FAILED
     }
 
     fun sameObject(first: LongArray, second: LongArray): Boolean =
@@ -50,6 +36,32 @@ internal object NativeRename {
 
     fun destinationStamp(path: String): LongArray? = readStamp(path, missingAllowed = true)
 
+    fun diagnosticStamp(path: String, role: String, missingAllowed: Boolean = false): LongArray? {
+        val stamp = LongArray(8)
+        val result = statNoFollow(path.toByteArray(), stamp)
+        if (result == 2 && missingAllowed) return null
+        if (result != 0) throw DiagnosticStatFailure(role, result)
+        return stamp
+    }
+
+    fun trace(from: java.nio.file.Path, to: java.nio.file.Path, identity: LongArray): RenameTrace {
+        if (!available) return RenameTrace("LIBRARY", UNAVAILABLE, null, null, null)
+        val values = LongArray(4)
+        val result = traceNoReplace(from.parent.toString().toByteArray(), from.fileName.toString().toByteArray(),
+            to.parent.toString().toByteArray(), to.fileName.toString().toByteArray(), identity, values)
+        return RenameTrace(stages[values[0].toInt()], result, values[1].toInt().takeUnless { it == -2 },
+            values[2].toInt().takeUnless { values[1] == -2L }, values[3].takeIf { it >= 0 })
+    }
+
+    private val stages = listOf("ARGUMENTS", "FROM_PARENT", "TO_PARENT", "SOURCE_OPEN", "SYMBOL",
+        "FROM_IDENTITY", "TO_IDENTITY", "SOURCE_IDENTITY", "SOURCE_ENTRY", "SYSCALL", "DESTINATION_ENTRY", "COMPLETE")
+
+    external fun fileSystemMagic(path: ByteArray): Long
+
+    private external fun traceNoReplace(
+        fromParent: ByteArray, from: ByteArray, toParent: ByteArray, to: ByteArray, identity: LongArray, output: LongArray
+    ): Int
+
     private fun readStamp(path: String, missingAllowed: Boolean): LongArray? {
         val stamp = LongArray(8)
         val errno = statNoFollow(path.toByteArray(), stamp)
@@ -64,3 +76,6 @@ internal object NativeRename {
         fromParent: ByteArray, from: ByteArray, toParent: ByteArray, to: ByteArray, identity: LongArray
     ): Int
 }
+
+internal data class RenameTrace(val stage: String, val result: Int, val syscall: Int?, val errno: Int?, val nanos: Long?)
+internal class DiagnosticStatFailure(val role: String, val errno: Int) : IOException()

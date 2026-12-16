@@ -24,6 +24,9 @@ import com.famicombro.pocketcommander.filesystem.formatFileSize
 import com.famicombro.pocketcommander.filesystem.OperationNode
 import com.famicombro.pocketcommander.filesystem.ObjectAddress
 import com.famicombro.pocketcommander.filesystem.Relation
+import com.famicombro.pocketcommander.filesystem.DirectRenameBenchmark
+import com.famicombro.pocketcommander.filesystem.NativeRenameDiagnostics
+import com.famicombro.pocketcommander.filesystem.RenameDiagnosticVolume
 import com.famicombro.pocketcommander.filesystem.hasImmutableZipSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -177,6 +180,8 @@ internal class BrowserOperations {
     var notice by mutableStateOf<FileOperationNotice?>(null)
         private set
     val progress = MutableStateFlow(OperationProgress())
+    var renameDiagnosticReport by mutableStateOf<String?>(null)
+        private set
     val keepScreenOn: Boolean
         get() = dialog is FileOperationDialog.Running || (dialog as? FileOperationDialog.Name)?.submitting == true
     var confirmFocused by mutableStateOf(true)
@@ -209,6 +214,57 @@ internal class BrowserOperations {
 
     fun interrupt() {
         if ((dialog as? FileOperationDialog.Running)?.interrupt() == true) running?.cancel()
+    }
+
+    fun diagnoseRename(scope: CoroutineScope, volume: RenameDiagnosticVolume, parent: () -> java.nio.file.Path) =
+        runRenameDiagnostic(scope, NativeRenameDiagnostics.scenarios.size.toLong()) { observer, publish ->
+            NativeRenameDiagnostics.run(parent, volume, observer, publish)
+        }
+
+    fun compareRename(scope: CoroutineScope, volume: RenameDiagnosticVolume, stress: Boolean, parent: () -> java.nio.file.Path) =
+        runRenameDiagnostic(scope, DirectRenameBenchmark.size(stress)) { observer, publish ->
+            DirectRenameBenchmark.run(parent, volume, stress, observer, publish)
+        }
+
+    fun compareSafRename(scope: CoroutineScope, resolver: android.content.ContentResolver, tree: android.net.Uri, stress: Boolean) =
+        runRenameDiagnostic(scope, com.famicombro.pocketcommander.filesystem.SafRenameBenchmark.size(stress)) { observer, publish ->
+            com.famicombro.pocketcommander.filesystem.SafRenameBenchmark(resolver, tree).run(stress, observer, publish)
+        }
+
+    private fun runRenameDiagnostic(scope: CoroutineScope, count: Long,
+        run: suspend (ProgressReporter, (String) -> Unit) -> Unit
+    ) {
+        val title = appText(Msg.rename_diagnostics)
+        if (!mutation.tryLock()) {
+            notifyFailure(title, appText(Msg.pc_wait_for_the_other_file_operation))
+            return
+        }
+        notice = null
+        renameDiagnosticReport = null
+        progress.value = OperationProgress()
+        val runningDialog = FileOperationDialog.Running(title)
+        dialog = runningDialog
+        running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val reporter = ProgressReporter(SystemClock::elapsedRealtime, { progress.value = it },
+                onPhase = { runningDialog.phase.value = it })
+            val ticker = reporter.startSampling(scope)
+            var report: String? = null
+            try {
+                reporter.begin(ProgressStage.RENAME_DIAGNOSTICS, ProgressTotals(files = count),
+                    countBased = true)
+                withContext(Dispatchers.IO) {
+                    run(reporter) { report = it }
+                }
+            } catch (_: CancellationException) {
+                // The worker publishes the partial report after cleanup.
+            } finally {
+                ticker.cancel()
+                mutation.unlock()
+                renameDiagnosticReport = report
+                dialog = null
+                if (report != null) notifySuccess(title, appText(Msg.rename_diagnostics_report_ready))
+            }
+        }
     }
 
     fun editName(panel: PanelId, directory: BrowserLocation, source: OperationSource? = null) {
