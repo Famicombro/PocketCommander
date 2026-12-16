@@ -47,7 +47,12 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import com.famicombro.pocketcommander.filesystem.OperationStorage
+import com.famicombro.pocketcommander.filesystem.writePermits
 import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.OperationSource
@@ -273,6 +278,83 @@ internal class ContextDirectoryAccess(private val probe: suspend (BrowserLocatio
 
     suspend fun canWrite(location: BrowserLocation?): Boolean =
         location != null && checked.getOrPut(location) { probe(location) }
+}
+
+internal fun canOfferContextWrite(location: BrowserLocation?): Boolean = when (location) {
+    is BrowserLocation.Private, is BrowserLocation.Saf -> true
+    is BrowserLocation.Shared -> !location.volume.readOnly
+    is BrowserLocation.Adb -> writePermits.canWriteIn(location.mode, location.parts)
+    else -> false
+}
+
+internal suspend fun probeContextAccess(
+    storage: OperationStorage, initial: ContextMenuState, items: List<OperationSource>,
+    target: BrowserLocation?, oppositeLocation: BrowserLocation?, hasBuffer: Boolean,
+    publish: (ContextAccess) -> Boolean
+) {
+    val knownCreate = target is BrowserLocation.Adb && canOfferContextWrite(target)
+    val ready = ContextAccess(create = knownCreate, paste = knownCreate && hasBuffer)
+    if (!publish(ready)) return
+    val directories = ContextDirectoryAccess { location ->
+        contextProbe { canOfferContextWrite(location) && storage.canCreateIn(location) }
+    }
+    val create = withContext(Dispatchers.IO) {
+        target is BrowserLocation.Adb && knownCreate ||
+            target !is BrowserLocation.Adb && directories.canWrite(target)
+    }
+    val destinationAccess = ready.copy(create = create, paste = hasBuffer && create)
+    if (!publish(destinationAccess)) return
+    val quick = withContext(Dispatchers.IO) {
+        items.isNotEmpty() && !initial.insideArchive && if (oppositeLocation == target) {
+            create
+        } else {
+            directories.canWrite(oppositeLocation)
+        }
+    }
+    val transferAccess = destinationAccess.copy(quick = quick)
+    if (!publish(transferAccess)) return
+    val available = withContext(Dispatchers.IO) {
+        val delete = items.isNotEmpty() && !initial.insideArchive &&
+            contextProbe { storage.canRemoveSources(items) }
+        val rename = initial.canRename && delete && items.singleOrNull()?.let { source ->
+            if (source.parent == target) create else directories.canWrite(source.parent)
+        } == true
+        transferAccess.copy(delete = delete, rename = rename,
+            quickMove = quick && delete && items.any { it.parent != oppositeLocation })
+    }
+    publish(available)
+}
+
+internal suspend fun canDispatchContext(
+    storage: OperationStorage, choice: ContextInvocation, destination: BrowserLocation?,
+    items: List<OperationSource>, hasBuffer: Boolean
+): Boolean {
+    return withContext(Dispatchers.IO) {
+        contextProbe {
+            when {
+                choice.quick -> destination != null && storage.canPasteIn(destination) &&
+                    (choice.command != ContextCommand.MOVE || (items.any { it.parent != destination } &&
+                        storage.canRemoveSources(items)))
+                choice.command == ContextCommand.PASTE -> hasBuffer && destination != null &&
+                    storage.canPasteIn(destination)
+                choice.command == ContextCommand.CREATE_FOLDER || choice.command == ContextCommand.ZIP_CREATE ->
+                    destination != null && storage.canCreateIn(destination)
+                choice.command == ContextCommand.RENAME -> items.size == 1 &&
+                    storage.canCreateIn(items.single().parent) && storage.canRemoveSources(items)
+                choice.command == ContextCommand.MOVE || choice.command == ContextCommand.DELETE ->
+                    storage.canRemoveSources(items)
+                else -> true
+            }
+        }
+    }
+}
+
+private suspend fun contextProbe(check: suspend () -> Boolean): Boolean = try {
+    check()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    false
 }
 
 internal data class ContextMenuResult(val menu: ContextMenuState?, val invocation: ContextInvocation? = null)

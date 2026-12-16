@@ -24,6 +24,54 @@ class BrowserViewModelTest {
     private fun item(id: String) = FileItem(LocalResource(id, id, true, null, null, null))
 
     @Test
+    fun launchPreferencesPersistAndTheFirstAccessPromptRunsOnce() = runBlocking {
+        var checked = false
+        val preferences = object : BrowserLaunchSettings {
+            override var showIconLabels = false
+            override var verifyExtractedFiles = true
+            override fun markFirstAccessCheck(): Boolean {
+                if (checked) return false
+                checked = true
+                return true
+            }
+        }
+        fun browser() = BrowserViewModel(
+            readDirectory = { Result.success(emptyList()) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this,
+            launchSettings = preferences
+        )
+        val original = browser()
+        assertTrue(original.shouldPromptOnFirstAccess(SharedAccessStatus.PERMISSION_REQUIRED))
+        original.toggleIconLabels()
+        original.toggleVerifyExtractedFiles()
+        val recreated = browser()
+        assertTrue(recreated.showIconLabels.value)
+        assertFalse(recreated.verifyExtractedFiles.value)
+        assertFalse(recreated.shouldPromptOnFirstAccess(SharedAccessStatus.PERMISSION_REQUIRED))
+    }
+
+    @Test
+    fun selectedSafTreeOpensOnlyInTheRequestedPanel() = runBlocking {
+        val browser = BrowserViewModel(
+            readDirectory = { Result.success(emptyList()) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this
+        )
+        val originalFirst = browser.state.value.first
+        assertFalse(browser.acceptSafSelection(second, null))
+        assertNull(browser.state.value.second.location)
+        val tree = BrowserLocation.Saf("content://test/tree/primary%3ADownload", "primary:Download")
+        assertTrue(browser.acceptSafSelection(second, tree))
+        assertEquals(tree, browser.state.value.second.location)
+        assertSame(originalFirst, browser.state.value.first)
+    }
+
+    @Test
     fun scrollSamplesStayOutOfReactiveStateAndHistoryKeepsLatestUnsettledPosition() = runBlocking {
         val root = BrowserLocation.Private()
         val child = BrowserLocation.Private(listOf("child"))

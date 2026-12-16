@@ -5,7 +5,6 @@ import com.famicombro.pocketcommander.appText
 import com.famicombro.pocketcommander.AppLanguage
 import com.famicombro.pocketcommander.AppLanguageSettings
 
-import android.Manifest
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
@@ -28,14 +27,8 @@ import android.content.IntentFilter
 import android.widget.Toast
 import android.os.Build
 import android.os.SystemClock
-import android.provider.DocumentsContract
-import com.famicombro.pocketcommander.filesystem.Grant
 import com.famicombro.pocketcommander.filesystem.writePermits
 import com.famicombro.pocketcommander.filesystem.TREE_MODES
-import com.famicombro.pocketcommander.filesystem.liveTreeModes
-import com.famicombro.pocketcommander.filesystem.persistTreeGrant
-import com.famicombro.pocketcommander.filesystem.treeGrant
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -81,14 +74,9 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
-import androidx.core.content.edit
 import androidx.core.content.ContextCompat
-import android.content.pm.PackageManager
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.ConflictChoice
-import com.famicombro.pocketcommander.filesystem.apkPermissionSettingsIntent
-import com.famicombro.pocketcommander.filesystem.installIntent
-import com.famicombro.pocketcommander.filesystem.isApkFile
 import com.famicombro.pocketcommander.filesystem.isZip
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.filesystem.RenameDiagnosticVolume
@@ -103,10 +91,9 @@ import com.famicombro.pocketcommander.filesystem.RootStatus
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.mutableLongStateOf
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @Composable
 internal fun FileManagerScreen(
@@ -155,9 +142,7 @@ internal fun FileManagerScreen(
                 browser.backFromZipDestination(request)
             }, onChooseDestination = { folder ->
                 input.stopRepeating()
-                val verify = context.getSharedPreferences("browser_launch", Context.MODE_PRIVATE)
-                    .getBoolean(VERIFY_EXTRACTED_FILES, true)
-                browser.confirmZipDestination(request, storage, folder, verify)
+                browser.confirmZipDestination(request, storage, folder, browser.verifyExtractedFiles.value)
             })
         }
     }
@@ -202,9 +187,8 @@ private fun FileExplorerContent(
     var pickerPanel by rememberSaveable { mutableStateOf<String?>(null) }
     var requestedLegacyPermission by rememberSaveable { mutableStateOf(false) }
     var sourceError by remember { mutableStateOf<Int?>(null) }
-    val launchPreferences = remember(context) { context.getSharedPreferences("browser_launch", Context.MODE_PRIVATE) }
-    var showIconLabels by remember { mutableStateOf(launchPreferences.getBoolean("toolbar_labels", false)) }
-    var verifyExtractedFiles by remember { mutableStateOf(launchPreferences.getBoolean(VERIFY_EXTRACTED_FILES, true)) }
+    val showIconLabels by browser.showIconLabels.collectAsState()
+    val verifyExtractedFiles by browser.verifyExtractedFiles.collectAsState()
     var twoPanelsVisible by remember { mutableStateOf(false) }
     val searchSession = browser.search.session
     val zipDestination = browser.zipDestination
@@ -215,46 +199,19 @@ private fun FileExplorerContent(
         val panel = pickerPanel?.let(PanelId::valueOf)
         pickerPanel = null
         if (result.resultCode == android.app.Activity.RESULT_OK && panel != null && !practice) {
-            val data = result.data
-            val uri = data?.data
             operationScope.launch {
-                val location = try {
-                    withContext(Dispatchers.IO) {
-                        if (uri == null || uri.scheme != "content" || uri.authority.isNullOrEmpty() ||
-                            !DocumentsContract.isTreeUri(uri)) return@withContext null
-                        val root = DocumentsContract.getTreeDocumentId(uri)
-                        val grant = treeGrant(context.liveTreeModes(uri))
-                        if (grant == Grant.NONE || choosingFolder && grant != Grant.READ_WRITE) return@withContext null
-                        context.persistTreeGrant(uri, data.flags)
-                        BrowserLocation.Saf(uri.toString(), root)
-                    }
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
+                val location = access.selectedTree(result.data, requireWrite = choosingFolder)
+                if (!browser.acceptSafSelection(panel, location)) {
+                    sourceError = R.string.browser_saf_error
                 }
-                if (location != null) {
-                    val current = browser.state.value.panel(panel)
-                    val requested = current.location?.sharedOrigin()
-                    if (requested != null && current.status != ReadStatus.READY && location.covers(requested)) {
-                        browser.refresh(panel)
-                    } else browser.navigate(panel, location)
-                }
-                else sourceError = R.string.browser_saf_error
             }
         }
     }
 
-    fun writableDestination(panel: BrowserPanelChrome): BrowserLocation? {
-        if (panel.status != ReadStatus.READY) return null
-        val folder = panel.location.zipWritableLocation()
-        if (folder is BrowserLocation.Saf && context.checkUriPermission(
-                android.net.Uri.parse(folder.treeUri), android.os.Process.myPid(), android.os.Process.myUid(),
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            ) != PackageManager.PERMISSION_GRANTED
-        ) return null
-        return folder
-    }
+    fun writableDestination(panel: BrowserPanelChrome): BrowserLocation? =
+        panel.location.zipWritableLocation()?.takeIf {
+            panel.status == ReadStatus.READY && access.hasDestinationWriteAccess(it)
+        }
 
     fun chooseCurrentDestination() {
         writableDestination(BrowserPanelChrome.from(browser.state.value.let { it.panel(it.active) }))?.let { onChooseDestination?.invoke(it) }
@@ -273,61 +230,22 @@ private fun FileExplorerContent(
         browser.checkSources(openGrantedRoot = true)
     }
     val apkSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        val request = operations.dialog as? FileOperationDialog.InstallApk
-        if (request?.stage == ApkInstallStage.SETTINGS) {
-            val allowed = context.packageManager.canRequestPackageInstalls()
-            request.settingsReturned(allowed)
-            if (!allowed) {
-                operations.close()
-                operations.notifyFailure(appText(Msg.pc_install_apk), appText(Msg.pc_android_denied_installation_from_pocket_commander))
-            }
-        }
+        operations.apkSettingsReturned(context)
+    }
+
+    fun launchFileIntent(intent: Intent) {
+        if (launchExternal != null) launchExternal(intent) else activityContext.startActivity(intent)
     }
 
     fun advanceApkInstall(request: FileOperationDialog.InstallApk) {
-        if (operations.dialog !== request) return
-        if (request.openSettings()) {
-            try {
-                apkSettings.launch(apkPermissionSettingsIntent(context))
-            } catch (_: ActivityNotFoundException) {
-                operations.close()
-                operations.notifyFailure(appText(Msg.pc_install_apk), appText(Msg.pc_install_permission_settings_are_unavailable_on))
-            } catch (_: SecurityException) {
-                operations.close()
-                operations.notifyFailure(appText(Msg.pc_install_apk), appText(Msg.pc_android_blocked_access_to_installation_settings))
-            }
-        } else {
-            request.continueInstall()
-        }
+        operations.advanceApkInstall(context, request) { apkSettings.launch(it) }
     }
 
     val apkRequest = operations.dialog as? FileOperationDialog.InstallApk
     LaunchedEffect(apkRequest, apkRequest?.stage) {
-        if (apkRequest?.stage != ApkInstallStage.PREPARING) return@LaunchedEffect
-        try {
-            if (!context.packageManager.canRequestPackageInstalls()) {
-                apkRequest.requirePermission()
-                return@LaunchedEffect
-            }
-            val intent = withContext(Dispatchers.IO) {
-                operationStorage.openTarget(apkRequest.source, forInstallation = true).installIntent(context)
-            }
-            if (operations.dialog !== apkRequest || input.mode != InputMode.BROWSER) return@LaunchedEffect
-            if (!context.packageManager.canRequestPackageInstalls()) {
-                apkRequest.requirePermission()
-                return@LaunchedEffect
-            }
-            if (launchExternal != null) launchExternal(intent) else activityContext.startActivity(intent)
-            operations.close()
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: ActivityNotFoundException) {
-            operations.close()
-            operations.notifyFailure(appText(Msg.pc_install_apk), appText(Msg.pc_android_package_installer_unavailable))
-        } catch (_: Exception) {
-            operations.close()
-            operations.notifyFailure(appText(Msg.pc_install_apk), appText(Msg.pc_apk_changed_unavailable_or_access_denied))
-        }
+        if (apkRequest != null) operations.prepareApkInstall(
+            context, operationStorage, apkRequest, { input.mode == InputMode.BROWSER }, ::launchFileIntent
+        )
     }
 
     LaunchedEffect(browser, practice) { if (!practice) browser.checkSources() }
@@ -337,14 +255,14 @@ private fun FileExplorerContent(
         sourceError = null
         if (openRoot) browser.expectSharedAccess(panel)
         try {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && !requestedLegacyPermission) {
-                permission.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
+            val legacyRequest = access.legacyPermissionRequest(requestedLegacyPermission)
+            if (legacyRequest != null) {
+                permission.launch(legacyRequest)
             } else {
                 try {
                     settings.launch(access.settingsIntent())
                 } catch (e: ActivityNotFoundException) {
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) throw e
-                    settings.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    settings.launch(access.fallbackSettingsIntent() ?: throw e)
                 }
             }
         } catch (_: ActivityNotFoundException) {
@@ -461,13 +379,10 @@ private fun FileExplorerContent(
     LaunchedEffect(practice, state.access) {
         val status = state.access ?: return@LaunchedEffect
         if (practice || choosingFolder) return@LaunchedEffect
-        if (!launchPreferences.getBoolean("first_access_checked", false)) {
-            launchPreferences.edit { putBoolean("first_access_checked", true) }
-            if (status == SharedAccessStatus.PERMISSION_REQUIRED) {
-                input.stopRepeating()
-                browser.endSelectionHold()
-                permissionPrompt = true
-            }
+        if (browser.shouldPromptOnFirstAccess(status)) {
+            input.stopRepeating()
+            browser.endSelectionHold()
+            permissionPrompt = true
         } else if (status != SharedAccessStatus.PERMISSION_REQUIRED) {
             permissionPrompt = false
         }
@@ -627,13 +542,6 @@ private fun FileExplorerContent(
         restoreBrowserFocus = true
     }
 
-    fun canOfferContextWrite(location: BrowserLocation?): Boolean = when (location) {
-        is BrowserLocation.Private, is BrowserLocation.Saf -> true
-        is BrowserLocation.Shared -> !location.volume.readOnly
-        is BrowserLocation.Adb -> writePermits.canWriteIn(location.mode, location.parts)
-        else -> false
-    }
-
     fun openSearchContext(results: SearchSession.Results, target: SearchMatch? = null) {
         if (contextMenu != null || operations.dialog != null) return
         target?.let(results::pointTo)
@@ -715,29 +623,10 @@ private fun FileExplorerContent(
 
     fun openExternal(source: OperationSource, chooser: Boolean) {
         if (practice) return
-        if (source.item.isApkFile() && source.parent !is BrowserLocation.Adb) {
-            operations.requestApkInstall(source, context.packageManager.canRequestPackageInstalls())
-            return
-        }
-        operationScope.launch {
-            try {
-                val intent = withContext(Dispatchers.IO) {
-                    val view = operationStorage.openTarget(source).viewIntent()
-                    if (chooser && launchExternal == null &&
-                        context.packageManager.queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY).isEmpty()
-                    ) throw ActivityNotFoundException()
-                    if (chooser) Intent.createChooser(view, resources.getString(R.string.context_open_with)) else view
-                }
-                if (input.mode == InputMode.BROWSER) {
-                    if (launchExternal != null) launchExternal(intent) else activityContext.startActivity(intent)
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: ActivityNotFoundException) {
-                operations.notifyFailure(appText(Msg.pc_open_file), appText(Msg.pc_no_compatible_app_found))
-            } catch (_: Exception) {
-                operations.notifyFailure(appText(Msg.pc_open_file), appText(Msg.pc_file_unavailable_or_access_denied_by))
-            }
+        operationScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            operations.openExternal(context, operationStorage, source, chooser,
+                checkHandler = launchExternal == null, chooserTitle = resources.getString(R.string.context_open_with),
+                canLaunch = { input.mode == InputMode.BROWSER }, launch = ::launchFileIntent)
         }
     }
 
@@ -890,37 +779,7 @@ private fun FileExplorerContent(
             return true
         }
 
-        val knownCreate = target is BrowserLocation.Adb && canOfferContextWrite(target)
-        val ready = ContextAccess(create = knownCreate, paste = knownCreate && currentBuffer != null)
-        if (!publish(ready)) return@LaunchedEffect
-        val directories = ContextDirectoryAccess { location ->
-            contextProbe { canOfferContextWrite(location) && operationStorage.canCreateIn(location) }
-        }
-        val create = withContext(Dispatchers.IO) {
-            target is BrowserLocation.Adb && knownCreate ||
-                target !is BrowserLocation.Adb && directories.canWrite(target)
-        }
-        val destinationAccess = ready.copy(create = create, paste = currentBuffer != null && create)
-        if (!publish(destinationAccess)) return@LaunchedEffect
-        val quick = withContext(Dispatchers.IO) {
-            items.isNotEmpty() && !initial.insideArchive && if (oppositeLocation == target) {
-                create
-            } else {
-                directories.canWrite(oppositeLocation)
-            }
-        }
-        val transferAccess = destinationAccess.copy(quick = quick)
-        if (!publish(transferAccess)) return@LaunchedEffect
-        val available = withContext(Dispatchers.IO) {
-            val delete = items.isNotEmpty() && !initial.insideArchive &&
-                contextProbe { operationStorage.canRemoveSources(items) }
-            val rename = initial.canRename && delete && items.singleOrNull()?.let { source ->
-                if (source.parent == target) create else directories.canWrite(source.parent)
-            } == true
-            transferAccess.copy(delete = delete, rename = rename,
-                quickMove = quick && delete && items.any { it.parent != oppositeLocation })
-        }
-        publish(available)
+        probeContextAccess(operationStorage, initial, items, target, oppositeLocation, currentBuffer != null, ::publish)
     }
 
     fun dispatchContext(result: ContextMenuResult) {
@@ -1059,24 +918,7 @@ private fun FileExplorerContent(
         val location = browser.state.value.panel(contextPanel).location
         val search = browser.search.session
         contextDispatch = operationScope.launch {
-            val allowed = withContext(Dispatchers.IO) {
-                contextProbe {
-                    when {
-                        choice.quick -> destination != null && operationStorage.canPasteIn(destination) &&
-                            (choice.command != ContextCommand.MOVE || (items.any { it.parent != destination } &&
-                                operationStorage.canRemoveSources(items)))
-                        choice.command == ContextCommand.PASTE -> buffer != null && destination != null &&
-                            operationStorage.canPasteIn(destination)
-                        choice.command == ContextCommand.CREATE_FOLDER || choice.command == ContextCommand.ZIP_CREATE ->
-                            destination != null && operationStorage.canCreateIn(destination)
-                        choice.command == ContextCommand.RENAME -> items.size == 1 &&
-                            operationStorage.canCreateIn(items.single().parent) && operationStorage.canRemoveSources(items)
-                        choice.command == ContextCommand.MOVE || choice.command == ContextCommand.DELETE ->
-                            operationStorage.canRemoveSources(items)
-                        else -> true
-                    }
-                }
-            }
+            val allowed = canDispatchContext(operationStorage, choice, destination, items, buffer != null)
             val latest = contextMenu
             if (latest?.session != current.session || latest.archiveSubmenu != current.archiveSubmenu ||
                 operations.dialog != null || browser.search.session !== search ||
@@ -1326,8 +1168,7 @@ private fun FileExplorerContent(
                 }
             ) + if (choosingFolder) emptyList() else listOf(
                 MenuChoice(R.string.browser_toolbar_labels, selected = showIconLabels, toggle = true) {
-                    showIconLabels = !showIconLabels
-                    launchPreferences.edit { putBoolean("toolbar_labels", showIconLabels) }
+                    browser.toggleIconLabels()
                 },
                 MenuChoice(R.string.browser_show_hidden, selected = snapshot.showHiddenFiles, toggle = true) {
                     input.cancelSelectionTimer()
@@ -1389,8 +1230,7 @@ private fun FileExplorerContent(
                         show(MenuPage.EXTENDED, nested = true)
                     })
                     if (!choosingFolder || snapshot.access == SharedAccessStatus.PERMISSION_REQUIRED ||
-                        (Build.VERSION.SDK_INT < 30 && snapshot.access == SharedAccessStatus.ALLOWED &&
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED))
+                        access.legacyWriteMissing(snapshot.access))
                         add(MenuChoice(R.string.browser_other) { show(MenuPage.OTHER, nested = true) })
                 }
             }
@@ -1404,12 +1244,10 @@ private fun FileExplorerContent(
                 if (!choosingFolder) add(MenuChoice(R.string.home_startup) { show(MenuPage.STARTUP, nested = true) })
                 if (!choosingFolder) add(MenuChoice(R.string.zip_verify_extracted, selected = verifyExtractedFiles,
                     toggle = true, detail = R.string.zip_verify_extracted_description) {
-                    verifyExtractedFiles = !verifyExtractedFiles
-                    launchPreferences.edit { putBoolean(VERIFY_EXTRACTED_FILES, verifyExtractedFiles) }
+                    browser.toggleVerifyExtractedFiles()
                 })
                 if (snapshot.access == SharedAccessStatus.PERMISSION_REQUIRED ||
-                    (Build.VERSION.SDK_INT < 30 && snapshot.access == SharedAccessStatus.ALLOWED &&
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
+                    access.legacyWriteMissing(snapshot.access)
                 ) add(MenuChoice(R.string.allow_shared_storage) {
                     val panel = settingsPanel ?: active
                     show(null)
@@ -2414,7 +2252,6 @@ private fun browserMenuIcon(title: Int): Int = when (title) {
     else -> R.drawable.ic_context_info
 }
 
-private const val VERIFY_EXTRACTED_FILES = "verify_extracted_files"
 
 private class FavoriteNameDraft(val target: FavoriteTarget, name: String) {
     var value by mutableStateOf(TextFieldValue(name, TextRange(0, name.length)))
@@ -2484,11 +2321,3 @@ private fun AdbStatus.description(root: Boolean = false) = when (this) {
 
 private val contextWriteCommands = setOf(ContextCommand.PASTE, ContextCommand.CREATE_FOLDER,
     ContextCommand.ZIP_CREATE, ContextCommand.RENAME, ContextCommand.MOVE, ContextCommand.DELETE)
-
-private suspend fun contextProbe(check: suspend () -> Boolean): Boolean = try {
-    check()
-} catch (cancelled: CancellationException) {
-    throw cancelled
-} catch (_: Exception) {
-    false
-}

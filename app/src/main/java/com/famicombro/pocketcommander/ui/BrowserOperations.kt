@@ -4,7 +4,14 @@ import com.famicombro.pocketcommander.R.string as Msg
 import com.famicombro.pocketcommander.appText
 import com.famicombro.pocketcommander.workerError
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.SystemClock
+import com.famicombro.pocketcommander.filesystem.apkPermissionSettingsIntent
+import com.famicombro.pocketcommander.filesystem.installIntent
+import com.famicombro.pocketcommander.filesystem.isApkFile
 import android.util.Log
 
 import androidx.compose.runtime.getValue
@@ -279,6 +286,90 @@ internal class BrowserOperations {
         if (dialog == null) {
             confirmFocused = false
             dialog = FileOperationDialog.InstallApk(source, allowed)
+        }
+    }
+
+    fun apkSettingsReturned(context: Context) {
+        val request = dialog as? FileOperationDialog.InstallApk ?: return
+        if (request.stage != ApkInstallStage.SETTINGS) return
+        val allowed = context.packageManager.canRequestPackageInstalls()
+        request.settingsReturned(allowed)
+        if (!allowed) failApk(request, Msg.pc_android_denied_installation_from_pocket_commander)
+    }
+
+    fun advanceApkInstall(context: Context, request: FileOperationDialog.InstallApk, launchSettings: (Intent) -> Unit) {
+        if (dialog !== request) return
+        if (!request.openSettings()) {
+            request.continueInstall()
+            return
+        }
+        try {
+            launchSettings(apkPermissionSettingsIntent(context))
+        } catch (_: ActivityNotFoundException) {
+            failApk(request, Msg.pc_install_permission_settings_are_unavailable_on)
+        } catch (_: SecurityException) {
+            failApk(request, Msg.pc_android_blocked_access_to_installation_settings)
+        }
+    }
+
+    suspend fun prepareApkInstall(
+        context: Context, storage: OperationStorage, request: FileOperationDialog.InstallApk,
+        canLaunch: () -> Boolean, launch: (Intent) -> Unit
+    ) {
+        if (dialog !== request || request.stage != ApkInstallStage.PREPARING) return
+        try {
+            if (!context.packageManager.canRequestPackageInstalls()) {
+                request.requirePermission()
+                return
+            }
+            val intent = withContext(Dispatchers.IO) {
+                storage.openTarget(request.source, forInstallation = true).installIntent(context)
+            }
+            if (dialog !== request || !canLaunch()) return
+            if (!context.packageManager.canRequestPackageInstalls()) {
+                request.requirePermission()
+                return
+            }
+            launch(intent)
+            close()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: ActivityNotFoundException) {
+            failApk(request, Msg.pc_android_package_installer_unavailable)
+        } catch (_: Exception) {
+            failApk(request, Msg.pc_apk_changed_unavailable_or_access_denied)
+        }
+    }
+
+    private fun failApk(request: FileOperationDialog.InstallApk, message: Int) {
+        if (dialog !== request) return
+        close()
+        notifyFailure(appText(Msg.pc_install_apk), appText(message))
+    }
+
+    suspend fun openExternal(
+        context: Context, storage: OperationStorage, source: OperationSource, chooser: Boolean,
+        checkHandler: Boolean, chooserTitle: String, canLaunch: () -> Boolean, launch: (Intent) -> Unit
+    ) {
+        if (source.item.isApkFile() && source.parent !is BrowserLocation.Adb) {
+            requestApkInstall(source, context.packageManager.canRequestPackageInstalls())
+            return
+        }
+        try {
+            val intent = withContext(Dispatchers.IO) {
+                val view = storage.openTarget(source).viewIntent()
+                if (chooser && checkHandler &&
+                    context.packageManager.queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY).isEmpty()
+                ) throw ActivityNotFoundException()
+                if (chooser) Intent.createChooser(view, chooserTitle) else view
+            }
+            if (canLaunch()) launch(intent)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: ActivityNotFoundException) {
+            notifyFailure(appText(Msg.pc_open_file), appText(Msg.pc_no_compatible_app_found))
+        } catch (_: Exception) {
+            notifyFailure(appText(Msg.pc_open_file), appText(Msg.pc_file_unavailable_or_access_denied_by))
         }
     }
 

@@ -7,8 +7,12 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Process
 import android.os.storage.StorageManager
+import android.provider.DocumentsContract
 import android.provider.Settings
+import com.famicombro.pocketcommander.ui.BrowserLocation
+import kotlinx.coroutines.CancellationException
 import com.famicombro.pocketcommander.R
 import java.io.File
 import java.io.IOException
@@ -42,6 +46,43 @@ internal class SharedStorageAccess(private val context: Context) {
             PackageManager.PERMISSION_GRANTED -> SharedAccessStatus.ALLOWED
         else -> SharedAccessStatus.PERMISSION_REQUIRED
     }
+
+    suspend fun selectedTree(result: Intent?, requireWrite: Boolean): BrowserLocation.Saf? =
+        withContext(Dispatchers.IO) {
+            val uri = result?.data ?: return@withContext null
+            try {
+                if (uri.scheme != "content" || uri.authority.isNullOrEmpty() ||
+                    !DocumentsContract.isTreeUri(uri)) return@withContext null
+                val root = DocumentsContract.getTreeDocumentId(uri)
+                val grant = treeGrant(context.liveTreeModes(uri))
+                if (grant == Grant.NONE || requireWrite && grant != Grant.READ_WRITE) return@withContext null
+                context.persistTreeGrant(uri, result.flags)
+                BrowserLocation.Saf(uri.toString(), root)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    fun hasDestinationWriteAccess(location: BrowserLocation): Boolean =
+        location !is BrowserLocation.Saf ||
+            context.checkUriPermission(
+                Uri.parse(location.treeUri), Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            ) == PackageManager.PERMISSION_GRANTED
+
+    fun legacyWriteMissing(status: SharedAccessStatus?): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R && status == SharedAccessStatus.ALLOWED &&
+            context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+
+    fun legacyPermissionRequest(alreadyRequested: Boolean): Array<String>? =
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && !alreadyRequested)
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        else null
+
+    fun fallbackSettingsIntent(): Intent? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+        else null
 
     fun settingsIntent(): Intent {
         val packageUri = Uri.fromParts("package", context.packageName, null)

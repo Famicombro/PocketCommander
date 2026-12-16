@@ -5,7 +5,7 @@ import androidx.core.content.edit
 
 internal enum class StartupDestination { HOME, LAST_DIRECTORIES }
 
-internal interface BrowserStartup {
+internal interface BrowserStartup : BrowserLaunchSettings {
     var destination: StartupDestination
     var showHiddenFiles: Boolean
         get() = false
@@ -20,8 +20,34 @@ internal interface BrowserStartup {
     fun rememberDirectory(panel: PanelId, target: FavoriteTarget)
 }
 
+internal interface BrowserLaunchSettings {
+    var showIconLabels: Boolean
+        get() = false
+        set(_) {}
+    var verifyExtractedFiles: Boolean
+        get() = true
+        set(_) {}
+    fun markFirstAccessCheck(): Boolean = false
+}
+
 internal class BrowserStartupPreferences(context: Context) : BrowserStartup {
     private val preferences = context.applicationContext.getSharedPreferences("browser_startup", Context.MODE_PRIVATE)
+
+    private val launchPreferences = context.applicationContext.getSharedPreferences("browser_launch", Context.MODE_PRIVATE)
+
+    override var showIconLabels: Boolean
+        get() = launchPreferences.getBoolean("toolbar_labels", false)
+        set(value) { launchPreferences.edit { putBoolean("toolbar_labels", value) } }
+
+    override var verifyExtractedFiles: Boolean
+        get() = launchPreferences.getBoolean("verify_extracted_files", true)
+        set(value) { launchPreferences.edit { putBoolean("verify_extracted_files", value) } }
+
+    override fun markFirstAccessCheck(): Boolean {
+        if (launchPreferences.getBoolean("first_access_checked", false)) return false
+        launchPreferences.edit { putBoolean("first_access_checked", true) }
+        return true
+    }
 
     override var destination: StartupDestination
         get() = StartupDestination.entries.firstOrNull { it.name == preferences.getString("destination", null) }

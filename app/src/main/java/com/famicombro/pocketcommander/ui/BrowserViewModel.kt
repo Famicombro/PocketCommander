@@ -39,7 +39,8 @@ internal class BrowserViewModel(
     private val sortPreferences: PanelSortPreferences? = null,
     private val readSearchDirectory: suspend (BrowserLocation) -> Result<List<FileItem>> = readDirectory,
     private val startup: BrowserStartup? = null,
-    private val listDispatcher: CoroutineDispatcher = Dispatchers.Default
+    private val listDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val launchSettings: BrowserLaunchSettings? = startup
 ) : ViewModel() {
     private val scope get() = testScope ?: viewModelScope
     private val mutableState = MutableStateFlow(BrowserState(
@@ -51,6 +52,36 @@ internal class BrowserViewModel(
     val state = mutableState.asStateFlow()
     private val mutableStartupDestination = MutableStateFlow(startup?.destination ?: StartupDestination.HOME)
     val startupDestination = mutableStartupDestination.asStateFlow()
+
+    private val mutableIconLabels = MutableStateFlow(launchSettings?.showIconLabels ?: false)
+    val showIconLabels = mutableIconLabels.asStateFlow()
+    private val mutableVerifyExtracted = MutableStateFlow(launchSettings?.verifyExtractedFiles ?: true)
+    val verifyExtractedFiles = mutableVerifyExtracted.asStateFlow()
+
+    fun toggleIconLabels() {
+        val value = !mutableIconLabels.value
+        launchSettings?.showIconLabels = value
+        mutableIconLabels.value = value
+    }
+
+    fun toggleVerifyExtractedFiles() {
+        val value = !mutableVerifyExtracted.value
+        launchSettings?.verifyExtractedFiles = value
+        mutableVerifyExtracted.value = value
+    }
+
+    fun shouldPromptOnFirstAccess(status: SharedAccessStatus): Boolean =
+        launchSettings?.markFirstAccessCheck() == true && status == SharedAccessStatus.PERMISSION_REQUIRED
+
+    fun acceptSafSelection(id: PanelId, location: BrowserLocation.Saf?): Boolean {
+        if (location == null) return false
+        val current = state.value.panel(id)
+        val requested = current.location?.sharedOrigin()
+        if (requested != null && current.status != ReadStatus.READY && location.covers(requested)) {
+            refresh(id)
+        } else navigate(id, location)
+        return true
+    }
 
     private var savedAppearance = startup?.panelAppearance ?: PanelAppearance()
     private val mutableAppearance = MutableStateFlow(savedAppearance)
@@ -157,7 +188,8 @@ internal class BrowserViewModel(
             discoverVolumes = discoverVolumes,
             checkAccess = checkAccess,
             hasSafAccess = hasSafAccess,
-            testScope = pickerScope
+            testScope = pickerScope,
+            launchSettings = launchSettings
         ).also { picker ->
             picker.mutableAppearance.value = appearance.value
             picker.mutableState.value = snapshot.copy(
