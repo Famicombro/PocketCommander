@@ -290,3 +290,26 @@ internal data class BrowserState(
     fun withPanel(id: PanelId, panel: PanelState): BrowserState =
         if (id == PanelId.FIRST) copy(first = panel) else copy(second = panel)
 }
+
+internal data class BrowserPanelChrome(
+    val location: BrowserLocation?, val status: ReadStatus, val sort: PanelSort, val hasHistory: Boolean
+) {
+    companion object {
+        fun from(panel: PanelState) = BrowserPanelChrome(panel.location, panel.status, panel.sort, panel.history.isNotEmpty())
+    }
+}
+
+internal data class BrowserChrome(
+    val first: BrowserPanelChrome, val second: BrowserPanelChrome,
+    val active: PanelId, val mode: DisplayMode, val access: SharedAccessStatus?,
+    val volumes: List<SharedVolume>, val volumeStatus: ReadStatus,
+    val showHiddenFiles: Boolean, val showDates: Boolean
+) {
+    fun panel(id: PanelId) = if (id == PanelId.FIRST) first else second
+
+    companion object {
+        fun from(state: BrowserState) = BrowserChrome(BrowserPanelChrome.from(state.first),
+            BrowserPanelChrome.from(state.second), state.active, state.mode, state.access, state.volumes,
+            state.volumeStatus, state.showHiddenFiles, state.showDates)
+    }
+}

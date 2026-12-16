@@ -77,6 +77,8 @@ internal fun panelColor(id: PanelId): Color =
 internal fun FilePanel(
     id: PanelId,
     state: PanelState,
+    cursor: State<String?>,
+    pageDirection: (String?) -> Int,
     active: Boolean,
     dual: Boolean,
     panelSwitch: State<Float>,
@@ -119,8 +121,8 @@ internal fun FilePanel(
     Column(
         modifier.fillMaxHeight().pocketEnter(PocketMotion.Screen, location == BrowserLocation.Home, animateInitial = false)
             .filePanelOutline(id, active, dual, panelSwitch)
-            .padding(6.dp)
             .then(if (dual) Modifier else Modifier.pocketPanelSlide(id, panelSwitch))
+            .padding(6.dp)
     ) {
         val heading = if (selectionEnabled && status == ReadStatus.READY && state.selectedIds.isNotEmpty()) {
             key(id, location) {
@@ -169,7 +171,7 @@ internal fun FilePanel(
             return
         }
 
-        key(location, state.request) {
+        WithPanelCursor(location, state.request, cursor) { cursorId ->
             val position = remember { initialPosition() }
             val restoredIndex = remember(entries) { entries.cursorIndex(position?.firstVisibleId) }
             val listState = rememberLazyListState(
@@ -178,17 +180,18 @@ internal fun FilePanel(
             )
             val activeNow by rememberUpdatedState(active && !inputBlocked)
             LaunchedEffect(inputBlocked) { if (inputBlocked) listState.stopScroll() }
-            val cursorNow by rememberUpdatedState(state.cursorId)
+            val cursorNow by rememberUpdatedState(cursorId)
             val keepCursorVisible by rememberUpdatedState(onKeepCursorVisible)
             val userScroll by rememberUpdatedState(onUserScroll)
             val reportPosition by rememberUpdatedState(onPosition)
             val reportVisibleCount by rememberUpdatedState(onVisibleCount)
             val groups = state.groups
             var touchAnchor by remember(groups) { mutableStateOf<String?>(null) }
-            val index = entries.cursorIndex(state.cursorId)
+            val index = entries.cursorIndex(cursorId)
             val renderedCursor = if (index >= 0) index else restoredIndex.coerceAtLeast(0)
             val navigation = rememberPocketListCursor(listState, renderedCursor.takeIf { active && cursorVisible && entries.isNotEmpty() },
-                automatic = active && !inputBlocked && index >= 0 && touchAnchor != state.cursorId)
+                automatic = active && !inputBlocked && index >= 0 && touchAnchor != cursorId,
+                pageDirection = pageDirection(cursorId))
             val reportCursorPresentation by rememberUpdatedState(onCursorPresentation)
             DisposableEffect(navigation) {
                 reportCursorPresentation(state.request, navigation::canActivateKey)
@@ -220,10 +223,10 @@ internal fun FilePanel(
                 }.collect { reportVisibleCount(state.request, it) }
             }
 
-            LaunchedEffect(active, inputBlocked, entries, state.cursorId) {
-                if (touchAnchor != state.cursorId) touchAnchor = null
+            LaunchedEffect(active, inputBlocked, entries, cursorId) {
+                if (touchAnchor != cursorId) touchAnchor = null
                 if (active && !inputBlocked && index < 0) {
-                    entries.getOrNull(renderedCursor)?.let { keepCursorVisible(state.cursorId, it.id, state.request) }
+                    entries.getOrNull(renderedCursor)?.let { keepCursorVisible(cursorId, it.id, state.request) }
                 }
             }
 
@@ -253,65 +256,72 @@ internal fun FilePanel(
                 }
             }
 
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    // Keep the indicator in the gutter, but clip partially scrolled cursor rows.
-                    .pocketScrollIndicator(listState, sideGutter = 4.dp)
-                    .clipToBounds()
-                    .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer)
-            ) {
-                itemsIndexed(entries, key = { _, entry -> entry.id }, contentType = { _, entry -> entry::class }) { rowIndex, entry ->
-                    when (entry) {
-                        PanelEntry.Parent -> BrowserRow("..", true) { open(entry) }
-                        is PanelEntry.Volume -> {
-                            val volume = entry.volume
-                            val name = if (volume.primary) stringResource(R.string.primary_shared_storage) else volume.label
-                            val label = if (volume.readOnly) stringResource(R.string.read_only_volume, name) else name
-                            BrowserRow(label, true) { open(entry) }
-                        }
-                        is PanelEntry.HomeFolder -> {
-                            Column {
-                                if (entry.groupStart) {
-                                    if (entry != entries.firstOrNull()) HorizontalDivider(
-                                        modifier = Modifier.padding(top = 8.dp),
-                                        color = MaterialTheme.colorScheme.outlineVariant
-                                    )
-                                    Text(stringResource(entry.entry.group.title),
-                                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        style = MaterialTheme.typography.labelMedium)
-                                }
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .onSizeChanged { navigation.setHighlightHeight(entry.id, it.height) }
-                                        .clickable { open(entry) }.padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(painterResource(entry.entry.icon), contentDescription = null,
-                                        modifier = Modifier.padding(end = 10.dp))
-                                    Column {
-                                        Text(entry.entry.name, style = MaterialTheme.typography.bodyMedium)
-                                        entry.entry.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Box(Modifier.fillMaxWidth().pocketScrollIndicator(listState, sideGutter = 4.dp)) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .clipToBounds()
+                        .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    itemsIndexed(entries, key = { _, entry -> entry.id }, contentType = { _, entry -> entry::class }) { rowIndex, entry ->
+                        when (entry) {
+                            PanelEntry.Parent -> BrowserRow("..", true) { open(entry) }
+                            is PanelEntry.Volume -> {
+                                val volume = entry.volume
+                                val name = if (volume.primary) stringResource(R.string.primary_shared_storage) else volume.label
+                                val label = if (volume.readOnly) stringResource(R.string.read_only_volume, name) else name
+                                BrowserRow(label, true) { open(entry) }
+                            }
+                            is PanelEntry.HomeFolder -> {
+                                Column {
+                                    if (entry.groupStart) {
+                                        if (entry != entries.firstOrNull()) HorizontalDivider(
+                                            modifier = Modifier.padding(top = 8.dp),
+                                            color = MaterialTheme.colorScheme.outlineVariant
+                                        )
+                                        Text(stringResource(entry.entry.group.title),
+                                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .onSizeChanged { navigation.setHighlightHeight(entry.id, it.height) }
+                                            .clickable { open(entry) }.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(painterResource(entry.entry.icon), contentDescription = null,
+                                            modifier = Modifier.padding(end = 10.dp))
+                                        Column {
+                                            Text(entry.entry.name, style = MaterialTheme.typography.bodyMedium)
+                                            entry.entry.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                        }
                                     }
                                 }
                             }
-                        }
-                        is PanelEntry.File -> {
-                            val previous = if (groups == null) null else
-                                (entries.getOrNull(rowIndex - 1) as? PanelEntry.File)?.item?.resource?.id
-                            FileEntryRow(entry, groups, previous, navigation, selectedIds, marqueeKey, showDates,
-                                selectionEnabled, open, toggle, context)
+                            is PanelEntry.File -> {
+                                val previous = if (groups == null) null else
+                                    (entries.getOrNull(rowIndex - 1) as? PanelEntry.File)?.item?.resource?.id
+                                FileEntryRow(entry, groups, previous, navigation, selectedIds, marqueeKey, showDates,
+                                    selectionEnabled, open, toggle, context)
+                            }
                         }
                     }
-                }
-                if (isVolumes && volumes.isEmpty()) {
-                    item { BrowserRow(stringResource(R.string.no_shared_volumes)) }
-                } else if (!isVolumes && (if (location == BrowserLocation.Home) entries.isEmpty() else state.files.isEmpty())) {
-                    item { BrowserRow(stringResource(R.string.browser_empty)) }
+                    if (isVolumes && volumes.isEmpty()) {
+                        item { BrowserRow(stringResource(R.string.no_shared_volumes)) }
+                    } else if (!isVolumes && (if (location == BrowserLocation.Home) entries.isEmpty() else state.files.isEmpty())) {
+                        item { BrowserRow(stringResource(R.string.browser_empty)) }
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun WithPanelCursor(
+    location: BrowserLocation, request: Long, cursor: State<String?>, content: @Composable (String?) -> Unit
+) {
+    key(location, request) { content(cursor.value) }
 }
 
 @Composable

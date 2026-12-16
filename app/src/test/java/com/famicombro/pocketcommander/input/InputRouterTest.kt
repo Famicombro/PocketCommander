@@ -7,6 +7,29 @@ import org.junit.Test
 
 class InputRouterTest {
     @Test
+    fun pageRepeatStartsAfterTapAndStopsOnReleaseOrDirectionChange() {
+        val profile = ControllerProfile("test", 1, 2)
+        val right = InputPress(1, profile, InputBinding(1, key = KeyEvent.KEYCODE_DPAD_RIGHT))
+        val left = right.copy(binding = InputBinding(1, key = KeyEvent.KEYCODE_DPAD_LEFT))
+        val actions = mutableListOf<InputAction>()
+        val router = InputRouter(InputLayout()) { actions.add(it) }
+
+        router.handle(right, true, 0, 0)
+        assertEquals(0, router.pageRepeatDirection())
+        router.repeat(350)
+        assertEquals(1, router.pageRepeatDirection())
+        router.stopOppositePageRepeating(-1)
+        router.handle(left, true, 0, 360)
+        assertEquals(0, router.pageRepeatDirection())
+        router.repeat(710)
+        assertEquals(-1, router.pageRepeatDirection())
+        router.handle(left, false, 0, 720)
+        router.repeat(900)
+        assertEquals(0, router.pageRepeatDirection())
+        assertEquals(listOf(InputAction.PAGE_DOWN, InputAction.PAGE_DOWN, InputAction.PAGE_UP, InputAction.PAGE_UP), actions)
+    }
+
+    @Test
     fun openingPressAndOtherHeldButtonsCannotBecomeTheAssignment() {
         val profile = ControllerProfile("test", 1, 2)
         fun press(key: Int) = InputPress(1, profile, InputBinding(1, key))

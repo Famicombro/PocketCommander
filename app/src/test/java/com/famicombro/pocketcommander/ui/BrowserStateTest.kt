@@ -16,6 +16,19 @@ class BrowserStateTest {
     @get:Rule val temporary = TemporaryFolder()
 
     @Test
+    fun cursorAndSelectionLeaveChromeAndOtherPanelUnchanged() {
+        val initial = BrowserState()
+        val first = initial.first.copy(cursorId = "file:test", selectedIds = setOf("test"))
+        val changed = initial.withPanel(PanelId.FIRST, first)
+        assertEquals(BrowserChrome.from(initial), BrowserChrome.from(changed))
+        assertSame(initial.second, changed.second)
+        assertNotEquals(BrowserChrome.from(initial), BrowserChrome.from(changed.copy(active = PanelId.SECOND)))
+        assertNotEquals(BrowserChrome.from(initial), BrowserChrome.from(changed.copy(showHiddenFiles = true)))
+        val sorted = first.copy(sort = first.sort.copy(key = SortKey.SIZE))
+        assertNotEquals(BrowserChrome.from(initial), BrowserChrome.from(changed.withPanel(PanelId.FIRST, sorted)))
+    }
+
+    @Test
     fun historyIsLimitedToFiftyVisitsAndDoesNotDuplicateCurrentDirectory() {
         fun folder(index: Int) = BrowserLocation.Private(listOf(index.toString()))
         var state = (0..60).fold(PanelState()) { panel, index -> panel.navigate(folder(index)) }

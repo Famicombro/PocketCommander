@@ -122,6 +122,8 @@ internal class AndroidInputAdapter(
         private set
 
     fun verticalRepeatDirection(): Int = router.verticalRepeatDirection()
+    fun pageRepeatDirection(): Int = router.pageRepeatDirection()
+    fun stopOppositePageRepeating(direction: Int) = router.stopOppositePageRepeating(direction)
 
     private var repeatScheduledAt: Long? = null
     private val selectionTick = Runnable { router.fireSelectionTimer(SystemClock.uptimeMillis()) }

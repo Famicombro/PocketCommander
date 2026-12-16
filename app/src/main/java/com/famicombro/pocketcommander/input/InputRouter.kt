@@ -233,6 +233,19 @@ internal class InputRouter(
         return 0
     }
 
+    fun pageRepeatDirection(): Int = when (held.lastOrNull {
+        it.nextRepeat != null && it.repeating && (it.action == InputAction.PAGE_UP || it.action == InputAction.PAGE_DOWN)
+    }?.action) {
+        InputAction.PAGE_UP -> -1
+        InputAction.PAGE_DOWN -> 1
+        else -> 0
+    }
+
+    fun stopOppositePageRepeating(direction: Int) {
+        val opposite = if (direction > 0) InputAction.PAGE_UP else InputAction.PAGE_DOWN
+        held.forEach { if (it.action == opposite) it.nextRepeat = null }
+    }
+
     fun stopVerticalRepeating() {
         held.forEach { if (it.action.isVerticalNavigation()) it.nextRepeat = null }
     }

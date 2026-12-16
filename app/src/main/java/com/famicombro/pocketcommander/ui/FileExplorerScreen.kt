@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -52,6 +53,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -189,7 +193,10 @@ private fun FileExplorerContent(
             }
         }
     }
-    val state by browser.state.collectAsState()
+    val browserSnapshot = browser.state.collectAsState()
+    val state by remember(browserSnapshot) {
+        derivedStateOf(structuralEqualityPolicy()) { BrowserChrome.from(browserSnapshot.value) }
+    }
     val appearance by browser.appearance.collectAsState()
     val startupDestination by browser.startupDestination.collectAsState()
     var pickerPanel by rememberSaveable { mutableStateOf<String?>(null) }
@@ -238,8 +245,7 @@ private fun FileExplorerContent(
         }
     }
 
-    fun writableDestination(snapshot: BrowserState): BrowserLocation? {
-        val panel = snapshot.panel(snapshot.active)
+    fun writableDestination(panel: BrowserPanelChrome): BrowserLocation? {
         if (panel.status != ReadStatus.READY) return null
         val folder = panel.location.zipWritableLocation()
         if (folder is BrowserLocation.Saf && context.checkUriPermission(
@@ -251,7 +257,7 @@ private fun FileExplorerContent(
     }
 
     fun chooseCurrentDestination() {
-        writableDestination(browser.state.value)?.let { onChooseDestination?.invoke(it) }
+        writableDestination(BrowserPanelChrome.from(browser.state.value.let { it.panel(it.active) }))?.let { onChooseDestination?.invoke(it) }
     }
     fun chooseZipDestination(request: ZipDestinationRequest, choice: ZipDestinationChoice) {
         if (browser.zipDestination !== request || !request.enabled(choice)) return
@@ -436,6 +442,7 @@ private fun FileExplorerContent(
     val browserFocus = remember { FocusRequester() }
     val rows = remember { PanelEntriesCache() }
     val visibleRows = remember { mutableMapOf<PanelId, Pair<Long, Int>>() }
+    val pageTargets = remember { PanelId.entries.associateWith { mutableStateOf<PanelPageTarget?>(null) } }
     val listCursors = remember { mutableMapOf<BrowserList, PocketListCursor>() }
     fun reportList(which: BrowserList, cursor: PocketListCursor?) {
         if (cursor == null) listCursors.remove(which) else listCursors[which] = cursor
@@ -1249,7 +1256,7 @@ private fun FileExplorerContent(
         }
     }
 
-    fun choices(page: MenuPage, snapshot: BrowserState = browser.state.value,
+    fun choices(page: MenuPage, snapshot: BrowserChrome = BrowserChrome.from(browser.state.value),
         panelAppearance: PanelAppearance = browser.appearance.value): List<MenuChoice> {
         val active = snapshot.active
         val shizukuRoot = shizukuMode == ReadMode.SHIZUKU_ROOT
@@ -1773,12 +1780,22 @@ private fun FileExplorerContent(
                         BrowserCommand.SELECT -> if (choosingFolder) chooseCurrentDestination()
                             else if (cursorReady(id, panel.request, target?.id)) browser.beginSelectionHold(id, target, entries)
                         BrowserCommand.UP -> {
+                            pageTargets.getValue(id).value = null
                             if (entersToolbar(index, input.isSelectionPressed())) toggleToolbarFocus()
                             else browser.moveCursor(entries, -1)
                         }
-                        BrowserCommand.DOWN -> browser.moveCursor(entries, 1)
-                        BrowserCommand.PAGE_UP -> browser.moveCursor(entries, -step)
-                        BrowserCommand.PAGE_DOWN -> browser.moveCursor(entries, step)
+                        BrowserCommand.DOWN -> {
+                            pageTargets.getValue(id).value = null
+                            browser.moveCursor(entries, 1)
+                        }
+                        BrowserCommand.PAGE_UP, BrowserCommand.PAGE_DOWN -> {
+                            val direction = if (command == BrowserCommand.PAGE_UP) -1 else 1
+                            input.stopOppositePageRepeating(direction)
+                            browser.moveCursor(entries, direction * step)
+                            val next = browser.state.value.panel(id).cursorId
+                            if (next != null && next != panel.cursorId)
+                                pageTargets.getValue(id).value = PanelPageTarget(panel.request, next, direction)
+                        }
                         else -> Unit
                     }
                 }
@@ -1914,7 +1931,7 @@ private fun FileExplorerContent(
     }
 
     BackHandler(enabled = favoritePanel != null || choosingFolder || practice || promptVisible || operations.dialog != null || zipDestination != null || searchSession != null || contextMenu != null || menu != null || toolbarFocus != null ||
-        state.panel(state.active).history.isNotEmpty() || state.panel(state.active).location.isHomeRoot()) {
+        state.panel(state.active).hasHistory || state.panel(state.active).location.isHomeRoot()) {
         input.observeSystemBack()
         when {
             favoriteRemoval != null -> finishFavoriteRemoval(false)
@@ -2003,7 +2020,7 @@ private fun FileExplorerContent(
                 }
                 val activeInput = input.activeInput
                 val label = stringResource(R.string.zip_extract_choose_current)
-                TextButton(onClick = ::chooseCurrentDestination, enabled = writableDestination(state) != null) {
+                TextButton(onClick = ::chooseCurrentDestination, enabled = writableDestination(state.panel(state.active)) != null) {
                     val binding = activeInput?.let { input.layout.bindingFor(it.profile, it.keyboard, InputAction.SELECT) }
                     Text(if (binding == null) label else "${binding.friendlyName()} · $label")
                 }
@@ -2021,7 +2038,7 @@ private fun FileExplorerContent(
             val page = menu
             if (favoritePanel != null) {
                 FavoriteMenuContent(
-                    favoriteMenu, favoriteRows(state), editable = !practice && !choosingFolder,
+                    favoriteMenu, favoriteRows(), editable = !practice && !choosingFolder,
                     interactive = favoriteEdit == null && favoriteRemoval == null && !promptVisible && operationDialog == null,
                     onOpen = ::openFavoriteRow, onToggle = favoriteMenu::toggle,
                     onContext = { openFavoriteCommands(it) }, onCommand = ::runFavoriteCommand,
@@ -2073,82 +2090,93 @@ private fun FileExplorerContent(
             } else {
                 sourceError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
 
-                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(bottom = 4.dp).focusRequester(browserFocus).focusable()) {
-                    val dual = showTwoPanels(state.mode, maxWidth.value, maxHeight.value)
-                    val panelSwitch = rememberPocketPanelSwitch(state.active)
-                    LaunchedEffect(dual, state.volumeStatus) {
+                ExplorerPanels(
+                    mode = state.mode,
+                    active = state.active,
+                    singlePanel = paneResults?.panel ?: state.active,
+                    volumeStatus = state.volumeStatus,
+                    modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = 4.dp)
+                        .focusRequester(browserFocus).focusable(),
+                    onLayout = { dual ->
                         twoPanelsVisible = dual
                         if (dual) browser.showBoth()
                     }
-                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (id in if (dual) PanelId.entries else listOf(paneResults?.panel ?: state.active)) {
-                            key(id) {
-                                if (paneResults?.panel == id) {
-                                    Box(Modifier.weight(1f)) { showSearchResults(paneResults) }
-                                } else FilePanel(
-                                    id = id,
-                                    state = state.panel(id),
-                                    active = state.active == id,
-                                    dual = dual,
-                                    panelSwitch = panelSwitch,
-                                    practice = practice,
-                                    entries = rows.read(id, state, homeEntries),
-                                    volumes = state.volumes,
-                                    volumeStatus = state.volumeStatus,
-                                    legacyUnavailable = state.access == SharedAccessStatus.LEGACY_UNAVAILABLE,
-                                    onAccess = if (!practice && state.panel(id).location != BrowserLocation.Volumes)
-                                        ({ extendedAccess(id) }) else null,
-                                    inputBlocked = contextMenu != null || promptVisible || operationDialog != null || searchSession != null || zipDestination != null,
-                                    cursorVisible = toolbarFocus == null && contextMenu == null && !promptVisible && operationDialog == null && searchSession == null && zipDestination == null,
-                                    selectionEnabled = !choosingFolder,
-                                    showDates = state.showDates,
-                                    onActivate = {
-                                        if (contextMenu == null && browser.search.session == null && browser.zipDestination == null) {
-                                            input.cancelSelectionTimer()
-                                            focusToolbar(null)
-                                            activatePanel(id)
-                                        }
-                                    },
-                                    onOpen = { entry ->
-                                        if (contextMenu == null && browser.search.session == null && browser.zipDestination == null) {
-                                            input.cancelSelectionTimer()
-                                            focusToolbar(null)
-                                            activatePanel(id)
-                                            browser.setCursor(id, entry.id)
-                                            openEntry(id, entry)
-                                        }
-                                    },
-                                    onContext = { entry -> openContext(entry, id) },
-                                    onToggleSelection = { entry ->
-                                        if (contextMenu == null && browser.search.session == null && browser.zipDestination == null) {
-                                            input.cancelSelectionTimer()
-                                            focusToolbar(null)
-                                            browser.toggleSelection(id, entry, rows.read(id, browser.state.value, homeEntries))
-                                        }
-                                    },
-                                    onKeepCursorVisible = { expected, replacement, request ->
-                                        val current = browser.state.value
-                                        val panel = current.panel(id)
-                                        if (contextMenu == null && browser.search.session == null && browser.zipDestination == null &&
-                                            current.active == id && panel.request == request && panel.cursorId == expected
-                                        ) {
-                                            browser.setCursor(id, replacement)
-                                        }
-                                    },
-                                    onUserScroll = input::cancelSelectionTimer,
-                                    onVisibleCount = { request, count -> visibleRows[id] = request to count },
-                                    onCursorPresentation = { request, read ->
-                                        if (read != null) presentedCursors[id] = request to read
-                                        else if (presentedCursors[id]?.first == request) presentedCursors.remove(id)
-                                    },
-                                    initialPosition = { browser.panelPosition(id, state.panel(id)) },
-                                    onPosition = { location, request, position, settled ->
-                                        browser.rememberPosition(id, location, request, position, settled)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
+                ) { id, dual, panelSwitch ->
+                    if (paneResults?.panel == id) {
+                        Box(Modifier.weight(1f)) { showSearchResults(paneResults) }
+                    } else ObserveBrowserPanel(browserSnapshot, id) { panel, cursorId ->
+                        FilePanel(
+                            id = id,
+                            state = panel,
+                            cursor = cursorId,
+                            pageDirection = { cursor ->
+                                pageTargets.getValue(id).value?.takeIf {
+                                    it.request == panel.request && it.cursor == cursor
+                                }?.direction ?: 0
+                            },
+                            active = state.active == id,
+                            dual = dual,
+                            panelSwitch = panelSwitch,
+                            practice = practice,
+                            entries = rows.read(id, panel, state.volumes, state.volumeStatus, homeEntries),
+                            volumes = state.volumes,
+                            volumeStatus = state.volumeStatus,
+                            legacyUnavailable = state.access == SharedAccessStatus.LEGACY_UNAVAILABLE,
+                            onAccess = if (!practice && panel.location != BrowserLocation.Volumes)
+                                ({ extendedAccess(id) }) else null,
+                            inputBlocked = contextMenu != null || promptVisible || operationDialog != null || searchSession != null || zipDestination != null,
+                            cursorVisible = toolbarFocus == null && contextMenu == null && !promptVisible && operationDialog == null && searchSession == null && zipDestination == null,
+                            selectionEnabled = !choosingFolder,
+                            showDates = state.showDates,
+                            onActivate = {
+                                if (contextMenu == null && browser.search.session == null && browser.zipDestination == null) {
+                                    input.cancelSelectionTimer()
+                                    focusToolbar(null)
+                                    activatePanel(id)
+                                }
+                            },
+                            onOpen = { entry ->
+                                if (contextMenu == null && browser.search.session == null && browser.zipDestination == null) {
+                                    pageTargets.getValue(id).value = null
+                                    input.cancelSelectionTimer()
+                                    focusToolbar(null)
+                                    activatePanel(id)
+                                    browser.setCursor(id, entry.id)
+                                    openEntry(id, entry)
+                                }
+                            },
+                            onContext = { entry -> openContext(entry, id) },
+                            onToggleSelection = { entry ->
+                                if (contextMenu == null && browser.search.session == null && browser.zipDestination == null) {
+                                    input.cancelSelectionTimer()
+                                    focusToolbar(null)
+                                    browser.toggleSelection(id, entry, rows.read(id, browser.state.value, homeEntries))
+                                }
+                            },
+                            onKeepCursorVisible = { expected, replacement, request ->
+                                val current = browser.state.value
+                                val panel = current.panel(id)
+                                if (contextMenu == null && browser.search.session == null && browser.zipDestination == null &&
+                                    current.active == id && panel.request == request && panel.cursorId == expected
+                                ) {
+                                    browser.setCursor(id, replacement)
+                                }
+                            },
+                            onUserScroll = {
+                                pageTargets.getValue(id).value = null
+                                input.cancelSelectionTimer()
+                            },
+                            onVisibleCount = { request, count -> visibleRows[id] = request to count },
+                            onCursorPresentation = { request, read ->
+                                if (read != null) presentedCursors[id] = request to read
+                                else if (presentedCursors[id]?.first == request) presentedCursors.remove(id)
+                            },
+                            initialPosition = { browser.panelPosition(id, panel) },
+                            onPosition = { location, request, position, settled ->
+                                browser.rememberPosition(id, location, request, position, settled)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
@@ -2309,6 +2337,43 @@ private fun FileExplorerContent(
         }
     }
 }
+
+@Composable
+private fun ExplorerPanels(
+    mode: DisplayMode, active: PanelId, singlePanel: PanelId, volumeStatus: ReadStatus,
+    modifier: Modifier, onLayout: (Boolean) -> Unit,
+    content: @Composable RowScope.(PanelId, Boolean, State<Float>) -> Unit
+) {
+    BoxWithConstraints(modifier) {
+        val dual = showTwoPanels(mode, maxWidth.value, maxHeight.value)
+        val panelSwitch = rememberPocketPanelSwitch(active)
+        LaunchedEffect(dual, volumeStatus) { onLayout(dual) }
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (id in if (dual) PanelId.entries else listOf(singlePanel)) {
+                key(id) { content(id, dual, panelSwitch) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ObserveBrowserPanel(
+    snapshot: State<BrowserState>, id: PanelId,
+    content: @Composable (PanelState, State<String?>) -> Unit
+) {
+    val panel by remember(snapshot, id) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val current = snapshot.value.panel(id)
+            if (current.cursorId == null) current else current.copy(cursorId = null)
+        }
+    }
+    val cursor = remember(snapshot, id) {
+        derivedStateOf(structuralEqualityPolicy()) { snapshot.value.panel(id).cursorId }
+    }
+    content(panel, cursor)
+}
+
+private data class PanelPageTarget(val request: Long, val cursor: String, val direction: Int)
 
 private data class MenuChoice(
     val title: Int, val selected: Boolean = false, val toggle: Boolean = false,

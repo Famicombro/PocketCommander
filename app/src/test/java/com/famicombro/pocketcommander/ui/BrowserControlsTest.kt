@@ -19,6 +19,23 @@ import org.junit.Test
 
 class BrowserControlsTest {
     @Test
+    fun pageRepeatKeepsOneRequestPerDirection() {
+        val first = PageCursorTarget(12, 1)
+        val next = PageCursorTarget(24, 1)
+        assertNotEquals(first.scrollRequest(0), next.scrollRequest(0))
+        assertEquals(first.scrollRequest(1), next.scrollRequest(1))
+        assertNotEquals(first.scrollRequest(1), PageCursorTarget(12, -1).scrollRequest(-1))
+        assertEquals(PageScrollRequest(1, 24), next.scrollRequest(-1))
+    }
+
+    @Test
+    fun pageRepeatUsesViewportAndElapsedTimeAndStopsAtTarget() {
+        assertEquals(100f, pageRepeatStep(600, 0.015f, 500f), 0.01f)
+        assertEquals(50f, pageRepeatStep(600, 0.0075f, 500f), 0.01f)
+        assertEquals(12f, pageRepeatStep(600, 0.015f, 12f), 0.01f)
+    }
+
+    @Test
     fun dangerousFileConfirmationsStartOnCancelAndBackIgnoresTheCursor() {
         val source = com.famicombro.pocketcommander.filesystem.OperationSource(
             BrowserLocation.Private(), FileItem(LocalResource("test", "test", false, null, null, null))
@@ -98,13 +115,22 @@ class BrowserControlsTest {
         val pace = CursorScrollPace(speed = 1_050f)
         pace.elapsed(1_000_000_000L)
         val frame = pace.elapsed(1_010_000_000L)
-        assertEquals(5f, pace.displacement(7, 45, 1, frame), 0.001f)
-        assertEquals(5f, pace.displacement(7, 40, 1, frame), 0.001f)
-        assertEquals(2f, pace.displacement(7, 2, 1, frame), 0.001f)
+        assertEquals(5f, pace.displacement(45, 1, frame, 45), 0.001f)
+        assertEquals(5f, pace.displacement(90, 1, frame, 85), 0.001f)
+        assertEquals(2f, pace.displacement(2, 1, frame, 45), 0.001f)
         val late = pace.elapsed(1_510_000_000L)
         assertEquals(1f / 45, late, 0.001f)
-        assertEquals(-5f, pace.displacement(6, -45, -1, frame), 0.001f)
-        assertEquals(-10.5f, pace.displacement(6, -40, 0, frame), 0.001f)
+        assertEquals(-5f, pace.displacement(-45, -1, frame, 45), 0.001f)
+        assertEquals(-10.5f, pace.displacement(-40, 0, frame, 45), 0.001f)
+    }
+
+    @Test
+    fun pagingAlignsTheFileRowAtTheRequestedEdgeIgnoringItsGroupHeader() {
+        assertEquals(25, pageEdgeAdjustment(155, 70, 45, 0, 200, 1))
+        assertEquals(-10, pageEdgeAdjustment(-35, 70, 45, 0, 200, -1))
+        assertEquals(0, pageEdgeAdjustment(130, 70, 45, 0, 200, 1))
+        assertEquals(0, pageEdgeAdjustment(-25, 70, 45, 0, 200, -1))
+        assertEquals(0, pageEdgeAdjustment(0, 45, 45, 0, 200, -1))
     }
 
     @Test

@@ -33,6 +33,7 @@ import com.famicombro.pocketcommander.ui.BrowserLocation
 import com.famicombro.pocketcommander.ui.BrowserStartupPreferences
 import com.famicombro.pocketcommander.ui.BrowserViewModel
 import com.famicombro.pocketcommander.ui.FileManagerScreen
+import com.famicombro.pocketcommander.ui.LocalPocketPageRepeatDirection
 import com.famicombro.pocketcommander.ui.LocalPocketRepeatDirection
 import com.famicombro.pocketcommander.ui.LocalPocketCursorAction
 import androidx.compose.runtime.CompositionLocalProvider
@@ -106,6 +107,7 @@ class MainActivity : ComponentActivity() {
                 LocalContext provides localized,
                 LocalConfiguration provides localized.resources.configuration,
                 LocalPocketRepeatDirection provides input::verticalRepeatDirection,
+                LocalPocketPageRepeatDirection provides input::pageRepeatDirection,
                 LocalPocketCursorAction provides input::cursorActionVersion
             ) {
                 PocketCommanderTheme {

@@ -226,16 +226,19 @@ internal class PanelEntriesCache {
 
     private val entries = mutableMapOf<PanelId, Snapshot>()
 
-    fun read(id: PanelId, state: BrowserState, home: List<HomeEntry> = emptyList()): List<PanelEntry> {
-        val panel = state.panel(id)
+    fun read(id: PanelId, state: BrowserState, home: List<HomeEntry> = emptyList()): List<PanelEntry> =
+        read(id, state.panel(id), state.volumes, state.volumeStatus, home)
+
+    fun read(id: PanelId, panel: PanelState, allVolumes: List<SharedVolume>, sharedStatus: ReadStatus,
+        home: List<HomeEntry>): List<PanelEntry> {
         panel.preparedRows()?.let {
             entries.remove(id)
             return it
         }
         val homeRows = if (panel.location == BrowserLocation.Home) home else emptyList()
         val showsVolumes = panel.location == BrowserLocation.Volumes
-        val volumes = if (showsVolumes) state.volumes else emptyList()
-        val volumeStatus = if (showsVolumes) state.volumeStatus else ReadStatus.READY
+        val volumes = if (showsVolumes) allVolumes else emptyList()
+        val volumeStatus = if (showsVolumes) sharedStatus else ReadStatus.READY
         val old = entries[id]
         if (old != null && old.location == panel.location && old.status == panel.status &&
             old.files === panel.files && old.volumes === volumes && old.volumeStatus == volumeStatus && old.home === homeRows

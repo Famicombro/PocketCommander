@@ -33,6 +33,7 @@ internal enum class PocketMotion(val enter: Int, val exit: Int, val startScale: 
         const val PanelSwitchMillis = 150
         val PanelSlide = 8.dp
         const val ScrollDpPerSecond = 1_050
+        const val PageScrollMillis = 150
     }
 }
 
