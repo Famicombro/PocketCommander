@@ -87,6 +87,15 @@ internal data class TransferConflict(
 
 private val copySuffix = Regex("(?: \\([1-9][0-9]*\\))+$")
 
+internal data class TransferOptions(
+    val move: Boolean = false,
+    val sameParent: Boolean = false,
+    val targetName: String? = null,
+    val reportTreeTotals: Boolean = false,
+    val verifyZipDestination: Boolean = true,
+    val keepCompletedOnCancel: Boolean = false
+)
+
 internal class FileOperations {
     suspend fun properties(items: List<OperationNode>): FileProperties = withContext(Dispatchers.IO) {
         var bytes = 0L
@@ -136,20 +145,17 @@ internal class FileOperations {
     suspend fun copy(
         source: OperationNode,
         destination: OperationNode,
-        move: Boolean,
-        sameParent: Boolean = false,
-        targetName: String? = null,
+        options: TransferOptions = TransferOptions(),
         onCompleted: (OperationNode) -> Unit = {},
         onConflict: (suspend (TransferConflict) -> ConflictChoice)? = null,
         directoryIdentity: (OperationNode) -> Any = { it.identity },
         onMergedEntry: () -> Unit = {},
         canReplaceTarget: (OperationNode) -> Boolean = { true },
         observer: OperationObserver? = null,
-        reportTreeTotals: Boolean = false,
-        verifyZipDestination: Boolean = true,
-        keepCompletedOnCancel: Boolean = false,
         onBytes: (Int) -> Unit = {}
     ) = withContext(Dispatchers.IO) {
+        val move = options.move
+        val targetName = options.targetName
         if (destination is AdbNode) throw SecurityException(appText(Msg.pc_read_only))
         if (move && source is AdbNode) source.requireRemovalPermit()
         if (destination is ProtectedTarget) {
@@ -166,7 +172,7 @@ internal class FileOperations {
                 throw SecurityException(appText(Msg.pc_only_copying_from_a_regular_folder))
             destination.checkLive()
         }
-        if (move && sameParent) throw IOException(appText(Msg.pc_item_is_already_in_the_destination))
+        if (move && options.sameParent) throw IOException(appText(Msg.pc_item_is_already_in_the_destination))
         if (move && source is LocalOperationNode && destination is LocalOperationNode) {
             val moved = source.tryDirectMove(destination, targetName ?: source.name)
             if (moved != null) {
@@ -184,26 +190,23 @@ internal class FileOperations {
                 return@withContext 0
             }
         }
-        val snapshot = captureForOperation(source, observer.takeIf { reportTreeTotals })
+        val snapshot = captureForOperation(source, observer.takeIf { options.reportTreeTotals })
         val destinationDocument = destination.address.document
         if (snapshot.directory && destinationDocument != null &&
             destinationDocument in directoryIdentities(snapshot) { it.address.document ?: it.identity }
         ) throw IOException(appText(Msg.pc_destination_is_inside_the_source_folder))
-        val transfer = Transfer(move, onConflict, directoryIdentity, onMergedEntry, canReplaceTarget, observer, onBytes,
-            verifyZipDestination, keepCompletedOnCancel)
-        copyEntry(snapshot, destination, transfer, onCompleted, sameParent, targetName)
+        val transfer = Transfer(options, onConflict, directoryIdentity, onMergedEntry, canReplaceTarget, observer, onBytes)
+        copyEntry(snapshot, destination, transfer, onCompleted)
     }
 
     private class Transfer(
-        val move: Boolean,
+        val options: TransferOptions,
         val onConflict: (suspend (TransferConflict) -> ConflictChoice)?,
         val directoryIdentity: (OperationNode) -> Any,
         val onMergedEntry: () -> Unit,
         val canReplaceTarget: (OperationNode) -> Boolean,
         val observer: OperationObserver?,
-        val onBytes: (Int) -> Unit,
-        val verifyZipDestination: Boolean,
-        val keepCompletedOnCancel: Boolean
+        val onBytes: (Int) -> Unit
     )
 
     private data class MergeBranch(
@@ -218,18 +221,18 @@ internal class FileOperations {
         destination: OperationNode,
         transfer: Transfer,
         onCompleted: (OperationNode) -> Unit,
-        sameParent: Boolean = false,
-        targetName: String? = null,
         branch: MergeBranch? = null
     ): Int {
         currentCoroutineContext().ensureActive()
         val source = snapshot.node
         val onConflict = transfer.onConflict
-        val name = targetName ?: source.name
+        val options = transfer.options
+        val move = options.move
+        val name = options.targetName.takeIf { branch == null } ?: source.name
         val isDirectory = source.isDirectory
         var replace: SafeReplacement? = null
         val target = when {
-            sameParent -> {
+            branch == null && options.sameParent -> {
                 if (onConflict == null) throw FileAlreadyExistsException(name)
                 val item = conflictItem(source, snapshot)
                 when (onConflict(TransferConflict(item, item, canReplace = false, sameObject = true))) {
@@ -288,8 +291,8 @@ internal class FileOperations {
         // Never register a possible alias of the original for rollback.
         source.requireSeparate(target)
         val created = mutableListOf(target)
-        val retained = if (transfer.keepCompletedOnCancel && !transfer.move && replace == null) RetainedFiles() else null
-        val verifySingleSourceBeforeRemoval = transfer.move && !snapshot.directory && replace == null
+        val retained = if (options.keepCompletedOnCancel && !move && replace == null) RetainedFiles() else null
+        val verifySingleSourceBeforeRemoval = move && !snapshot.directory && replace == null
         var timestampsSkipped: Int
         var completedNode: OperationNode = target
         try {
@@ -300,15 +303,15 @@ internal class FileOperations {
                     throw IOException(appText(Msg.pc_not_enough_space))
                 }
             }
-            if (transfer.move) checkDeletion(snapshot)
+            if (move) checkDeletion(snapshot)
             val immutableZip = snapshot.node.hasImmutableZipSnapshot()
-            val verifyContents = transfer.move || !immutableZip || transfer.verifyZipDestination || replace != null
+            val verifyContents = move || !immutableZip || options.verifyZipDestination || replace != null
             val verifyAsWritten = immutableZip && verifyContents && retained != null
             val result = copyTree(snapshot, target, created, transfer,
                 retained.takeIf { !verifyContents || verifyAsWritten }, verifyAsWritten)
             // Verify source and destination structure before committing a copy.
             if (verifyContents) transfer.observer?.verificationStarted()
-            if (!verifySingleSourceBeforeRemoval && (transfer.move || !immutableZip)) {
+            if (!verifySingleSourceBeforeRemoval && (move || !immutableZip)) {
                 verify(snapshot, sourceObserver = transfer.observer)
             }
             verify(result, transfer.observer, verifyContents = verifyContents && !verifyAsWritten,
@@ -352,7 +355,7 @@ internal class FileOperations {
             }
             throw error
         }
-        if (transfer.move) {
+        if (move) {
             try {
                 if (!verifySingleSourceBeforeRemoval) {
                     source.requireSeparate(completedNode)
@@ -386,7 +389,7 @@ internal class FileOperations {
     ): Int {
         var timestampsSkipped = 0
         var allCompleted = true
-        if (transfer.move) source.node.checkDeletion()
+        if (transfer.options.move) source.node.checkDeletion()
         for (child in source.children) {
             var completed = false
             timestampsSkipped += copyEntry(child, destination, transfer, { completed = true }, branch = branch)
@@ -394,7 +397,7 @@ internal class FileOperations {
         }
         if (allCompleted) {
             currentCoroutineContext().ensureActive()
-            if (transfer.move) {
+            if (transfer.options.move) {
                 if (source.node.children().isNotEmpty()) throw IOException(appText(Msg.pc_source_folder_changed_and_is_not))
                 source.node.deleteEmpty()
             }

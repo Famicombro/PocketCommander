@@ -95,7 +95,7 @@ class ProtectedCopyTest {
         val root = temp.root.toPath().toRealPath()
         val path = Files.write(root.resolve(name), "new".toByteArray())
         val target = ProtectedTarget.connect(AdbNode.directory(parts, reader), temp.root, transport = port)
-        FileOperations().copy(LocalOperationNode(root, path, volumeId = "primary"), target, move,
+        FileOperations().copy(LocalOperationNode(root, path, volumeId = "primary"), target, TransferOptions(move = move),
             onConflict = { require(it.canReplace); ConflictChoice.REPLACE }) {
             if (fault == "cancel") throw CancellationException()
         }
@@ -181,7 +181,7 @@ class ProtectedCopyTest {
             writePermits.enable(m)
             try {
                 val target = ProtectedTarget.connect(AdbNode.directory(prefix + parts, reader, m), temp.root, transport = port)
-                FileOperations().copy(LocalOperationNode(root, folder, volumeId = "primary"), target, false)
+                FileOperations().copy(LocalOperationNode(root, folder, volumeId = "primary"), target)
                 assertArrayEquals(bytes, data.remove("child"))
             } finally { writePermits.disable(m) }
         }

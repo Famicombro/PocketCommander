@@ -86,9 +86,9 @@ class AdbStorageTest {
         assertThrows(SecurityException::class.java) { source.deleteEmpty() }
         assertThrows(SecurityException::class.java) { source.create("other", false) }
         assertThrows(SecurityException::class.java) { source.children().single().openWrite() }
-        assertTrue(runCatching { engine.copy(source, target, move = true) }.isFailure)
+        assertTrue(runCatching { engine.copy(source, target, TransferOptions(move = true)) }.isFailure)
         assertTrue(target.children().isEmpty())
-        engine.copy(source, target, move = false)
+        engine.copy(source, target)
         assertEquals("save", Files.readString(root.resolve("game/slot")))
     }
 
@@ -102,7 +102,7 @@ class AdbStorageTest {
         val source = folder.children().single()
         val target = LocalOperationNode(root, root, volumeId = "primary")
         val failure = runCatching {
-            FileOperations().copy(source, target, move = false) { reader.connected = false }
+            FileOperations().copy(source, target) { reader.connected = false }
         }
         assertTrue(failure.isFailure)
         assertTrue(target.children().isEmpty())
@@ -118,19 +118,19 @@ class AdbStorageTest {
             assertEquals(4L, engine.properties(listOf(source)).size)
             for (ability in Ability.entries - Ability.LIST) assertFalse(source.capabilities()!!.allows(ability))
             assertTrue(runCatching { engine.delete(source) }.exceptionOrNull() is SecurityException)
-            assertTrue(runCatching { engine.copy(source, target, true, targetName = "new") }.isFailure)
-            assertTrue(runCatching { engine.copy(target, source, false) }.isFailure)
+            assertTrue(runCatching { engine.copy(source, target, TransferOptions(move = true, targetName = "new")) }.isFailure)
+            assertTrue(runCatching { engine.copy(target, source) }.isFailure)
             assertThrows(SecurityException::class.java) { source.create("new", true) }
             assertThrows(SecurityException::class.java) { source.openWrite() }
             assertThrows(SecurityException::class.java) { source.checkDeletion() }
             assertThrows(SecurityException::class.java) { source.deleteEmpty() }
-            engine.copy(source, target, false)
+            engine.copy(source, target)
             val saved = root.resolve("game/slot")
             assertEquals("save", Files.readString(saved))
             Files.writeString(saved, "keep")
             val file = source.children().single()
             assertTrue(runCatching {
-                engine.copy(file, target.children().single(), false, onConflict = {
+                engine.copy(file, target.children().single(), onConflict = {
                     assertFalse(it.canReplace)
                     ConflictChoice.REPLACE
                 })
@@ -139,7 +139,7 @@ class AdbStorageTest {
             assertEquals("save", file.openRead().use { it.readBytes().decodeToString() })
             val empty = temporary.newFolder().toPath().toRealPath()
             assertTrue(runCatching {
-                engine.copy(source, LocalOperationNode(empty, empty, volumeId = "primary"), false) {
+                engine.copy(source, LocalOperationNode(empty, empty, volumeId = "primary")) {
                     reader.connected = false
                 }
             }.isFailure)

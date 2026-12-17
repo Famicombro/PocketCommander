@@ -187,7 +187,7 @@ internal class OperationStorage(private val context: Context) {
             val target = ProtectedTarget.connect(parent, context.noBackupFilesDir, token, cache = temporaryCache)
             var changed: NameChange? = null
             try {
-                FileOperations().copy(node.forRemoval(token), target, move = true, targetName = name,
+                FileOperations().copy(node.forRemoval(token), target, TransferOptions(move = true, targetName = name),
                     onCompleted = { changed = it.asNameChange() })
                 return requireNotNull(changed)
             } finally { target.release() }
@@ -213,16 +213,16 @@ internal class OperationStorage(private val context: Context) {
         var result: OperationNode = node
         if (caseOnly) {
             val temporaryName = "PocketCommander-${UUID.randomUUID()}"
-            engine.copy(node, parent, move = true, targetName = temporaryName, onCompleted = { result = it })
+            engine.copy(node, parent, TransferOptions(move = true, targetName = temporaryName), onCompleted = { result = it })
             try {
-                engine.copy(result, parent, move = true, targetName = name, onCompleted = { result = it })
+                engine.copy(result, parent, TransferOptions(move = true, targetName = name), onCompleted = { result = it })
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
                 throw IOException(appText(Msg.pc_could_not_finish_changing_case_check, temporaryName, workerError(error.message.orEmpty())), error)
             }
         } else {
-            engine.copy(node, parent, move = true, targetName = name, onCompleted = { result = it })
+            engine.copy(node, parent, TransferOptions(move = true, targetName = name), onCompleted = { result = it })
         }
         return result.asNameChange()
     }

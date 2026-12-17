@@ -54,7 +54,7 @@ class FileOperationsTest {
                     }
                 }
             }
-            FileOperations().copy(countedSource, countedDestination, move = move)
+            FileOperations().copy(countedSource, countedDestination, TransferOptions(move = move))
             assertEquals(2, sourceReads)
             assertEquals(1, destinationReads)
             assertEquals(!move, Files.exists(original))
@@ -84,7 +84,7 @@ class FileOperationsTest {
                     }
                 }
             }
-            val error = runCatching { FileOperations().copy(node(root, "sample"), intercepted, move = true) }
+            val error = runCatching { FileOperations().copy(node(root, "sample"), intercepted, TransferOptions(move = true)) }
             assertEquals(appText(Msg.pc_file_content_verification_failed), error.exceptionOrNull()?.message)
             val expected = if (corruptDestination) byteArrayOf(1, 2, 3) else byteArrayOf(3, 2, 1)
             assertArrayEquals(expected, Files.readAllBytes(original))
@@ -110,7 +110,7 @@ class FileOperationsTest {
                         return source.openRead()
                     }
                 }
-                FileOperations().copy(intercepted, node(root, "dest"), move = true)
+                FileOperations().copy(intercepted, node(root, "dest"), TransferOptions(move = true))
             }
             transfer.join()
             assertTrue(transfer.isCancelled)
@@ -140,7 +140,7 @@ class FileOperationsTest {
                         }
                     }
                 }
-                FileOperations().copy(intercepted, node(root, "dest"), move = true)
+                FileOperations().copy(intercepted, node(root, "dest"), TransferOptions(move = true))
             }
             transfer.join()
             assertTrue(transfer.isCancelled)
@@ -162,9 +162,9 @@ class FileOperationsTest {
         fun owned(path: Path) = LocalOperationNode(root, path, appPrivate = true)
         val noCopy: (Int) -> Unit = { fail("Unexpected content copy") }
         var completed: OperationNode? = null
-        engine.copy(owned(tree.resolve("old.bin")), owned(tree), move = true, targetName = "new.bin",
+        engine.copy(owned(tree.resolve("old.bin")), owned(tree), TransferOptions(move = true, targetName = "new.bin"),
             onBytes = noCopy)
-        engine.copy(owned(tree), owned(target), move = true, onBytes = noCopy, onCompleted = { completed = it })
+        engine.copy(owned(tree), owned(target), TransferOptions(move = true), onBytes = noCopy, onCompleted = { completed = it })
         assertEquals(target.resolve("tree"), completed?.identity)
         assertFalse(Files.exists(tree))
         assertFalse(Files.exists(target.resolve("tree/old.bin")))
@@ -222,7 +222,7 @@ class FileOperationsTest {
         val source = Files.write(first.resolve("test"), payload)
         var transferred = 0
         FileOperations().copy(LocalOperationNode(first, source, appPrivate = true),
-            LocalOperationNode(second, second, appPrivate = true), move = true,
+            LocalOperationNode(second, second, appPrivate = true), TransferOptions(move = true),
             onBytes = { transferred += it })
         assertEquals(payload.size, transferred)
         assertFalse(Files.exists(source))
@@ -237,7 +237,7 @@ class FileOperationsTest {
         val engine = FileOperations()
         val noCopy: (Int) -> Unit = { fail("Unexpected content copy") }
         val original = Files.write(root.resolve("original.bin"), byteArrayOf(21, 34))
-        engine.copy(shared(original), shared(root), move = true, targetName = "renamed.bin", onBytes = noCopy)
+        engine.copy(shared(original), shared(root), TransferOptions(move = true, targetName = "renamed.bin"), onBytes = noCopy)
         assertFalse(Files.exists(original))
         assertArrayEquals(byteArrayOf(21, 34), Files.readAllBytes(root.resolve("renamed.bin")))
         for (size in listOf(1_000, 10_000)) {
@@ -245,9 +245,9 @@ class FileOperationsTest {
             repeat(size) { Files.createFile(source.resolve("entry-$it")) }
             Files.write(source.resolve("entry-0"), byteArrayOf(55))
             val name = "renamed-$size"
-            engine.copy(shared(source), shared(root), move = true, targetName = name, onBytes = noCopy)
+            engine.copy(shared(source), shared(root), TransferOptions(move = true, targetName = name), onBytes = noCopy)
             assertFalse(Files.exists(source))
-            engine.copy(shared(root.resolve(name)), shared(destination), move = true, onBytes = noCopy)
+            engine.copy(shared(root.resolve(name)), shared(destination), TransferOptions(move = true), onBytes = noCopy)
             assertFalse(Files.exists(root.resolve(name)))
             assertEquals(size.toLong(), Files.list(destination.resolve(name)).use { it.count() })
             assertArrayEquals(byteArrayOf(55), Files.readAllBytes(destination.resolve("$name/entry-0")))
@@ -261,7 +261,7 @@ class FileOperationsTest {
         val source = Files.write(root.resolve("source"), byteArrayOf(1))
         val occupied = Files.write(root.resolve("occupied"), byteArrayOf(2))
         val conflict = runCatching {
-            FileOperations().copy(shared(source), shared(root), move = true, targetName = "occupied")
+            FileOperations().copy(shared(source), shared(root), TransferOptions(move = true, targetName = "occupied"))
         }
         assertTrue(conflict.exceptionOrNull() is java.nio.file.FileAlreadyExistsException)
         assertArrayEquals(byteArrayOf(1), Files.readAllBytes(source))
@@ -283,7 +283,7 @@ class FileOperationsTest {
         val source = Files.write(first.resolve("sample"), payload)
         var transferred = 0
         FileOperations().copy(LocalOperationNode(first, source, volumeId = "primary"),
-            LocalOperationNode(second, second, volumeId = "card"), move = true, onBytes = { transferred += it })
+            LocalOperationNode(second, second, volumeId = "card"), TransferOptions(move = true), onBytes = { transferred += it })
         assertEquals(payload.size, transferred)
         assertFalse(Files.exists(source))
         assertArrayEquals(payload, Files.readAllBytes(second.resolve("sample")))
@@ -297,7 +297,7 @@ class FileOperationsTest {
         val directory = LocalOperationNode(root, root)
         val source = directory.children().single()
         assertEquals(original, source.name)
-        FileOperations().copy(source, directory, move = true, targetName = requested)
+        FileOperations().copy(source, directory, TransferOptions(move = true, targetName = requested))
         assertEquals(requested, directory.children().single().name)
         assertArrayEquals(byteArrayOf(42), Files.readAllBytes(root.resolve(requested)))
     }
@@ -308,7 +308,7 @@ class FileOperationsTest {
         val original = Files.write(root.resolve("old.txt"), byteArrayOf(1))
         val existing = Files.write(root.resolve("new.txt"), byteArrayOf(2))
         val directory = LocalOperationNode(root, root)
-        val result = runCatching { FileOperations().copy(node(root, "old.txt"), directory, move = true, targetName = "new.txt") }
+        val result = runCatching { FileOperations().copy(node(root, "old.txt"), directory, TransferOptions(move = true, targetName = "new.txt")) }
         assertTrue(result.exceptionOrNull() is java.nio.file.FileAlreadyExistsException)
         assertArrayEquals(byteArrayOf(1), Files.readAllBytes(original))
         assertArrayEquals(byteArrayOf(2), Files.readAllBytes(existing))
@@ -348,13 +348,12 @@ class FileOperationsTest {
                 size = bytes
             }
         }
-        engine.copy(node(root, "source"), node(root, "copy"), move = false, observer = observer,
-            reportTreeTotals = true)
+        engine.copy(node(root, "source"), node(root, "copy"), TransferOptions(reportTreeTotals = true), observer = observer)
         assertEquals(1L, files)
         assertEquals(3L, bytes)
         assertEquals(3L, size)
         assertEquals(".sample", currentName)
-        engine.copy(node(root, "source"), node(root, "move"), move = true)
+        engine.copy(node(root, "source"), node(root, "move"), TransferOptions(move = true))
         assertFalse(Files.exists(source))
         assertArrayEquals(byteArrayOf(1, 2, 3), Files.readAllBytes(root.resolve("copy/source/.child/.sample")))
         assertArrayEquals(byteArrayOf(1, 2, 3), Files.readAllBytes(root.resolve("move/source/.child/.sample")))
@@ -473,7 +472,7 @@ class FileOperationsTest {
         Files.setLastModifiedTime(source, directoryTime)
         for (move in listOf(false, true)) {
             val destination = Files.createDirectory(root.resolve("dest-$move"))
-            assertEquals(0, FileOperations().copy(node(root, "source"), LocalOperationNode(root, destination), move))
+            assertEquals(0, FileOperations().copy(node(root, "source"), LocalOperationNode(root, destination), TransferOptions(move = move)))
             val copied = destination.resolve("source")
             assertEquals(directoryTime, Files.getLastModifiedTime(copied))
             assertEquals(fileTime, Files.getLastModifiedTime(copied.resolve("child")))
@@ -495,7 +494,7 @@ class FileOperationsTest {
                 }
             }
         }
-        assertEquals(1, FileOperations().copy(node(root, "source"), destination, move = true))
+        assertEquals(1, FileOperations().copy(node(root, "source"), destination, TransferOptions(move = true)))
         assertArrayEquals(byteArrayOf(7), Files.readAllBytes(target.resolve("source")))
         assertFalse(Files.exists(source))
     }
@@ -507,11 +506,11 @@ class FileOperationsTest {
         val target = Files.createDirectory(root.resolve("dest"))
         val existing = Files.write(target.resolve("sample"), byteArrayOf(7))
         val engine = FileOperations()
-        assertTrue(runCatching { engine.copy(node(root, "sample"), node(root, "dest"), move = true) }.isFailure)
+        assertTrue(runCatching { engine.copy(node(root, "sample"), node(root, "dest"), TransferOptions(move = true)) }.isFailure)
         assertArrayEquals(byteArrayOf(4), Files.readAllBytes(original))
         assertArrayEquals(byteArrayOf(7), Files.readAllBytes(existing))
         val denied = LocalOperationNode(root, target, { write -> if (write) throw SecurityException("denied") })
-        assertTrue(runCatching { engine.copy(node(root, "sample"), denied, move = true) }.exceptionOrNull() is SecurityException)
+        assertTrue(runCatching { engine.copy(node(root, "sample"), denied, TransferOptions(move = true)) }.exceptionOrNull() is SecurityException)
         assertTrue(Files.exists(original))
     }
 
@@ -523,7 +522,7 @@ class FileOperationsTest {
         val unrelated = Files.write(target.resolve("other"), byteArrayOf(7))
         coroutineScope {
             val child = launch {
-                FileOperations().copy(node(root, "sample"), node(root, "dest"), move = true) { cancel() }
+                FileOperations().copy(node(root, "sample"), node(root, "dest"), TransferOptions(move = true)) { cancel() }
             }
             child.join()
             assertTrue(child.isCancelled)
@@ -554,7 +553,7 @@ class FileOperationsTest {
                 }
             }
         }
-        val failure = runCatching { FileOperations().copy(node(root, "sample"), destination, move = true) }
+        val failure = runCatching { FileOperations().copy(node(root, "sample"), destination, TransferOptions(move = true)) }
         assertTrue(failure.exceptionOrNull() is IOException)
         assertArrayEquals(sample, Files.readAllBytes(original))
         assertFalse(Files.exists(target.resolve("sample")))
@@ -569,7 +568,7 @@ class FileOperationsTest {
             override val size: Long get() = Long.MAX_VALUE
             override fun openRead(): java.io.InputStream = error("Must check free space before reading")
         }
-        val error = runCatching { FileOperations().copy(source, node(root, "out"), move = true) }.exceptionOrNull()
+        val error = runCatching { FileOperations().copy(source, node(root, "out"), TransferOptions(move = true)) }.exceptionOrNull()
         assertEquals(appText(Msg.pc_not_enough_space), error?.message)
         assertEquals("keep", Files.readString(file))
         assertEquals(0L, Files.list(out).use { it.count() })
@@ -598,7 +597,7 @@ class FileOperationsTest {
                     }
                 }
             }
-            val error = runCatching { FileOperations().copy(node(root, "source.txt"), destination, move) }.exceptionOrNull()
+            val error = runCatching { FileOperations().copy(node(root, "source.txt"), destination, TransferOptions(move = move)) }.exceptionOrNull()
             assertTrue(error is IOException)
             assertTrue(error?.message.orEmpty().startsWith(appText(Msg.pc_could_not_fully_remove_the_incomplete)))
             assertEquals("keep", Files.readString(file))
@@ -633,18 +632,18 @@ class FileOperationsTest {
             assertEquals(it.source, it.existing)
             ConflictChoice.KEEP_BOTH
         }
-        engine.copy(node(root, "game.zip"), directory, move = false, sameParent = true, onConflict = keepBoth)
+        engine.copy(node(root, "game.zip"), directory, TransferOptions(sameParent = true), onConflict = keepBoth)
         assertArrayEquals(byteArrayOf(1), Files.readAllBytes(root.resolve("game (2).zip")))
         assertArrayEquals(byteArrayOf(2), Files.readAllBytes(reserved))
-        engine.copy(node(root, "game (1).zip"), directory, move = false, sameParent = true, onConflict = keepBoth)
+        engine.copy(node(root, "game (1).zip"), directory, TransferOptions(sameParent = true), onConflict = keepBoth)
         assertArrayEquals(byteArrayOf(2), Files.readAllBytes(root.resolve("game (3).zip")))
         val folder = Files.createDirectory(root.resolve("Games.v2"))
         Files.write(folder.resolve("save.bin"), byteArrayOf(5))
-        engine.copy(node(root, "Games.v2"), directory, move = false, sameParent = true, onConflict = keepBoth)
-        engine.copy(node(root, "Games.v2 (1)"), directory, move = false, sameParent = true, onConflict = keepBoth)
+        engine.copy(node(root, "Games.v2"), directory, TransferOptions(sameParent = true), onConflict = keepBoth)
+        engine.copy(node(root, "Games.v2 (1)"), directory, TransferOptions(sameParent = true), onConflict = keepBoth)
         assertArrayEquals(byteArrayOf(5), Files.readAllBytes(root.resolve("Games.v2 (2)/save.bin")))
         assertTrue(runCatching {
-            engine.copy(node(root, "game.zip"), directory, move = true, sameParent = true,
+            engine.copy(node(root, "game.zip"), directory, TransferOptions(move = true, sameParent = true),
                 onConflict = { throw AssertionError("Move must fail before asking for a decision") })
         }.exceptionOrNull() is IOException)
         assertTrue(Files.exists(source))
@@ -660,7 +659,7 @@ class FileOperationsTest {
         val engine = FileOperations()
         var completions = 0
         suspend fun copy(choice: ConflictChoice) = engine.copy(
-            node(root, "game.zip"), directory, move = false, sameParent = true,
+            node(root, "game.zip"), directory, TransferOptions(sameParent = true),
             onConflict = {
                 assertEquals(listOf("game.zip"), directory.children().map { it.name })
                 choice
@@ -685,7 +684,7 @@ class FileOperationsTest {
         val engine = FileOperations()
         var completed = 0
         suspend fun transfer(choice: ConflictChoice, move: Boolean = false) {
-            engine.copy(node(root, "game.zip"), node(root, "dest"), move,
+            engine.copy(node(root, "game.zip"), node(root, "dest"), TransferOptions(move = move),
                 onCompleted = { completed++ }, onConflict = {
                     assertEquals(3L, it.source.size)
                     assertEquals("game.zip", it.existing.name)
@@ -720,7 +719,7 @@ class FileOperationsTest {
         val existing = Files.writeString(target.resolve("game.zip"), "old")
         val engine = FileOperations()
         val result = runCatching {
-            engine.copy(node(root, "game.zip"), node(root, "dest"), move = true,
+            engine.copy(node(root, "game.zip"), node(root, "dest"), TransferOptions(move = true),
                 onConflict = { ConflictChoice.REPLACE }) {
                 assertEquals("old", Files.readString(existing))
                 throw IOException("Ошибка после частичной записи")
@@ -732,7 +731,7 @@ class FileOperationsTest {
         assertEquals(listOf("game.zip"), node(root, "dest").children().map { it.name })
 
         assertTrue(runCatching {
-            engine.copy(node(root, "game.zip"), node(root, "dest"), move = true,
+            engine.copy(node(root, "game.zip"), node(root, "dest"), TransferOptions(move = true),
                 onConflict = {
                     Files.writeString(existing, "edited while waiting")
                     ConflictChoice.REPLACE
@@ -751,13 +750,13 @@ class FileOperationsTest {
         val old = Files.writeString(Files.createDirectory(target.resolve("Games")).resolve("old"), "old")
         val engine = FileOperations()
         assertTrue(runCatching {
-            engine.copy(node(root, "Games"), node(root, "dest"), move = true, onConflict = {
+            engine.copy(node(root, "Games"), node(root, "dest"), TransferOptions(move = true), onConflict = {
                 assertFalse(it.canReplace)
                 assertTrue(it.canMerge)
                 ConflictChoice.REPLACE
             })
         }.isFailure)
-        engine.copy(node(root, "Games"), node(root, "dest"), move = true, onConflict = { ConflictChoice.KEEP_BOTH })
+        engine.copy(node(root, "Games"), node(root, "dest"), TransferOptions(move = true), onConflict = { ConflictChoice.KEEP_BOTH })
         assertEquals("old", Files.readString(old))
         assertFalse(Files.exists(target.resolve("Games/new")))
         assertEquals("new", Files.readString(target.resolve("Games (1)/new")))
@@ -776,7 +775,7 @@ class FileOperationsTest {
         Files.writeString(target.resolve("old.sav"), "old only")
         val conflicts = mutableListOf<TransferConflict>()
 
-        FileOperations().copy(node(root, "Games"), node(root, "dest"), move = false, onConflict = {
+        FileOperations().copy(node(root, "Games"), node(root, "dest"), onConflict = {
             conflicts.add(it)
             if (it.canMerge) ConflictChoice.MERGE else ConflictChoice.KEEP_BOTH
         })
@@ -804,7 +803,7 @@ class FileOperationsTest {
         Files.createDirectory(target.parent.resolve("EmptyAfterMove"))
         var completed = false
         val engine = FileOperations()
-        engine.copy(node(root, "Games"), node(root, "dest"), move = true,
+        engine.copy(node(root, "Games"), node(root, "dest"), TransferOptions(move = true),
             onConflict = { if (it.canMerge) ConflictChoice.MERGE else ConflictChoice.SKIP },
             onCompleted = { completed = true })
         assertFalse(completed)
@@ -815,7 +814,7 @@ class FileOperationsTest {
         assertFalse(Files.exists(source.resolve("unique")))
         assertFalse(Files.exists(source.parent.resolve("EmptyAfterMove")))
 
-        engine.copy(node(root, "Games"), node(root, "dest"), move = true,
+        engine.copy(node(root, "Games"), node(root, "dest"), TransferOptions(move = true),
             onConflict = { if (it.canMerge) ConflictChoice.MERGE else ConflictChoice.KEEP_BOTH },
             onCompleted = { completed = true })
         assertTrue(completed)
@@ -838,7 +837,7 @@ class FileOperationsTest {
                 override fun children() = node(root, "Games").children().sortedBy { it.name }
             }
             val result = runCatching {
-                FileOperations().copy(orderedSource, node(root, "dest"), move = true, onConflict = {
+                FileOperations().copy(orderedSource, node(root, "dest"), TransferOptions(move = true), onConflict = {
                     if (it.canMerge) ConflictChoice.MERGE
                     else if (cancel) ConflictChoice.CANCEL
                     else ConflictChoice.REPLACE
@@ -868,10 +867,10 @@ class FileOperationsTest {
             ConflictChoice.MERGE
         }
         assertTrue(runCatching {
-            engine.copy(node(root, "Games"), LocalOperationNode(root, root), false, sameParent = true, onConflict = merge)
+            engine.copy(node(root, "Games"), LocalOperationNode(root, root), TransferOptions(sameParent = true), onConflict = merge)
         }.exceptionOrNull() is IOException)
         assertTrue(runCatching {
-            engine.copy(node(root, "Games"), node(root, "Games/Nested"), false, onConflict = merge)
+            engine.copy(node(root, "Games"), node(root, "Games/Nested"), onConflict = merge)
         }.exceptionOrNull() is IOException)
         assertEquals("original", Files.readString(original))
         assertTrue(node(root, "Games/Nested/Games").children().isEmpty())

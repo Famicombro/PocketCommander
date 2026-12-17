@@ -48,7 +48,7 @@ class ZipArchiveTest {
             ZipArchive.withPrivateSnapshot(root.toFile(), { Files.newInputStream(archive) }) { tree, node ->
                 assertEquals(browsed, tree.at(segments).path)
                 val entry = tree.children.getValue(segments.first())
-                engine.copy(node(entry, segments.first()), LocalOperationNode(root, destination), move = false)
+                engine.copy(node(entry, segments.first()), LocalOperationNode(root, destination))
             }
             assertEquals("payload", Files.readString(destination.resolve(path)))
         }
@@ -120,7 +120,7 @@ class ZipArchiveTest {
         ZipArchive.withPrivateSnapshot(cache.toFile(), { Files.newInputStream(archive) }) { index, node ->
             val source = node(index.at(listOf("source")), "source")
             assertTrue(source.hasImmutableZipSnapshot())
-            engine.copy(source, local(root, "private-out"), move = false, observer = observer)
+            engine.copy(source, local(root, "private-out"), observer = observer)
         }
         assertEquals(2, sourceReads)
         assertEquals(2, verified)
@@ -133,8 +133,7 @@ class ZipArchiveTest {
         ZipArchive.read(archive.toFile()) { index, node ->
             val source = node(index.at(listOf("source")), "source")
             assertFalse(source.hasImmutableZipSnapshot())
-            engine.copy(source, local(root, "ordinary-out"), move = false, observer = observer,
-                verifyZipDestination = false)
+            engine.copy(source, local(root, "ordinary-out"), TransferOptions(verifyZipDestination = false), observer = observer)
         }
         assertEquals(4, sourceReads)
         assertEquals(2, verified)
@@ -160,9 +159,8 @@ class ZipArchiveTest {
         }
         val error = runCatching {
             ZipArchive.withPrivateSnapshot(root.toFile(), { Files.newInputStream(archive) }) { index, node ->
-                engine.copy(node(index.at(listOf("note.txt")), "note.txt"), local(root, "out"), move = false,
-                    onConflict = { assertTrue(it.canReplace); ConflictChoice.REPLACE }, observer = observer,
-                    verifyZipDestination = false)
+                engine.copy(node(index.at(listOf("note.txt")), "note.txt"), local(root, "out"), TransferOptions(verifyZipDestination = false),
+                    onConflict = { assertTrue(it.canReplace); ConflictChoice.REPLACE }, observer = observer)
             }
         }.exceptionOrNull()
         assertTrue(error is IOException)
@@ -204,7 +202,7 @@ class ZipArchiveTest {
                 ZipArchive.withPrivateSnapshot(cache.toFile(), { Files.newInputStream(archive) },
                     onCleanup = { phases.add("cache") }) { index, node ->
                     engine.copy(node(index.at(listOf("folder")), "folder"), LocalOperationNode(root, out),
-                        move = false, observer = observer, verifyZipDestination = verify, keepCompletedOnCancel = true)
+                        TransferOptions(verifyZipDestination = verify, keepCompletedOnCancel = true), observer = observer)
                 }
             }
             job.join()
@@ -250,7 +248,7 @@ class ZipArchiveTest {
             }
             ZipArchive.withPrivateSnapshot(cache.toFile(), { Files.newInputStream(archive) }) { index, node ->
                 engine.copy(node(index.at(listOf("folder")), "folder"), LocalOperationNode(root, out),
-                    move = false, observer = observer, keepCompletedOnCancel = true)
+                    TransferOptions(keepCompletedOnCancel = true), observer = observer)
             }
         }
         job.join()
@@ -283,8 +281,8 @@ class ZipArchiveTest {
                 override fun bytesVerified(count: Long) { verified += count }
             }
             ZipArchive.withPrivateSnapshot(root.toFile(), { Files.newInputStream(archive) }) { index, node ->
-                engine.copy(node(index.at(listOf("note.txt")), "note.txt"), local(root, name), move = false,
-                    observer = observer, verifyZipDestination = verify)
+                engine.copy(node(index.at(listOf("note.txt")), "note.txt"), local(root, name), TransferOptions(verifyZipDestination = verify),
+                    observer = observer)
             }
             assertEquals(1, reads)
             assertEquals(if (verify) 7L else 0L, verified)
@@ -311,8 +309,7 @@ class ZipArchiveTest {
         val archive = pack(root, "note.txt")
         val failure = runCatching {
             ZipArchive.withPrivateSnapshot(root.toFile(), { Files.newInputStream(archive) }) { index, node ->
-                engine.copy(node(index.at(listOf("note.txt")), "note.txt"), failingDestination, move = false,
-                    verifyZipDestination = false)
+                engine.copy(node(index.at(listOf("note.txt")), "note.txt"), failingDestination, TransferOptions(verifyZipDestination = false))
             }
         }.exceptionOrNull()
         assertEquals("write failed", failure?.message)
@@ -350,8 +347,8 @@ class ZipArchiveTest {
             assertTrue(saves.directory)
             assertTrue(saves.at(listOf("Empty")).directory)
             assertEquals("Games/Save/state.bin", saves.at(listOf("state.bin")).item().resource.id)
-            index.children.forEach { (name, entry) -> engine.copy(node(entry, name), local(root, "all"), move = false) }
-            engine.copy(node(saves, "Save"), local(root, "selected"), move = false)
+            index.children.forEach { (name, entry) -> engine.copy(node(entry, name), local(root, "all")) }
+            engine.copy(node(saves, "Save"), local(root, "selected"))
         }
         assertEquals("readme", Files.readString(root.resolve("all/README.txt")))
         assertEquals("save", Files.readString(root.resolve("all/Games/Save/state.bin")))
@@ -372,7 +369,7 @@ class ZipArchiveTest {
         val zip = pack(root, "Games")
         val conflicts = mutableListOf<TransferConflict>()
         ZipArchive.read(zip.toFile()) { index, node ->
-            engine.copy(node(index.at(listOf("Games")), "Games"), local(root, "out"), move = false,
+            engine.copy(node(index.at(listOf("Games")), "Games"), local(root, "out"),
                 onConflict = {
                     conflicts.add(it)
                     if (it.canMerge) ConflictChoice.MERGE else ConflictChoice.KEEP_BOTH
@@ -397,7 +394,7 @@ class ZipArchiveTest {
         ZipArchive.withPrivateSnapshot(root.toFile(), { Files.newInputStream(archive) }) { index, node ->
             val member = node(index.at(listOf("package.zip")), "package.zip")
             val directory = LocalOperationNode(root, root)
-            engine.copy(member, directory, move = false,
+            engine.copy(member, directory,
                 canReplaceTarget = { it.identity != archive },
                 onConflict = {
                     assertFalse(it.canReplace)
@@ -405,7 +402,7 @@ class ZipArchiveTest {
                 })
             coroutineScope {
                 val job = launch {
-                    engine.copy(member, directory, move = false, onConflict = { ConflictChoice.KEEP_BOTH }) { cancel() }
+                    engine.copy(member, directory, onConflict = { ConflictChoice.KEEP_BOTH }) { cancel() }
                 }
                 job.join()
                 assertTrue(job.isCancelled)
@@ -437,8 +434,7 @@ class ZipArchiveTest {
         for (invalid in listOf(original.copyOf(original.size - 10), directory.array())) {
             val error = runCatching {
                 ZipArchive.withPrivateSnapshot(root.toFile(), { invalid.inputStream() }) { tree, node ->
-                    engine.copy(node(tree.at(listOf(".hidden")), ".hidden"), local(root, "out"), move = false,
-                        verifyZipDestination = false)
+                    engine.copy(node(tree.at(listOf(".hidden")), ".hidden"), local(root, "out"), TransferOptions(verifyZipDestination = false))
                 }
             }.exceptionOrNull()
             assertTrue(error is IOException)
@@ -461,7 +457,7 @@ class ZipArchiveTest {
             }
             assertTrue(runCatching {
                 ZipArchive.read(zip.toFile()) { index, node ->
-                    index.children.forEach { (name, entry) -> engine.copy(node(entry, name), local(root, "out"), move = false) }
+                    index.children.forEach { (name, entry) -> engine.copy(node(entry, name), local(root, "out")) }
                 }
             }.exceptionOrNull() is IOException)
             assertTrue(Files.list(out).use { it.count() } == 0L)
@@ -504,8 +500,7 @@ class ZipArchiveTest {
         Files.createDirectory(root.resolve("out"))
         assertTrue(runCatching {
             ZipArchive.withPrivateSnapshot(root.toFile(), { Files.newInputStream(zip) }) { index, node ->
-                engine.copy(node(index.at(listOf("note.txt")), "note.txt"), local(root, "out"), move = false,
-                    verifyZipDestination = false)
+                engine.copy(node(index.at(listOf("note.txt")), "note.txt"), local(root, "out"), TransferOptions(verifyZipDestination = false))
             }
         }.exceptionOrNull() is IOException)
         assertFalse(Files.exists(root.resolve("out/note.txt")))

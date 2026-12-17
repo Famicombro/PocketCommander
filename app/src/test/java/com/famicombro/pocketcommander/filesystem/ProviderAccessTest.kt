@@ -72,7 +72,7 @@ class ProviderAccessTest {
             override fun create(name: String, directory: Boolean) = alias
         }
         for (move in listOf(false, true)) {
-            val failure = runCatching { FileOperations().copy(source, destination, move) }
+            val failure = runCatching { FileOperations().copy(source, destination, TransferOptions(move = move)) }
             assertTrue(failure.exceptionOrNull() is IOException)
             assertEquals("original", Files.readString(file))
         }
@@ -83,7 +83,7 @@ class ProviderAccessTest {
             override val address = ObjectAddress(document = "other" to "id")
         }
         assertNull(source.prepareReplacement(unknown))
-        assertTrue(runCatching { FileOperations().copy(unknown, folder, true) }.isFailure)
+        assertTrue(runCatching { FileOperations().copy(unknown, folder, TransferOptions(move = true)) }.isFailure)
         assertEquals("original", Files.readString(file))
     }
 }

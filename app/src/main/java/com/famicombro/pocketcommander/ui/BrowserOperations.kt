@@ -26,6 +26,7 @@ import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.filesystem.OperationStorage
 import com.famicombro.pocketcommander.filesystem.ReadMode
 import com.famicombro.pocketcommander.filesystem.SafTransferListings
+import com.famicombro.pocketcommander.filesystem.TransferOptions
 import com.famicombro.pocketcommander.filesystem.TransferConflict
 import com.famicombro.pocketcommander.filesystem.validateOperationName
 import com.famicombro.pocketcommander.filesystem.VolumeUnavailableException
@@ -562,7 +563,9 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                                 val target = storage.copyDestination(requireNotNull(destination), writeToken, safListings)
                                 try {
                                     val sameParent = storage.checkTransfer(source, target, destination)
-                                    engine.copy(source, target, move, sameParent,
+                                    val options = TransferOptions(move = move, sameParent = sameParent,
+                                        reportTreeTotals = reportTreeTotals)
+                                    engine.copy(source, target, options,
                                         onCompleted = { completed.add(item) },
                                         onConflict = { details ->
                                             policy.resolve(details) { awaitConflict(details, item.parent, destination) }
@@ -570,8 +573,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                                         },
                                         directoryIdentity = storage::transferIdentity,
                                         onMergedEntry = { mergedEntries++ },
-                                        observer = reporter,
-                                        reportTreeTotals = reportTreeTotals
+                                        observer = reporter
                                     )
                                 } finally {
                                     (target as? com.famicombro.pocketcommander.filesystem.ProtectedTarget)?.release()
@@ -656,7 +658,8 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                     else totals.totals()
                 val verify = verifyExtractedFiles || entries.any { !it.hasImmutableZipSnapshot() }
                 reporter.begin(ProgressStage.ZIP_EXTRACT, extractionTotals, archive.item.name, verifyExtraction = verify)
-                entries.forEach { transfer(it, protected, verify, keepCompletedOnCancel = true) }
+                val options = TransferOptions(verifyZipDestination = verify, keepCompletedOnCancel = true)
+                entries.forEach { transfer(it, protected, options) }
             }
         }
     }
@@ -672,10 +675,9 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         var merged = 0
         var timestampsSkipped = 0
 
-        suspend fun transfer(node: OperationNode, protected: List<ObjectAddress>, verifyZipDestination: Boolean = true,
-            keepCompletedOnCancel: Boolean = false) {
+        suspend fun transfer(node: OperationNode, protected: List<ObjectAddress>, options: TransferOptions = TransferOptions()) {
             reporter.fileStarted(node.name)
-            timestampsSkipped += engine.copy(node, target, move = false, onCompleted = { completed++ },
+            timestampsSkipped += engine.copy(node, target, options, onCompleted = { completed++ },
                 onConflict = { details ->
                     policy.resolve(details) { awaitConflict(details, source, destination) }
                         .also { if (it == ConflictChoice.SKIP) skipped++ }
@@ -686,7 +688,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                     val address = targetNode.address
                     protected.all { it.relation(address) == Relation.DISTINCT }
                 },
-                observer = reporter, verifyZipDestination = verifyZipDestination, keepCompletedOnCancel = keepCompletedOnCancel)
+                observer = reporter)
         }
     }
 

@@ -48,7 +48,7 @@ class DirectMoveAndroidTest {
             storage.renameInDirectory(node(uppercase), parent, renamed.fileName.toString())
             assertFalse(Files.exists(uppercase))
             val folder = Files.createDirectory(root.resolve("folder"))
-            FileOperations().copy(node(renamed), node(folder), move = true, onBytes = { fail("Unexpected content copy") })
+            FileOperations().copy(node(renamed), node(folder), TransferOptions(move = true), onBytes = { fail("Unexpected content copy") })
             assertFalse(Files.exists(renamed))
             storage.renameInDirectory(node(folder), parent, "renamed-folder")
             assertFalse(Files.exists(folder))
@@ -68,10 +68,9 @@ class DirectMoveAndroidTest {
             Files.write(sourceFolder.resolve("sample"), byteArrayOf(21))
             val noCopy: (Int) -> Unit = { fail("Unexpected content copy") }
             val engine = FileOperations()
-            engine.copy(node(empty), node(root), move = true, targetName = "EMPTY", onBytes = noCopy)
-            engine.copy(node(sourceFolder.resolve("sample")), node(sourceFolder), move = true,
-                targetName = "SAMPLE", onBytes = noCopy)
-            engine.copy(node(sourceFolder), node(destination), move = true, onBytes = noCopy)
+            engine.copy(node(empty), node(root), TransferOptions(move = true, targetName = "EMPTY"), onBytes = noCopy)
+            engine.copy(node(sourceFolder.resolve("sample")), node(sourceFolder), TransferOptions(move = true, targetName = "SAMPLE"), onBytes = noCopy)
+            engine.copy(node(sourceFolder), node(destination), TransferOptions(move = true), onBytes = noCopy)
             assertFalse(Files.exists(sourceFolder))
             assertTrue(Files.isDirectory(root.resolve("EMPTY")))
             assertArrayEquals(byteArrayOf(21), Files.readAllBytes(destination.resolve("source-folder/SAMPLE")))

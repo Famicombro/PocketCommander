@@ -61,20 +61,20 @@ class SafStorageAndroidTest {
             val destination = root.copy(folders = listOf(SafFolder(folder.id, folder.name)))
             val file = provider.add("root", "moved.txt", flags = Document.FLAG_SUPPORTS_MOVE)
             val target = storage.directory(destination)
-            FileOperations().copy(storage.source(file.source(root)), target, move = true)
+            FileOperations().copy(storage.source(file.source(root)), target, TransferOptions(move = true))
             assertEquals(1, provider.moves)
             assertEquals(0, provider.opens)
             assertTrue(provider.children(folder.id).any { it.name == "moved.txt" })
 
             val conflicting = provider.add("root", "moved.txt", flags = Document.FLAG_SUPPORTS_MOVE)
-            val conflict = runCatching { FileOperations().copy(storage.source(conflicting.source(root)), target, move = true) }
+            val conflict = runCatching { FileOperations().copy(storage.source(conflicting.source(root)), target, TransferOptions(move = true)) }
             assertTrue(conflict.exceptionOrNull() is FileAlreadyExistsException)
             assertEquals(1, provider.moves)
             assertEquals(0, provider.opens)
 
             val copy = provider.add("root", "fallback.txt", flags = Document.FLAG_SUPPORTS_DELETE)
             copy.file.writeText("fallback")
-            FileOperations().copy(storage.source(copy.source(root)), target, move = true)
+            FileOperations().copy(storage.source(copy.source(root)), target, TransferOptions(move = true))
             assertEquals(1, provider.moves)
             assertFalse(provider.children("root").any { it.name == "fallback.txt" })
             assertEquals("fallback", provider.byName(folder.id, "fallback.txt").file.readText())
@@ -89,7 +89,7 @@ class SafStorageAndroidTest {
             val file = provider.add("root", "old.txt")
             provider.failAfterMove = true
             val result = runCatching {
-                FileOperations().copy(storage.source(file.source(root)), storage.directory(destination), move = true)
+                FileOperations().copy(storage.source(file.source(root)), storage.directory(destination), TransferOptions(move = true))
             }
             assertTrue(result.exceptionOrNull() is IOException)
             assertEquals(1, provider.moves)
@@ -120,7 +120,7 @@ class SafStorageAndroidTest {
             val listings = SafTransferListings()
             for (file in files) {
                 FileOperations().copy(storage.source(file, safListings = listings),
-                    storage.copyDestination(destination, null, listings), move = false)
+                    storage.copyDestination(destination, null, listings))
             }
             assertEquals(1, provider.listings["root"])
             assertEquals(1, provider.listings[folder.id])
