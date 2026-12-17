@@ -1,6 +1,0 @@
-cmake_minimum_required(VERSION 3.22.1)
-project(pocket_rename LANGUAGES C)
-add_library(pocket_rename SHARED rename.c)
-target_compile_options(pocket_rename PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(pocket_rename PRIVATE dl)
-target_link_options(pocket_rename PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")

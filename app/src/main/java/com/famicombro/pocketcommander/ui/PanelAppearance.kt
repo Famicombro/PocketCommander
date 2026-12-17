@@ -55,8 +55,10 @@ internal fun Modifier.filePanelOutline(
         drawContent()
         val emphasis = if (dual) transition.panelEmphasis(id) else if (active) 1f else 0f
         val color = if (dual) lerp(quiet, accent, emphasis) else accent
+        val radius = appearance.value.outlineRadius
+        val outlineRadius = if (dual) radius else radius * emphasis
         drawPocketCursor(Rect(Offset.Zero, size), color,
-            appearance.value.outlineRadius * emphasis, (1f + emphasis).dp)
+            outlineRadius, (1f + emphasis).dp)
     }
 }
 

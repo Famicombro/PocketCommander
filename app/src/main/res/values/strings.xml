@@ -27,18 +27,6 @@
     <string name="browser_other">Other</string>
     <string name="browser_saf_advanced">SAF</string>
     <string name="extended_access">Advanced access</string>
-    <string name="rename_diagnostics">Native rename diagnostics</string>
-    <string name="rename_diagnostics_description">Choose a drive to run tests on temporary files</string>
-    <string name="rename_diagnostics_usb">USB storage</string>
-    <string name="rename_diagnostics_removable">Removable storage</string>
-    <string name="rename_diagnostics_copy">Copy diagnostic report</string>
-    <string name="rename_diagnostics_cases">Scenarios checked: %1$d / %2$d</string>
-    <string name="rename_diagnostics_report_ready">Diagnostic report ready to copy.</string>
-    <string name="rename_compare">Compare Android rename methods</string>
-    <string name="rename_compare_stress">Large test fixtures</string>
-    <string name="rename_compare_stress_detail">10,000 files, plus a 1 GiB file for Direct. Setup may take several minutes.</string>
-    <string name="rename_compare_saf">Choose a local folder through SAF</string>
-    <string name="rename_compare_fixture">Test files created: %1$d / %2$d</string>
     <string name="extended_hint">Access denied. Check Settings → Advanced access for available options.</string>
     <string name="adb_inaccessible">Access denied. Check your session in Advanced access. Device firmware may restrict reading.</string>
     <string name="saf_limits">System folder picker. Android 11 and later restrict access to Android/data and Android/obb.</string>
@@ -383,6 +371,8 @@
     <string name="pc_saf_provider_does_not_allow_writing">SAF provider does not allow writing</string>
     <string name="pc_cannot_write_document">Cannot write document</string>
     <string name="pc_saf_provider_does_not_allow_creation">SAF provider does not allow creation</string>
+    <string name="pc_saf_rename_failed">The provider did not confirm the rename</string>
+    <string name="pc_saf_move_failed">The provider did not confirm the move</string>
     <string name="pc_could_not_create_document">Could not create document</string>
     <string name="pc_provider_returned_an_existing_or_unrelated">Provider returned an existing or unrelated document</string>
     <string name="pc_new_document_not_found_in_folder">New document not found in folder</string>

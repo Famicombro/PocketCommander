@@ -55,6 +55,51 @@ internal fun validateOperationName(name: String) {
     }
 }
 
+internal class SafTransferListings {
+    private val entries = mutableMapOf<Pair<Uri, String>, SafChildIndex>()
+
+    fun children(tree: Uri, parent: String, load: () -> Map<String, String>): SafChildIndex =
+        entries.getOrPut(tree to parent) { SafChildIndex(load()) }
+
+    fun invalidate(tree: Uri, parent: String) {
+        entries.remove(tree to parent)
+    }
+
+    fun removed(tree: Uri, parent: String, id: String) {
+        entries[tree to parent]?.remove(id)
+        entries.remove(tree to id)
+    }
+}
+
+internal class SafChildIndex(initial: Map<String, String>) {
+    private val ids = initial.toMutableMap()
+    private val nameCounts = initial.values.groupingBy { it }.eachCount().toMutableMap()
+
+    private val foldedNames = initial.values.groupingBy { it.lowercase(java.util.Locale.ROOT) }.eachCount().toMutableMap()
+
+    fun containsId(id: String): Boolean = id in ids
+    fun containsName(name: String): Boolean = name in nameCounts
+    fun hasNameIgnoringCase(name: String): Boolean = name.lowercase(java.util.Locale.ROOT) in foldedNames
+
+    fun add(id: String, name: String) {
+        check(ids.putIfAbsent(id, name) == null)
+        nameCounts[name] = (nameCounts[name] ?: 0) + 1
+        val folded = name.lowercase(java.util.Locale.ROOT)
+        foldedNames[folded] = (foldedNames[folded] ?: 0) + 1
+    }
+
+    fun remove(id: String) {
+        val name = ids.remove(id) ?: return
+        nameCounts.decrement(name)
+        foldedNames.decrement(name.lowercase(java.util.Locale.ROOT))
+    }
+
+    private fun MutableMap<String, Int>.decrement(key: String) {
+        val count = getValue(key)
+        if (count == 1) remove(key) else this[key] = count - 1
+    }
+}
+
 internal class OperationStorage(private val context: Context) {
     private val shared = SharedStorageAccess(context)
     private val resolver = context.contentResolver
@@ -146,6 +191,9 @@ internal class OperationStorage(private val context: Context) {
     }
 
     internal suspend fun renameInDirectory(node: OperationNode, parent: OperationNode, name: String): NameChange {
+        if (node is SafNode && parent is SafNode) {
+            node.tryRename(parent, name)?.let { return it.asNameChange() }
+        }
         val caseOnly = node.name.equals(name, ignoreCase = true) &&
             (parent !is LocalOperationNode || Files.exists(parent.path.resolve(name), NOFOLLOW_LINKS))
         if (caseOnly) {
@@ -252,12 +300,16 @@ internal class OperationStorage(private val context: Context) {
         else -> error(appText(Msg.unsupported_storage))
     }
 
-    fun source(source: OperationSource, requireUnchanged: Boolean = true): OperationNode {
+    fun source(
+        source: OperationSource, requireUnchanged: Boolean = true, safListings: SafTransferListings? = null
+    ): OperationNode {
         val expected = source.item
-        val parent = directory(source.parent)
+        val parent = directory(source.parent, safListings)
         val entries = when (parent) {
             is LocalOperationNode -> listOf(parent.child(expected.name))
             is AdbNode -> parent.listedChildren()
+            is SafNode -> listOfNotNull((expected.resource as? DocumentResource)?.documentId
+                ?.let(parent::listedChild))
             else -> parent.children()
         }
         val node = entries.singleOrNull { node ->
@@ -289,8 +341,10 @@ internal class OperationStorage(private val context: Context) {
         return writePermits.canWriteIn(location.mode, location.parts)
     }
 
-    fun copyDestination(location: BrowserLocation, token: Any?): OperationNode {
-        val target = directory(location)
+    fun copyDestination(
+        location: BrowserLocation, token: Any?, safListings: SafTransferListings? = null
+    ): OperationNode {
+        val target = directory(location, safListings)
         if (target !is AdbNode) return target
         return ProtectedTarget.connect(target, context.noBackupFilesDir, token)
     }
@@ -317,7 +371,29 @@ internal class OperationStorage(private val context: Context) {
         }
     }
 
-    fun directory(location: BrowserLocation): OperationNode {
+    internal fun canRenameSafSource(item: OperationSource): Boolean {
+        val node = source(item) as? SafNode ?: return false
+        if (node.capabilities().allows(Ability.RENAME)) return true
+        return canCreateIn(item.parent) && node.capabilities().allows(Ability.DELETE)
+    }
+
+    internal suspend fun canStageMoveSources(
+        sources: List<OperationSource>, destination: BrowserLocation? = null
+    ): Boolean {
+        if (sources.isEmpty()) return false
+        return sources.groupBy { it.parent }.all { (parent, items) ->
+            if (parent !is BrowserLocation.Saf ||
+                destination != null && (destination !is BrowserLocation.Saf ||
+                    destination.treeUri.toUri().authority != parent.treeUri.toUri().authority)
+            ) return@all canRemoveSources(items)
+            val coroutine = currentCoroutineContext()
+            val folder = directory(parent) as SafNode
+            folder.canRemoveChildren(items, coroutine::ensureActive,
+                Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_MOVE)
+        }
+    }
+
+    fun directory(location: BrowserLocation, safListings: SafTransferListings? = null): OperationNode {
         return when (location) {
             BrowserLocation.Home, BrowserLocation.Volumes -> throw IOException(appText(Msg.pc_select_a_destination_folder))
             is BrowserLocation.Archive -> throw IOException(appText(Msg.pc_archive_is_read_only))
@@ -338,9 +414,9 @@ internal class OperationStorage(private val context: Context) {
                 if (tree.scheme != "content" || !DocumentsContract.isTreeUri(tree) ||
                     DocumentsContract.getTreeDocumentId(tree) != location.rootId
                 ) throw SecurityException(appText(Msg.pc_invalid_saf_tree))
-                var node = SafNode(tree, location.rootId)
+                var node = SafNode(tree, location.rootId, listings = safListings)
                 for (folder in location.folders) {
-                    node = node.children().filterIsInstance<SafNode>().singleOrNull { it.id == folder.id && it.isDirectory }
+                    node = node.listedChild(folder.id)?.takeIf { it.isDirectory }
                         ?: throw IOException(appText(Msg.pc_saf_folder_unavailable))
                 }
                 node.requireDirectory()
@@ -424,11 +500,23 @@ internal class OperationStorage(private val context: Context) {
 
     private data class SafMetadata(val name: String, val mime: String, val flags: Int, val size: Long?, val modified: Long?)
 
-    private inner class SafNode(
+    internal inner class SafNode(
         val tree: Uri, val id: String, val parentId: String? = null,
-        private val listedForDeletion: Boolean = false
+        private val listedForDeletion: Boolean = false,
+        private val listings: SafTransferListings? = null,
+        private val ancestors: List<String> = emptyList(),
+        private val createdHere: Boolean = false,
+        val uri: Uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
     ) : OperationNode {
-        val uri get() = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+        private fun child(childId: String, created: Boolean = false, returnedUri: Uri? = null) =
+            SafNode(tree, childId, id, listings = listings, ancestors = ancestors + id,
+                createdHere = created, uri = returnedUri ?: DocumentsContract.buildDocumentUriUsingTree(tree, childId))
+
+        private fun listedChildrenIndex(): SafChildIndex =
+            listings?.children(tree, id) { childEntries(id) } ?: SafChildIndex(childEntries(id))
+
+        fun listedChild(childId: String): SafNode? =
+            if (listedChildrenIndex().containsId(childId)) child(childId) else null
         val mime get() = metadata().mime
         override val identity: Any get() = tree to id
         override val address get() = ObjectAddress(external = safAddress(tree, id),
@@ -473,7 +561,9 @@ internal class OperationStorage(private val context: Context) {
                 id == DocumentsContract.getTreeDocumentId(tree), grant)
         }
 
-        fun canRemoveChildren(sources: List<OperationSource>, checkCancellation: () -> Unit): Boolean {
+        fun canRemoveChildren(
+            sources: List<OperationSource>, checkCancellation: () -> Unit, flags: Int = Document.FLAG_SUPPORTS_DELETE
+        ): Boolean {
             permission(true)
             val wanted = sources.associateBy {
                 (it.item.resource as? DocumentResource)?.documentId ?: return false
@@ -486,7 +576,7 @@ internal class OperationStorage(private val context: Context) {
                     val childId = cursor.getString(0)
                     val expected = wanted.remove(childId) ?: continue
                     if (childId == id || childId == DocumentsContract.getTreeDocumentId(tree) ||
-                        cursor.getString(1) != expected.item.name || cursor.getInt(2) and Document.FLAG_SUPPORTS_DELETE == 0
+                        cursor.getString(1) != expected.item.name || cursor.getInt(2) and flags == 0
                     ) return false
                 }
                 wanted.isEmpty() && !cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING, false) &&
@@ -520,7 +610,7 @@ internal class OperationStorage(private val context: Context) {
 
         override fun children(): List<OperationNode> {
             requireDirectory()
-            return childEntries(id).keys.map { child -> SafNode(tree, child, id) }
+            return childEntries(id).keys.map { child(it) }
         }
 
         override suspend fun visitDeletionChildren(visit: suspend (OperationNode) -> Unit) {
@@ -535,7 +625,7 @@ internal class OperationStorage(private val context: Context) {
             val entries = childEntries(id)
             val exact = entries.filterValues { it == name }
             val matches = exact.ifEmpty { entries.filterValues { it.equals(name, ignoreCase = true) } }
-            return matches.keys.singleOrNull()?.let { SafNode(tree, it, id) }
+            return matches.keys.singleOrNull()?.let { child(it) }
         }
 
         override suspend fun visitPropertyChildren(
@@ -600,7 +690,14 @@ internal class OperationStorage(private val context: Context) {
         }
 
         private fun checkParent() {
-            if (parentId != null && id !in childEntries(parentId)) throw IOException(appText(Msg.pc_document_moved_or_deleted))
+            val parent = parentId ?: return
+            val path = try {
+                DocumentsContract.findDocumentPath(resolver, uri)?.path
+            } catch (_: UnsupportedOperationException) {
+                null
+            }
+            if (path?.lastOrNull() == id && path.getOrNull(path.lastIndex - 1) == parent) return
+            if (id !in childEntries(parent)) throw IOException(appText(Msg.pc_document_moved_or_deleted))
         }
 
         fun readUri(): Uri {
@@ -617,7 +714,8 @@ internal class OperationStorage(private val context: Context) {
 
         override fun openWrite(): java.io.OutputStream {
             permission(true)
-            checkParent()
+            // createDocument establishes the parent of its returned document.
+            if (!createdHere) checkParent()
             if (!capabilities().allows(Ability.WRITE)) throw IOException(appText(Msg.pc_saf_provider_does_not_allow_writing))
             return resolver.openOutputStream(uri, "w") ?: throw IOException(appText(Msg.pc_cannot_write_document))
         }
@@ -625,34 +723,116 @@ internal class OperationStorage(private val context: Context) {
         override fun create(name: String, directory: Boolean): OperationNode {
             validateOperationName(name)
             permission(true)
-            checkParent()
+            if (!createdHere) checkParent()
             if (!capabilities().allows(Ability.CREATE_DIRECTORY)) {
                 throw IOException(appText(Msg.pc_saf_provider_does_not_allow_creation))
             }
-            val before = childEntries(id)
-            if (name in before.values) throw FileAlreadyExistsException(name)
+            val before = listedChildrenIndex()
+            if (before.containsName(name)) throw FileAlreadyExistsException(name)
             val mime = if (directory) DocumentsContract.Document.MIME_TYPE_DIR
             else MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
                 ?: "application/octet-stream"
             val created = DocumentsContract.createDocument(resolver, uri, mime, name)
                 ?: throw IOException(appText(Msg.pc_could_not_create_document))
-            val childId = DocumentsContract.getDocumentId(created)
-            if (created.authority != tree.authority || childId == id || childId in before) {
+            val child = returnedChild(created)
+            if (before.containsId(child.id)) {
                 throw IOException(appText(Msg.pc_provider_returned_an_existing_or_unrelated))
             }
-            val after = childEntries(id)
-            if (childId !in after) throw IOException(appText(Msg.pc_new_document_not_found_in_folder))
-            val child = SafNode(tree, childId, id)
-            val nameChanged = after[childId] != name
-            val occupied = after.any { (otherId, otherName) ->
-                otherId != childId && otherName.equals(name, ignoreCase = nameChanged)
-            }
-            if (occupied || nameChanged || child.isDirectory != directory) {
+            child.checkParent()
+            val metadata = child.metadata()
+            if (metadata.name != name || (metadata.mime == Document.MIME_TYPE_DIR) != directory) {
+                val occupied = childEntries(id).any { (otherId, otherName) ->
+                    otherId != child.id && otherName.equals(name, ignoreCase = metadata.name != name)
+                }
                 child.deleteEmpty()
                 if (occupied) throw FileAlreadyExistsException(name)
                 throw IOException(appText(Msg.pc_provider_changed_the_new_document_name))
             }
+            before.add(child.id, name)
             return child
+        }
+
+        private fun returnedChild(result: Uri, created: Boolean = true): SafNode {
+            val childId = DocumentsContract.getDocumentId(result)
+            if (result.authority != tree.authority || childId == id || childId in ancestors ||
+                childId == DocumentsContract.getTreeDocumentId(tree)
+            ) throw IOException(appText(Msg.pc_provider_returned_an_existing_or_unrelated))
+            // Use the returned document ID under the destination grant if the provider returned a bare URI
+            // or a URI scoped to the source tree.
+            val accessUri = result.takeIf {
+                DocumentsContract.isTreeUri(it) &&
+                    DocumentsContract.getTreeDocumentId(it) == DocumentsContract.getTreeDocumentId(tree)
+            }
+            return child(childId, created, accessUri)
+        }
+
+        suspend fun tryRename(parent: SafNode, name: String): SafNode? {
+            val current = metadata()
+            if (current.flags and Document.FLAG_SUPPORTS_RENAME == 0) return null
+            permission(true)
+            if (parent.tree != tree || parent.id != parentId || id == DocumentsContract.getTreeDocumentId(tree))
+                throw SecurityException(appText(Msg.pc_invalid_saf_tree))
+            val entries = parent.childEntries(parent.id)
+            if (entries[id] != current.name) throw IOException(appText(Msg.pc_document_moved_or_deleted))
+            if (entries.any { (otherId, otherName) -> otherId != id && otherName.equals(name, ignoreCase = true) })
+                throw FileAlreadyExistsException(name)
+            currentCoroutineContext().ensureActive()
+            if (current.name == name) return this
+            if (!current.name.equals(name, ignoreCase = true)) return renameDocument(parent, name, current.mime)
+
+            // Some providers choose a suffixed name if the old spelling still occupies the target.
+            val temporaryName = "PocketCommander-${UUID.randomUUID()}"
+            val temporary = renameDocument(parent, temporaryName, current.mime)
+            return try {
+                temporary.renameDocument(parent, name, current.mime)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                throw IOException(appText(Msg.pc_could_not_finish_changing_case_check, temporaryName,
+                    workerError(error.message.orEmpty())), error)
+            }
+        }
+
+        private fun renameDocument(parent: SafNode, name: String, mime: String): SafNode {
+            val result = DocumentsContract.renameDocument(resolver, uri, name)
+                ?: throw IOException(appText(Msg.pc_saf_rename_failed))
+            parent.listings?.invalidate(parent.tree, parent.id)
+            return parent.returnedChild(result, created = false).also { it.checkSystemResult(name, mime) }
+        }
+
+        suspend fun tryMove(destination: SafNode, name: String): SafNode? {
+            if (tree.authority != destination.tree.authority || parentId == null || parentId == destination.id)
+                return null
+            val current = metadata()
+            if (current.flags and Document.FLAG_SUPPORTS_MOVE == 0 || current.name != name) return null
+            if (id == DocumentsContract.getTreeDocumentId(tree) || id == destination.id || id in destination.ancestors)
+                throw IOException(appText(Msg.pc_destination_is_inside_the_source_folder))
+            permission(true)
+            checkParent()
+            destination.permission(true)
+            val target = destination.metadata()
+            if (target.mime != Document.MIME_TYPE_DIR || target.flags and Document.FLAG_DIR_SUPPORTS_CREATE == 0)
+                return null
+            val entries = destination.listedChildrenIndex()
+            if (entries.hasNameIgnoringCase(name)) return null
+            currentCoroutineContext().ensureActive()
+            val sourceParent = DocumentsContract.buildDocumentUriUsingTree(tree, parentId)
+            val result = DocumentsContract.moveDocument(resolver, uri, sourceParent, destination.uri)
+                ?: throw IOException(appText(Msg.pc_saf_move_failed))
+            listings?.removed(tree, parentId, id)
+            val moved = destination.returnedChild(result, created = false)
+            if (entries.containsId(moved.id))
+                throw IOException(appText(Msg.pc_provider_returned_an_existing_or_unrelated))
+            moved.checkSystemResult(name, current.mime)
+            entries.add(moved.id, name)
+            return moved
+        }
+
+        private fun checkSystemResult(name: String, mime: String) {
+            checkParent()
+            val actual = metadata()
+            if (actual.name != name || (actual.mime == Document.MIME_TYPE_DIR) != (mime == Document.MIME_TYPE_DIR))
+                throw IOException(appText(Msg.pc_provider_changed_the_new_document_name))
         }
 
         private fun deletionMetadata(checkMembership: Boolean = true): SafMetadata {
@@ -675,6 +855,7 @@ internal class OperationStorage(private val context: Context) {
                 throw IOException(appText(Msg.pc_folder_changed_and_is_not_empty))
             }
             if (!DocumentsContract.deleteDocument(resolver, uri)) throw IOException(appText(Msg.pc_document_not_deleted))
+            parentId?.let { listings?.removed(tree, it, id) }
         }
     }
 }
@@ -840,7 +1021,7 @@ internal class LocalOperationNode(
 
     override fun children(): List<OperationNode> = listChildren()
 
-    suspend fun visitLocalChildren(write: Boolean, visit: suspend (LocalOperationNode, Boolean) -> Unit) {
+    suspend fun visitLocalChildren(write: Boolean, visit: suspend (LocalOperationNode, BasicFileAttributes) -> Unit) {
         val coroutine = currentCoroutineContext()
         if (!checked(write).isDirectory) throw IOException(appText(Msg.pc_item_is_not_a_folder))
         Files.newDirectoryStream(path).use { entries ->
@@ -851,7 +1032,7 @@ internal class LocalOperationNode(
                 coroutine.ensureActive()
                 val child = iterator.next()
                 val attrs = readAttributes(child)
-                visit(at(child, attrs), attrs.isDirectory)
+                visit(at(child, attrs), attrs)
             }
         }
         checked(write)

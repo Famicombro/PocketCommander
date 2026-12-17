@@ -176,6 +176,14 @@ internal class FileOperations {
             }
         }
         source.requireSeparate(destination)
+        if (move && source is OperationStorage.SafNode && destination is OperationStorage.SafNode) {
+            val moved = source.tryMove(destination, targetName ?: source.name)
+            if (moved != null) {
+                onCompleted(moved)
+                if (!moved.isDirectory) observer?.fileProcessed()
+                return@withContext 0
+            }
+        }
         val snapshot = captureForOperation(source, observer.takeIf { reportTreeTotals })
         val destinationDocument = destination.address.document
         if (snapshot.directory && destinationDocument != null &&
@@ -183,8 +191,7 @@ internal class FileOperations {
         ) throw IOException(appText(Msg.pc_destination_is_inside_the_source_folder))
         val transfer = Transfer(move, onConflict, directoryIdentity, onMergedEntry, canReplaceTarget, observer, onBytes,
             verifyZipDestination, keepCompletedOnCancel)
-        copyEntry(snapshot, destination, transfer, onCompleted, sameParent, targetName,
-            reportTreeTotals = reportTreeTotals)
+        copyEntry(snapshot, destination, transfer, onCompleted, sameParent, targetName)
     }
 
     private class Transfer(
@@ -213,8 +220,7 @@ internal class FileOperations {
         onCompleted: (OperationNode) -> Unit,
         sameParent: Boolean = false,
         targetName: String? = null,
-        branch: MergeBranch? = null,
-        reportTreeTotals: Boolean = false
+        branch: MergeBranch? = null
     ): Int {
         currentCoroutineContext().ensureActive()
         val source = snapshot.node
@@ -288,8 +294,7 @@ internal class FileOperations {
         var completedNode: OperationNode = target
         try {
             if (destination is LocalOperationNode) {
-                val bytes = treeSize(snapshot)
-                if (reportTreeTotals) transfer.observer?.discoveredTotals(snapshot.fileCount, bytes)
+                val bytes = snapshot.bytes
                 val directory = destination.path.toFile()
                 if (bytes != null && directory.totalSpace > 0 && bytes > directory.usableSpace) {
                     throw IOException(appText(Msg.pc_not_enough_space))
@@ -421,7 +426,7 @@ internal class FileOperations {
                 children.add(child)
                 files += child.fileCount
             }
-            if (node is LocalOperationNode) node.visitLocalChildren(write = true) { item, folder -> add(item, folder) }
+            if (node is LocalOperationNode) node.visitLocalChildren(write = true) { item, attrs -> add(item, attrs.isDirectory) }
             else node.visitDeletionChildren { add(it) }
             return Tree(node, children, directory = true, fileCount = files)
         } finally {
@@ -435,41 +440,44 @@ internal class FileOperations {
         var digest: ByteArray? = null,
         val originalModified: Long? = null,
         val directory: Boolean = false,
-        val fileCount: Long = 1
+        val fileCount: Long = 1,
+        val bytes: Long? = null
     )
 
     private suspend fun captureForOperation(node: OperationNode, observer: OperationObserver?): Tree {
         val tree = capture(node, 0, emptySet(), countFiles = observer != null)
-        observer?.discoveredTotals(tree.fileCount, null)
+        observer?.discoveredTotals(tree.fileCount, tree.bytes)
         return tree
     }
 
-    private suspend fun capture(node: OperationNode, depth: Int, parents: Set<Any>, countFiles: Boolean,
-        listedDirectory: Boolean? = null): Tree {
+    private suspend fun capture(
+        node: OperationNode, depth: Int, parents: Set<Any>, countFiles: Boolean, listed: PropertyInfo? = null
+    ): Tree {
         checkTree(node, depth, parents)
-        val directory = listedDirectory ?: node.isDirectory
-        val children = if (directory) {
-            val ancestors = parents + node.identity
-            if (node is LocalOperationNode) {
-                val entries = mutableListOf<Tree>()
-                node.visitLocalChildren(write = false) { item, folder ->
-                    entries.add(capture(item, depth + 1, ancestors, countFiles, folder))
-                }
-                entries
-            } else node.children().map { capture(it, depth + 1, ancestors, countFiles) }
-        } else emptyList()
-        return Tree(node, children, directory = directory,
-            fileCount = if (directory && countFiles) children.sumOf { it.fileCount } else 1)
-    }
+        val info = listed ?: when (node) {
+            is LocalOperationNode, is OperationStorage.SafNode -> node.propertyInfo()
+            else -> if (node.isDirectory) PropertyInfo(true) else PropertyInfo(false, node.size)
+        }
+        if (!info.directory) return Tree(node, emptyList(), bytes = info.size)
 
-    private suspend fun treeSize(tree: Tree): Long? {
-        currentCoroutineContext().ensureActive()
-        val node = tree.node
-        val attributes = (node as? LocalOperationNode)?.propertyInfo()
-        if (!(attributes?.directory ?: node.isDirectory)) return if (attributes != null) attributes.size else node.size
-        var total = 0L
-        for (child in tree.children) total = Math.addExact(total, treeSize(child) ?: return null)
-        return total
+        val ancestors = parents + node.identity
+        val children = mutableListOf<Tree>()
+        var files = 0L
+        var bytes: Long? = 0L
+        suspend fun add(child: OperationNode, metadata: PropertyInfo? = null) {
+            val entry = capture(child, depth + 1, ancestors, countFiles, metadata)
+            children.add(entry)
+            if (countFiles) files += entry.fileCount
+            bytes = bytes?.let { sum ->
+                entry.bytes?.takeIf { it <= Long.MAX_VALUE - sum }?.let { sum + it }
+            }
+        }
+        if (node is LocalOperationNode) {
+            node.visitLocalChildren(write = false) { item, attrs ->
+                add(item, PropertyInfo(attrs.isDirectory, attrs.size().takeIf { attrs.isRegularFile }))
+            }
+        } else node.children().forEach { add(it) }
+        return Tree(node, children, directory = true, fileCount = if (countFiles) files else 1, bytes = bytes)
     }
 
     private class RetainedFiles {
@@ -584,7 +592,7 @@ internal class FileOperations {
         val directory = node.isDirectory
         val size = try {
             if (!directory) node.size
-            else if (snapshot != null) treeSize(snapshot)
+            else if (snapshot != null) snapshot.bytes
             else properties(listOf(node)).takeUnless { it.incomplete }?.size
         } catch (error: CancellationException) {
             throw error

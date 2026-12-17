@@ -24,6 +24,7 @@ import com.famicombro.pocketcommander.filesystem.FileOperations
 import com.famicombro.pocketcommander.filesystem.OperationFailure
 import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.filesystem.OperationStorage
+import com.famicombro.pocketcommander.filesystem.SafTransferListings
 import com.famicombro.pocketcommander.filesystem.TransferConflict
 import com.famicombro.pocketcommander.filesystem.validateOperationName
 import com.famicombro.pocketcommander.filesystem.VolumeUnavailableException
@@ -31,9 +32,6 @@ import com.famicombro.pocketcommander.filesystem.formatFileSize
 import com.famicombro.pocketcommander.filesystem.OperationNode
 import com.famicombro.pocketcommander.filesystem.ObjectAddress
 import com.famicombro.pocketcommander.filesystem.Relation
-import com.famicombro.pocketcommander.filesystem.DirectRenameBenchmark
-import com.famicombro.pocketcommander.filesystem.NativeRenameDiagnostics
-import com.famicombro.pocketcommander.filesystem.RenameDiagnosticVolume
 import com.famicombro.pocketcommander.filesystem.hasImmutableZipSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -187,8 +185,6 @@ internal class BrowserOperations {
     var notice by mutableStateOf<FileOperationNotice?>(null)
         private set
     val progress = MutableStateFlow(OperationProgress())
-    var renameDiagnosticReport by mutableStateOf<String?>(null)
-        private set
     val keepScreenOn: Boolean
         get() = dialog is FileOperationDialog.Running || (dialog as? FileOperationDialog.Name)?.submitting == true
     var confirmFocused by mutableStateOf(true)
@@ -221,57 +217,6 @@ internal class BrowserOperations {
 
     fun interrupt() {
         if ((dialog as? FileOperationDialog.Running)?.interrupt() == true) running?.cancel()
-    }
-
-    fun diagnoseRename(scope: CoroutineScope, volume: RenameDiagnosticVolume, parent: () -> java.nio.file.Path) =
-        runRenameDiagnostic(scope, NativeRenameDiagnostics.scenarios.size.toLong()) { observer, publish ->
-            NativeRenameDiagnostics.run(parent, volume, observer, publish)
-        }
-
-    fun compareRename(scope: CoroutineScope, volume: RenameDiagnosticVolume, stress: Boolean, parent: () -> java.nio.file.Path) =
-        runRenameDiagnostic(scope, DirectRenameBenchmark.size(stress)) { observer, publish ->
-            DirectRenameBenchmark.run(parent, volume, stress, observer, publish)
-        }
-
-    fun compareSafRename(scope: CoroutineScope, resolver: android.content.ContentResolver, tree: android.net.Uri, stress: Boolean) =
-        runRenameDiagnostic(scope, com.famicombro.pocketcommander.filesystem.SafRenameBenchmark.size(stress)) { observer, publish ->
-            com.famicombro.pocketcommander.filesystem.SafRenameBenchmark(resolver, tree).run(stress, observer, publish)
-        }
-
-    private fun runRenameDiagnostic(scope: CoroutineScope, count: Long,
-        run: suspend (ProgressReporter, (String) -> Unit) -> Unit
-    ) {
-        val title = appText(Msg.rename_diagnostics)
-        if (!mutation.tryLock()) {
-            notifyFailure(title, appText(Msg.pc_wait_for_the_other_file_operation))
-            return
-        }
-        notice = null
-        renameDiagnosticReport = null
-        progress.value = OperationProgress()
-        val runningDialog = FileOperationDialog.Running(title)
-        dialog = runningDialog
-        running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val reporter = ProgressReporter(SystemClock::elapsedRealtime, { progress.value = it },
-                onPhase = { runningDialog.phase.value = it })
-            val ticker = reporter.startSampling(scope)
-            var report: String? = null
-            try {
-                reporter.begin(ProgressStage.RENAME_DIAGNOSTICS, ProgressTotals(files = count),
-                    countBased = true)
-                withContext(Dispatchers.IO) {
-                    run(reporter) { report = it }
-                }
-            } catch (_: CancellationException) {
-                // The worker publishes the partial report after cleanup.
-            } finally {
-                ticker.cancel()
-                mutation.unlock()
-                renameDiagnosticReport = report
-                dialog = null
-                if (report != null) notifySuccess(title, appText(Msg.rename_diagnostics_report_ready))
-            }
-        }
     }
 
     fun editName(panel: PanelId, directory: BrowserLocation, source: OperationSource? = null) {
@@ -570,6 +515,7 @@ internal class BrowserOperations {
             val ticker = reporter.startSampling(scope)
             try {
                 val engine = FileOperations()
+                val safListings = SafTransferListings()
                 withContext(Dispatchers.IO) {
                     reporter.begin(if (delete) ProgressStage.DELETE_PREPARING else ProgressStage.WORK, totalsFor(items),
                         countBased = delete)
@@ -578,7 +524,7 @@ internal class BrowserOperations {
                     reporter.fileStarted(item.item.name)
                     try {
                         withContext(Dispatchers.IO) {
-                            val raw = storage.source(item)
+                            val raw = storage.source(item, safListings = safListings.takeUnless { move || delete })
                             val source = if ((delete || move) && raw is com.famicombro.pocketcommander.filesystem.AdbNode)
                                 raw.forRemoval(permits[raw.mode]) else raw
                             if (delete) {
@@ -587,7 +533,7 @@ internal class BrowserOperations {
                                 if (!item.item.isDirectory) item.item.resource.size?.let(reporter::bytesProcessed)
                                 completed.add(item)
                             } else {
-                                val target = storage.copyDestination(requireNotNull(destination), writeToken)
+                                val target = storage.copyDestination(requireNotNull(destination), writeToken, safListings)
                                 try {
                                     val sameParent = storage.checkTransfer(source, target, destination)
                                     engine.copy(source, target, move, sameParent,

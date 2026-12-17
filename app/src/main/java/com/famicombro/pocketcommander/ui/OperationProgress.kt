@@ -10,7 +10,6 @@ import kotlinx.coroutines.launch
 internal enum class ProgressStage(val label: Int?) {
     PREPARING(Msg.pc_preparing), DELETE_PREPARING(Msg.pc_preparing_to_delete), WORK(null), ZIP_WRITE(Msg.pc_compressing), ZIP_READ(Msg.pc_reading_archive),
     ZIP_VERIFY(Msg.pc_verifying_archive), ZIP_SAVE(Msg.pc_writing_archive), ZIP_EXTRACT(Msg.pc_extracting_files),
-    RENAME_DIAGNOSTICS(Msg.rename_diagnostics)
 }
 
 internal data class ProgressTotals(val files: Long? = null, val bytes: Long? = null)

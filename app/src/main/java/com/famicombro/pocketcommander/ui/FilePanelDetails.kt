@@ -54,7 +54,7 @@ internal suspend fun summarizeSelection(
     return SelectionSummary(files, folders, bytes, unknown)
 }
 
-private val shortDate = DateTimeFormatter.ofPattern("HH.mm dd.MM.yy", java.util.Locale.ROOT)
+private val shortDate = DateTimeFormatter.ofPattern("HH:mm dd.MM.yy", java.util.Locale.ROOT)
 
 internal fun displayDate(timestamp: Long, zone: ZoneId = ZoneId.systemDefault()): String =
     shortDate.format(Instant.ofEpochMilli(timestamp).atZone(zone))

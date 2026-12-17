@@ -27,18 +27,6 @@
     <string name="browser_other">Другое</string>
     <string name="browser_saf_advanced">SAF</string>
     <string name="extended_access">Расширенный доступ</string>
-    <string name="rename_diagnostics">Диагностика системного переименования</string>
-    <string name="rename_diagnostics_description">Выберите накопитель для проверки на временных файлах</string>
-    <string name="rename_diagnostics_usb">USB-накопитель</string>
-    <string name="rename_diagnostics_removable">Съёмный накопитель</string>
-    <string name="rename_diagnostics_copy">Копировать диагностический отчёт</string>
-    <string name="rename_diagnostics_cases">Проверено сценариев: %1$d / %2$d</string>
-    <string name="rename_diagnostics_report_ready">Диагностический отчёт готов к копированию.</string>
-    <string name="rename_compare">Сравнение способов переименования Android</string>
-    <string name="rename_compare_stress">Большие тестовые объекты</string>
-    <string name="rename_compare_stress_detail">10 000 файлов, для Direct также файл 1 ГиБ. Подготовка может занять несколько минут.</string>
-    <string name="rename_compare_saf">Выбрать локальную папку через SAF</string>
-    <string name="rename_compare_fixture">Создано тестовых файлов: %1$d / %2$d</string>
     <string name="extended_hint">Нет доступа. Настройки → Расширенный доступ — проверьте доступные способы.</string>
     <string name="adb_inaccessible">Нет доступа. Проверьте сеанс в разделе «Расширенный доступ». Чтение может ограничивать прошивка.</string>
     <string name="saf_limits">Системный выбор папки. С Android 11 нельзя выбрать Android/data и obb.</string>
@@ -383,6 +371,8 @@
     <string name="pc_saf_provider_does_not_allow_writing">Провайдер SAF запрещает запись</string>
     <string name="pc_cannot_write_document">Запись документа недоступна</string>
     <string name="pc_saf_provider_does_not_allow_creation">Провайдер SAF запрещает создание</string>
+    <string name="pc_saf_rename_failed">Провайдер не подтвердил переименование</string>
+    <string name="pc_saf_move_failed">Провайдер не подтвердил перемещение</string>
     <string name="pc_could_not_create_document">Не удалось создать документ</string>
     <string name="pc_provider_returned_an_existing_or_unrelated">Провайдер вернул существующий или посторонний документ</string>
     <string name="pc_new_document_not_found_in_folder">Созданный документ не найден в каталоге</string>

@@ -201,7 +201,8 @@ internal data class ContextMenuState(
     }
 
     fun available(command: ContextCommand): Boolean = applicable(command) && when (command) {
-        ContextCommand.MOVE, ContextCommand.DELETE -> practice || access.delete
+        ContextCommand.MOVE -> practice || access.move
+        ContextCommand.DELETE -> practice || access.delete
         ContextCommand.PASTE -> practice || access.paste
         ContextCommand.CREATE_FOLDER, ContextCommand.ZIP_CREATE -> practice || access.create
         ContextCommand.RENAME -> practice || access.rename
@@ -269,7 +270,8 @@ internal data class ContextAccess(
     val delete: Boolean = false,
     val rename: Boolean = false,
     val quick: Boolean = false,
-    val quickMove: Boolean = quick
+    val quickMove: Boolean = quick,
+    val move: Boolean = delete
 )
 
 // One pass only: a refusal is reused just like a grant.
@@ -316,11 +318,16 @@ internal suspend fun probeContextAccess(
     val available = withContext(Dispatchers.IO) {
         val delete = items.isNotEmpty() && !initial.insideArchive &&
             contextProbe { storage.canRemoveSources(items) }
-        val rename = initial.canRename && delete && items.singleOrNull()?.let { source ->
-            if (source.parent == target) create else directories.canWrite(source.parent)
+        val rename = initial.canRename && items.singleOrNull()?.let { source ->
+            if (source.parent is BrowserLocation.Saf) contextProbe { storage.canRenameSafSource(source) }
+            else delete && if (source.parent == target) create else directories.canWrite(source.parent)
         } == true
-        transferAccess.copy(delete = delete, rename = rename,
-            quickMove = quick && delete && items.any { it.parent != oppositeLocation })
+        val hasSafSource = items.any { it.parent is BrowserLocation.Saf }
+        val move = delete || hasSafSource && !initial.insideArchive &&
+            contextProbe { storage.canStageMoveSources(items) }
+        val quickMove = quick && items.any { it.parent != oppositeLocation } &&
+            (delete || move && contextProbe { storage.canStageMoveSources(items, oppositeLocation) })
+        transferAccess.copy(delete = delete, rename = rename, move = move, quickMove = quickMove)
     }
     publish(available)
 }
@@ -334,15 +341,17 @@ internal suspend fun canDispatchContext(
             when {
                 choice.quick -> destination != null && storage.canPasteIn(destination) &&
                     (choice.command != ContextCommand.MOVE || (items.any { it.parent != destination } &&
-                        storage.canRemoveSources(items)))
+                        storage.canStageMoveSources(items, destination)))
                 choice.command == ContextCommand.PASTE -> hasBuffer && destination != null &&
                     storage.canPasteIn(destination)
                 choice.command == ContextCommand.CREATE_FOLDER || choice.command == ContextCommand.ZIP_CREATE ->
                     destination != null && storage.canCreateIn(destination)
-                choice.command == ContextCommand.RENAME -> items.size == 1 &&
-                    storage.canCreateIn(items.single().parent) && storage.canRemoveSources(items)
-                choice.command == ContextCommand.MOVE || choice.command == ContextCommand.DELETE ->
-                    storage.canRemoveSources(items)
+                choice.command == ContextCommand.RENAME -> items.singleOrNull()?.let {
+                    if (it.parent is BrowserLocation.Saf) storage.canRenameSafSource(it)
+                    else storage.canCreateIn(it.parent) && storage.canRemoveSources(items)
+                } == true
+                choice.command == ContextCommand.MOVE -> storage.canStageMoveSources(items)
+                choice.command == ContextCommand.DELETE -> storage.canRemoveSources(items)
                 else -> true
             }
         }

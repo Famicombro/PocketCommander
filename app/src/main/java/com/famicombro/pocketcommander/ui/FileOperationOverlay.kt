@@ -268,17 +268,6 @@ internal fun handleConfirmationAction(
 
 @Composable
 private fun RunningProgress(progress: OperationProgress, status: String?) {
-    if (progress.stage == ProgressStage.RENAME_DIAGNOSTICS) {
-        ProgressLine(appText(Msg.rename_diagnostics_cases, progress.files, progress.totals.files ?: 0))
-        progress.fixture?.let { (created, total) ->
-            ProgressLine(appText(Msg.rename_compare_fixture, created, total))
-        }
-        val total = progress.totals.files ?: 1L
-        LinearProgressIndicator(progress = { progress.files.toFloat() / total },
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            strokeCap = StrokeCap.Round, gapSize = 0.dp, drawStopIndicator = {})
-        return
-    }
     ProgressLine(status ?: if (progress.checking) appText(Msg.pc_verifying_extracted_files) else appText(progress.stage.label ?: Msg.pc_in_progress))
     ProgressLine(progress.item.ifEmpty { "—" })
     ProgressLine(appText(Msg.pc_files_detail, progress.files, progress.totals.files ?: "—"))
