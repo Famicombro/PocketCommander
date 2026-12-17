@@ -35,13 +35,22 @@ internal class BrowserStartupPreferences(context: Context) : BrowserStartup {
 
     private val launchPreferences = context.applicationContext.getSharedPreferences("browser_launch", Context.MODE_PRIVATE)
 
+    init {
+        val legacyOptions = listOf("toolbar_labels", "verify_extracted_files").filter {
+            !preferences.contains(it) && launchPreferences.contains(it)
+        }
+        if (legacyOptions.isNotEmpty()) preferences.edit {
+            legacyOptions.forEach { putBoolean(it, launchPreferences.getBoolean(it, false)) }
+        }
+    }
+
     override var showIconLabels: Boolean
-        get() = launchPreferences.getBoolean("toolbar_labels", false)
-        set(value) { launchPreferences.edit { putBoolean("toolbar_labels", value) } }
+        get() = preferences.getBoolean("toolbar_labels", false)
+        set(value) { preferences.edit { putBoolean("toolbar_labels", value) } }
 
     override var verifyExtractedFiles: Boolean
-        get() = launchPreferences.getBoolean("verify_extracted_files", true)
-        set(value) { launchPreferences.edit { putBoolean("verify_extracted_files", value) } }
+        get() = preferences.getBoolean("verify_extracted_files", true)
+        set(value) { preferences.edit { putBoolean("verify_extracted_files", value) } }
 
     override fun markFirstAccessCheck(): Boolean {
         if (launchPreferences.getBoolean("first_access_checked", false)) return false
