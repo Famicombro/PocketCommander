@@ -166,7 +166,7 @@ internal object AdbSession {
                             else Shizuku.shouldShowRequestPermissionRationale().also {
                                 if (!it) Shizuku.requestPermission(request)
                             }
-                        }.getOrNull()
+                        }.onFailure { logOperationFailure(FailureEvent.SHIZUKU_PERMISSION, it) }.getOrNull()
                     }
                     if (asking == request && rationale != false) {
                         asking = null
@@ -204,7 +204,10 @@ internal object AdbSession {
                                 null
                             }
                         }
-                    } catch (_: Exception) { AdbStatus.FAILED }
+                    } catch (error: Exception) {
+                        logOperationFailure(FailureEvent.SHIZUKU_VALIDATE, error)
+                        AdbStatus.FAILED
+                    }
                 }
                 if (binding !== this@Connection) {
                     if (failure == null) withContext(ipc) { unlink(binder) }
@@ -248,7 +251,7 @@ internal object AdbSession {
                         Shizuku.bindUserService(args, connection)
                         true
                     }
-                }.getOrDefault(false)
+                }.onFailure { logOperationFailure(FailureEvent.SHIZUKU_BIND, it) }.getOrDefault(false)
             }
             if (!bound) connection.failIfCurrent()
         }

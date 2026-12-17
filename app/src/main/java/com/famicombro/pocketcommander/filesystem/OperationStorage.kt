@@ -121,6 +121,7 @@ internal class OperationStorage(private val context: Context) {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
+            logOperationFailure(FailureEvent.ARCHIVE_INDEX, error)
             Result.failure(error)
         }
     }

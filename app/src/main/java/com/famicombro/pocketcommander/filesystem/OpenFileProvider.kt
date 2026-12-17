@@ -58,7 +58,15 @@ class OpenFileProvider : ContentProvider() {
                 }
                 removed
             }
-            expired.forEach { runCatching { it.close() } }
+            var firstFailure: Throwable? = null
+            var failures = 0
+            expired.forEach { snapshot ->
+                runCatching { snapshot.close() }.onFailure {
+                    if (firstFailure == null) firstFailure = it
+                    failures++
+                }
+            }
+            firstFailure?.let { logOperationFailure(FailureEvent.SNAPSHOT_RELEASE, it, failures) }
         }
 
         internal fun register(context: Context, node: OperationNode, mime: String): Uri {
@@ -82,6 +90,7 @@ class OpenFileProvider : ContentProvider() {
                 delay(GRANT_MILLIS)
                 val expired = synchronized(grants) { grants.remove(token) }
                 runCatching { expired?.snapshot?.close() }
+                    .onFailure { logOperationFailure(FailureEvent.SNAPSHOT_RELEASE, it) }
             }
             return Uri.Builder().scheme("content").authority("${context.packageName}.open")
                 .appendPath(token).build()
@@ -92,7 +101,10 @@ class OpenFileProvider : ContentProvider() {
         // A recipient can contact this provider before MainActivity is created.
         context?.let { app ->
             com.famicombro.pocketcommander.AppLanguageSettings.initialize(app)
-            cacheScope.launch { runCatching { OperationCache.get(app.cacheDir).trim() } }
+            cacheScope.launch {
+                runCatching { OperationCache.get(app.cacheDir).trim() }
+                    .onFailure { logOperationFailure(FailureEvent.CACHE_TRIM, it) }
+            }
         }
         return true
     }

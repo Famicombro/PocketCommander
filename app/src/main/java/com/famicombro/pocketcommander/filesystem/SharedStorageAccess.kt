@@ -60,7 +60,8 @@ internal class SharedStorageAccess(private val context: Context) {
                 BrowserLocation.Saf(uri.toString(), root)
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                logOperationFailure(FailureEvent.SELECT_TREE, error)
                 null
             }
         }

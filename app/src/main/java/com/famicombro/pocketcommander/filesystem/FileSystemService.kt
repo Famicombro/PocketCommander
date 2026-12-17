@@ -10,7 +10,6 @@ import android.net.Uri
 import android.os.CancellationSignal
 import android.os.Process
 import android.provider.DocumentsContract
-import android.util.Log
 import androidx.core.database.getLongOrNull
 import androidx.core.database.getStringOrNull
 import com.famicombro.pocketcommander.model.DocumentResource
@@ -35,10 +34,6 @@ import kotlin.coroutines.resume
  * Сервис для работы с файловой системой.
  */
 class FileSystemService(private val context: Context) {
-    
-    companion object {
-        private const val TAG = "FileSystemService"
-    }
     
 /**
  * Список локальных файлов в указанной директории.
@@ -101,7 +96,7 @@ private suspend fun listLocalFiles(directoryPath: String, followLinks: Boolean):
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Log.e(TAG, "Error reading local files in $directoryPath", e)
+        logOperationFailure(FailureEvent.LIST_LOCAL, e)
         return Result.failure(e)
     }
 }
@@ -210,7 +205,7 @@ private fun listDocuments(
         throw e
     } catch (e: Exception) {
         checkCancellation()
-        Log.e(TAG, "Error reading documents", e)
+        logOperationFailure(FailureEvent.LIST_DOCUMENTS, e)
         Result.failure(e)
     }
 }

@@ -21,6 +21,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.famicombro.pocketcommander.filesystem.ConflictChoice
 import com.famicombro.pocketcommander.filesystem.FileOperations
+import com.famicombro.pocketcommander.filesystem.FailureEvent
+import com.famicombro.pocketcommander.filesystem.logOperationFailure
 import com.famicombro.pocketcommander.filesystem.OperationFailure
 import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.filesystem.OperationStorage
@@ -208,9 +210,10 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
 
     private suspend fun awaitForeground(session: ForegroundFileOperation?) {
         val context = foregroundContext ?: return
-        if (session == null || !FileOperationService.start(context, session) ||
-            withTimeoutOrNull(5_000) { session.started.await() } != true
-        ) throw ForegroundUnavailable()
+        if (session == null || !FileOperationService.start(context, session)) throw ForegroundUnavailable()
+        val started = withTimeoutOrNull(5_000) { session.started.await() }
+        if (started == null) logOperationFailure(FailureEvent.SERVICE_ACK)
+        if (started != true) throw ForegroundUnavailable()
     }
 
     fun updateFocusContext() {
@@ -410,6 +413,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                logOperationFailure(if (source == null) FailureEvent.CREATE_FOLDER else FailureEvent.RENAME, error)
                 browser.refreshAfterOperations()
                 edit.error = describe(error)
             } finally {
@@ -484,6 +488,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                logOperationFailure(FailureEvent.PROPERTIES, error)
                 result = listOf(appText(Msg.pc_could_not_load_properties, describe(error)))
             } finally {
                 dialog = result?.let { FileOperationDialog.Message(title, it) }
@@ -524,6 +529,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         val failures = mutableListOf<OperationFailure>()
         val policy = TransferConflictPolicy()
         var cancelled = false
+        var firstFailure: Throwable? = null
         var skipped = 0
         var mergedEntries = 0
         notice = null
@@ -583,6 +589,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
+                        if (firstFailure == null) firstFailure = error
                         failures += OperationFailure(item.item.name, describe(error))
                     }
                 }
@@ -591,10 +598,19 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
             } catch (error: CancellationException) {
                 cancelled = true
                 if (error.suppressed.isNotEmpty()) {
+                    if (firstFailure == null) firstFailure = error.suppressed.firstOrNull { it !is CancellationException }
                     failures += OperationFailure(reporter.currentItem(), appText(Msg.pc_could_not_fully_remove_the_incomplete_detail))
                 }
             } finally {
                 ticker.cancel()
+                firstFailure?.let { error ->
+                    val event = when {
+                        delete -> FailureEvent.DELETE
+                        move -> FailureEvent.MOVE
+                        else -> FailureEvent.COPY
+                    }
+                    logOperationFailure(event, error, failures.size)
+                }
                 reporter.finish(!cancelled && completed.size == items.size)
                 ForegroundFileOperations.finish(foreground)
                 mutation.unlock()
@@ -726,10 +742,12 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
             } catch (_: ForegroundUnavailable) {
                 errorMessage = appText(Msg.file_operation_service_unavailable)
             } catch (error: CancellationException) {
+                val cleanup = error.suppressed.filterNot { it is CancellationException }
+                cleanup.firstOrNull()?.let { logOperationFailure(FailureEvent.ARCHIVE_CLEANUP, it, cleanup.size) }
                 errorMessage = if (error.suppressed.isEmpty()) appText(Msg.pc_operation_canceled_detail)
                     else appText(Msg.pc_operation_canceled_could_not_remove_the)
             } catch (error: Exception) {
-                Log.w("PocketFileOps", "ZIP failed: stage=${progress.value.stage.name}, type=${error.javaClass.simpleName}")
+                logOperationFailure(FailureEvent.ARCHIVE, error)
                 errorMessage = describe(error)
             } finally {
                 ticker.cancel()

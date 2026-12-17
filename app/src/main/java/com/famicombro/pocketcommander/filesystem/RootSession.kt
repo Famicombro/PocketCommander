@@ -88,8 +88,11 @@ internal open class RootConnection(
                 }
                 child.waitFor()
                 end(token, RootStatus.LOST)
-            } catch (_: Exception) {
-                end(token, RootStatus.DENIED)
+            } catch (error: Exception) {
+                synchronized(this@RootConnection) {
+                    if (generation == token) logOperationFailure(FailureEvent.ROOT_CONNECT, error)
+                    end(token, RootStatus.DENIED)
+                }
             }
         }
     }

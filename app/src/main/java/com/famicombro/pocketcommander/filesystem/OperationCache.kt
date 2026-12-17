@@ -42,9 +42,15 @@ internal class OperationCache(
 
     @Synchronized
     fun trim(expectedBytes: Long = 0) {
+        var firstFailure: IOException? = null
+        var failures = 0
+        fun recordFailure(error: IOException) {
+            if (firstFailure == null) firstFailure = error
+            failures++
+        }
         val stages = if (Files.isDirectory(root, NOFOLLOW_LINKS))
-            scan(root) { name, directory -> directory && ownedStage.matches(name) } else emptyList()
-        val entries = stages + scan(cacheDir.toPath()) { name, directory ->
+            scan(root, ::recordFailure) { name, directory -> directory && ownedStage.matches(name) } else emptyList()
+        val entries = stages + scan(cacheDir.toPath(), ::recordFailure) { name, directory ->
             if (directory) legacyDirectory.matches(name) else legacyFile.matches(name)
         }
         var used = active.values.fold(0L, ::sumBytes)
@@ -53,17 +59,18 @@ internal class OperationCache(
         val cutoff = now() - maxAgeMillis
         for (entry in entries.asSequence().filter { it.path !in active }.sortedBy { it.modified }) {
             val shortOfSpace = expectedBytes > 0 && availableBytes()?.let { expectedBytes > it } == true
-            if ((entry.modified <= cutoff || used > idleLimit || shortOfSpace) && delete(entry.path))
+            if ((entry.modified <= cutoff || used > idleLimit || shortOfSpace) && delete(entry.path, ::recordFailure))
                 used = (used - entry.bytes).coerceAtLeast(0)
         }
+        firstFailure?.let { logOperationFailure(FailureEvent.CACHE_TRIM, it, failures) }
     }
 
     @Synchronized
     private fun release(path: Path) {
-        if (active.remove(path) != null) delete(path)
+        if (active.remove(path) != null) delete(path) { logOperationFailure(FailureEvent.STAGE_RELEASE, it) }
     }
 
-    private fun scan(directory: Path, owns: (String, Boolean) -> Boolean): List<Entry> = try {
+    private fun scan(directory: Path, onFailure: (IOException) -> Unit, owns: (String, Boolean) -> Boolean): List<Entry> = try {
         Files.newDirectoryStream(directory).use { paths ->
             paths.mapNotNull { path ->
                 val info = attributes(path) ?: return@mapNotNull null
@@ -75,13 +82,15 @@ internal class OperationCache(
                             sumBytes(total, attributes(child)?.takeIf { it.isRegularFile }?.size() ?: 0)
                         }
                     }
-                } catch (_: IOException) {
+                } catch (error: IOException) {
+                    onFailure(error)
                     return@mapNotNull null
                 } else info.size()
                 Entry(path, bytes, info.lastModifiedTime().toMillis())
             }
         }
-    } catch (_: IOException) {
+    } catch (error: IOException) {
+        onFailure(error)
         emptyList()
     }
 
@@ -91,7 +100,7 @@ internal class OperationCache(
         null
     }
 
-    private fun delete(path: Path): Boolean = try {
+    private fun delete(path: Path, onFailure: (IOException) -> Unit): Boolean = try {
         val info = attributes(path)
         if (info?.isDirectory == true) {
             // Each staging directory contains only flat scratch files. Never recurse or follow links.
@@ -101,7 +110,8 @@ internal class OperationCache(
         } else if (info != null && !info.isRegularFile) throw IOException()
         Files.deleteIfExists(path)
         true
-    } catch (_: IOException) {
+    } catch (error: IOException) {
+        onFailure(error)
         false
     }
 

@@ -17,6 +17,8 @@ import com.famicombro.pocketcommander.MainActivity
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.appText
 import com.famicombro.pocketcommander.filesystem.AdbSession
+import com.famicombro.pocketcommander.filesystem.FailureEvent
+import com.famicombro.pocketcommander.filesystem.logOperationFailure
 import com.famicombro.pocketcommander.filesystem.ReadMode
 import com.famicombro.pocketcommander.filesystem.RootSession
 import kotlinx.coroutines.CompletableDeferred
@@ -137,7 +139,8 @@ class FileOperationService : Service() {
                 return START_NOT_STICKY
             }
             updateWakeLock(!request.waitingForChoice())
-        } catch (_: RuntimeException) {
+        } catch (error: RuntimeException) {
+            logOperationFailure(FailureEvent.SERVICE_PROMOTE, error)
             request?.started?.complete(false)
             stopSelf()
             return START_NOT_STICKY
@@ -169,6 +172,7 @@ class FileOperationService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        logOperationFailure(FailureEvent.SERVICE_TIMEOUT)
         session?.cancel()
         stopSelf()
     }
@@ -242,9 +246,11 @@ class FileOperationService : Service() {
             context.startForegroundService(
                 Intent(context, FileOperationService::class.java).putExtra(EXTRA_ID, request.id)
             ) != null
-        } catch (_: IllegalStateException) {
+        } catch (error: IllegalStateException) {
+            logOperationFailure(FailureEvent.SERVICE_START, error)
             false
-        } catch (_: SecurityException) {
+        } catch (error: SecurityException) {
+            logOperationFailure(FailureEvent.SERVICE_START, error)
             false
         }
     }
