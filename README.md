@@ -33,7 +33,7 @@ Debug APK — `app/build/outputs/apk/debug/app-debug.apk`. Для инструм
 
 APK находится в app/build/outputs/apk/profileable/app-profileable.apk.
 
-Для установки поверх Debug сверить пакет, versionCode и отпечаток сертификата с установленной версией. Если её APK отсутствует локально, узнать путь через adb shell pm path com.famicombro.pocketcommander и скопировать APK командой adb pull. Отпечаток выводит apksigner verify --print-certs. При совместимом versionCode и одинаковой подписи установить с сохранением данных:
+Debug и Profileable используют общие `versionCode` и `versionName` из `app/build.gradle.kts`. Для установки поверх Debug сверить пакет, проверить, что номер сборки не ниже установленного, и сравнить отпечатки сертификатов. Если её APK отсутствует локально, узнать путь через adb shell pm path com.famicombro.pocketcommander и скопировать APK командой adb pull. Отпечаток выводит apksigner verify --print-certs. При совместимом versionCode и одинаковой подписи установить с сохранением данных:
 
 ```
 adb install -r app/build/outputs/apk/profileable/app-profileable.apk
