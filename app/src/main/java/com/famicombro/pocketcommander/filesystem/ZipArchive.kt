@@ -12,9 +12,12 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
 import java.nio.file.Files
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
+import java.util.zip.ZipException
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
@@ -63,11 +66,49 @@ internal object ZipArchive : ArchiveFormat {
 
     private suspend fun <T> readSnapshot(
         file: File, immutableSnapshot: Boolean, use: suspend (ArchiveEntry, (ArchiveEntry, String) -> OperationNode) -> T
-    ): T =
-        ZipFile(file).use { zip ->
-            val records = mutableMapOf<ArchiveEntry, ZipEntry>()
-            use(index(zip, records)) { entry, name -> ArchiveReadNode(zip, entry, name, records, immutableSnapshot) }
+    ): T {
+        val indexed = try {
+            openIndex(file, Charsets.UTF_8)
+        } catch (_: ZipNameDecodingException) {
+            currentCoroutineContext().ensureActive()
+            // ZipFile still uses UTF-8 for entries with the language encoding bit set.
+            openIndex(file, Charset.forName("IBM866"))
         }
+        return indexed.zip.use { zip ->
+            use(indexed.root) { entry, name -> ArchiveReadNode(zip, entry, name, indexed.records, immutableSnapshot) }
+        }
+    }
+
+    private class ZipNameDecodingException(cause: Exception) : ZipException(cause.message) {
+        init { initCause(cause) }
+    }
+
+    private data class IndexedZip(val zip: ZipFile, val root: ArchiveEntry, val records: Map<ArchiveEntry, ZipEntry>)
+
+    private suspend fun openIndex(file: File, charset: Charset): IndexedZip {
+        val zip = try {
+            ZipFile(file, charset)
+        } catch (error: ZipException) {
+            // Android and OpenJDK can validate names when opening the central directory.
+            if (error.cause is CharacterCodingException ||
+                error.message == "invalid CEN header (bad entry name)" ||
+                error.message == "invalid CEN header (bad entry name or comment)" ||
+                error.message == "invalid CEN header (invalid entry name)"
+            ) throw ZipNameDecodingException(error)
+            throw error
+        }
+        try {
+            val records = mutableMapOf<ArchiveEntry, ZipEntry>()
+            return IndexedZip(zip, index(zip, records), records)
+        } catch (error: Throwable) {
+            try {
+                zip.close()
+            } catch (closeError: IOException) {
+                error.addSuppressed(closeError)
+            }
+            throw error
+        }
+    }
 
     private suspend fun index(file: ZipFile, records: MutableMap<ArchiveEntry, ZipEntry>): ArchiveEntry {
         val root = ArchiveEntry(emptyList(), true)
@@ -77,7 +118,16 @@ internal object ZipArchive : ArchiveFormat {
         var pathCharacters = 0L
         while (entries.hasMoreElements()) {
             currentCoroutineContext().ensureActive()
-            val entry = entries.nextElement()
+            val entry = try {
+                entries.nextElement()
+            } catch (error: IllegalArgumentException) {
+                // Older runtimes can defer decoding until enumeration.
+                val message = error.message.orEmpty()
+                if (error.cause is CharacterCodingException ||
+                    message.startsWith("MALFORMED") || message.startsWith("UNMAPPABLE")
+                ) throw ZipNameDecodingException(error)
+                throw error
+            }
             pathCharacters += entry.name.length
             if (++count > 100_000 || pathCharacters > 8_000_000L) throw IOException(appText(Msg.pc_too_many_zip_entries))
             val path = checkedZipPath(entry.name)
@@ -123,7 +173,7 @@ internal object ZipArchive : ArchiveFormat {
     }
 
     override suspend fun write(output: OutputStream, sources: List<OperationNode>, observer: OperationObserver?, onBytes: (Int) -> Unit) {
-        ZipOutputStream(output.buffered()).use { zip ->
+        ZipOutputStream(output.buffered(), Charsets.UTF_8).use { zip ->
             val buffer = ByteArray(64 * 1024)
             suspend fun add(node: OperationNode, prefix: String, parents: Set<Any>) {
                 currentCoroutineContext().ensureActive()

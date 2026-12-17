@@ -15,6 +15,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.IOException
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.Charset
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.CRC32
@@ -24,6 +27,77 @@ import java.util.zip.ZipOutputStream
 class ZipArchiveTest {
     @get:Rule val temporary = TemporaryFolder()
     private val engine = FileOperations()
+
+    @Test
+    fun browsesAndExtractsTheSameCyrillicPathsInUtf8AndCp866() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val path = "Папка/Вложенная/Файл.txt"
+        val segments = path.split('/')
+        for ((index, charset) in listOf(Charsets.UTF_8, Charset.forName("IBM866")).withIndex()) {
+            val archive = root.resolve("archive-$index.zip")
+            ZipOutputStream(Files.newOutputStream(archive), charset).use { output ->
+                output.putNextEntry(ZipEntry(path))
+                output.write("payload".toByteArray())
+                output.closeEntry()
+            }
+
+            val browsed = ZipArchive.read(archive.toFile()) { tree, _ -> tree.at(segments).path }
+            assertEquals(segments, browsed)
+
+            val destination = Files.createDirectory(root.resolve("output-$index"))
+            ZipArchive.withPrivateSnapshot(root.toFile(), { Files.newInputStream(archive) }) { tree, node ->
+                assertEquals(browsed, tree.at(segments).path)
+                val entry = tree.children.getValue(segments.first())
+                engine.copy(node(entry, segments.first()), LocalOperationNode(root, destination), move = false)
+            }
+            assertEquals("payload", Files.readString(destination.resolve(path)))
+        }
+    }
+
+    @Test
+    fun legacyFallbackStillHonorsTheUtf8FlagForEachEntry() = runBlocking {
+        val archive = temporary.newFile("mixed.zip")
+        val placeholder = "0000.txt"
+        ZipOutputStream(archive.outputStream(), Charsets.UTF_8).use { output ->
+            for (name in listOf(placeholder, "Юникод.txt")) {
+                output.putNextEntry(ZipEntry(name))
+                output.closeEntry()
+            }
+        }
+        val bytes = archive.readBytes()
+        val legacyName = "тест.txt"
+        val encoded = legacyName.toByteArray(Charset.forName("IBM866"))
+        assertEquals(placeholder.length, encoded.size)
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val local = bytes.indices.first { it <= bytes.size - 4 && buffer.getInt(it) == 0x04034b50 }
+        val central = bytes.indices.first { it <= bytes.size - 4 && buffer.getInt(it) == 0x02014b50 }
+        encoded.copyInto(bytes, local + 30)
+        encoded.copyInto(bytes, central + 46)
+        buffer.putShort(local + 6, (buffer.getShort(local + 6).toInt() and 0x0800.inv()).toShort())
+        buffer.putShort(central + 8, (buffer.getShort(central + 8).toInt() and 0x0800.inv()).toShort())
+        archive.writeBytes(bytes)
+        ZipArchive.read(archive) { tree, _ ->
+            assertEquals(setOf(legacyName, "Юникод.txt"), tree.children.keys)
+        }
+
+        // If the same bytes explicitly claim UTF-8, they remain invalid under the fallback.
+        buffer.putShort(local + 6, (buffer.getShort(local + 6).toInt() or 0x0800).toShort())
+        buffer.putShort(central + 8, (buffer.getShort(central + 8).toInt() or 0x0800).toShort())
+        archive.writeBytes(bytes)
+        val error = runCatching { ZipArchive.read(archive) { _, _ -> fail("Invalid UTF-8 accepted") } }.exceptionOrNull()
+        assertTrue(error is IOException)
+    }
+
+    @Test
+    fun legacyZipStillRejectsTraversal() = runBlocking {
+        val archive = temporary.newFile("unsafe.zip")
+        ZipOutputStream(archive.outputStream(), Charset.forName("IBM866")).use { output ->
+            output.putNextEntry(ZipEntry("../Файл.txt"))
+            output.closeEntry()
+        }
+        val error = runCatching { ZipArchive.read(archive) { _, _ -> fail("Unsafe ZIP accepted") } }.exceptionOrNull()
+        assertEquals(appText(Msg.pc_unsafe_zip_path), error?.message)
+    }
 
     @Test
     fun privateZipDecompressesEachFileOnceAndOrdinaryZipRechecksItsSource() = runBlocking {
