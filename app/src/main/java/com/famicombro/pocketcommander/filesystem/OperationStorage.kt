@@ -278,16 +278,14 @@ internal class OperationStorage(private val context: Context) {
         require(!forInstallation || source.item.isApkFile())
         val node = source(source, requireUnchanged = forInstallation)
         if (node.isDirectory) throw IOException(appText(Msg.pc_select_a_file))
-        val mime = if (forInstallation) APK_MIME_TYPE else when (node) {
-            is SafNode -> node.mime
-            else -> null
-        }?.takeUnless { it.isBlank() || it == "application/octet-stream" }
-            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(node.name.substringAfterLast('.', "").lowercase())
-            ?: "application/octet-stream"
+        if (node is SafNode) {
+            val uri = node.readUri()
+            val mime = if (forInstallation) APK_MIME_TYPE else externalFileMimeType(node.name, resolver.getType(uri))
+            return OpenTarget(uri, mime)
+        }
+        val mime = if (forInstallation) APK_MIME_TYPE else externalFileMimeType(node.name, providerMime = null)
         val uri = when (node) {
-            is AdbNode -> OpenFileProvider.register(context, node, mime)
-            is SafNode -> node.readUri()
-            is LocalOperationNode -> OpenFileProvider.register(context, node, mime)
+            is LocalOperationNode, is AdbNode -> OpenFileProvider.register(context, node, mime)
             else -> error(appText(Msg.unsupported_storage))
         }
         return OpenTarget(uri, mime)
@@ -517,7 +515,6 @@ internal class OperationStorage(private val context: Context) {
 
         fun listedChild(childId: String): SafNode? =
             if (listedChildrenIndex().containsId(childId)) child(childId) else null
-        val mime get() = metadata().mime
         override val identity: Any get() = tree to id
         override val address get() = ObjectAddress(external = safAddress(tree, id),
             document = tree.authority to id, tree = tree.toString())

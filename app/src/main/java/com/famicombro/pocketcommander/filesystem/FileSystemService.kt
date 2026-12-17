@@ -83,7 +83,7 @@ private suspend fun listLocalFiles(directoryPath: String, followLinks: Boolean):
             val lastModified = attributes?.lastModifiedTime()?.toMillis() ?: file.lastModified()
             
             // Для файлов пробуем определить MIME тип по расширению
-            val mimeType = getMimeType(file.name)
+            val mimeType = fileMimeType(file.name)
             
             val resource = LocalResource(
                 id = file.absolutePath,
@@ -215,25 +215,6 @@ private fun listDocuments(
     }
 }
 
-/**
- * Определяет MIME тип по расширению файла.
- */
-private fun getMimeType(filename: String): String? {
-    val extension = filename.substringAfterLast(".", "")
-    return when (extension.lowercase()) {
-        "txt" -> "text/plain"
-        "jpg", "jpeg" -> "image/jpeg"
-        "png" -> "image/png"
-        "gif" -> "image/gif"
-        "pdf" -> "application/pdf"
-        "doc", "docx" -> "application/msword"
-        "xls", "xlsx" -> "application/vnd.ms-excel"
-        "ppt", "pptx" -> "application/vnd.ms-powerpoint"
-        "mp3" -> "audio/mpeg"
-        "mp4" -> "video/mp4"
-        else -> null
-    }
-}
 }
 
 /**
