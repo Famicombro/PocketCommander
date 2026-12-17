@@ -103,6 +103,7 @@ internal class SafChildIndex(initial: Map<String, String>) {
 internal class OperationStorage(private val context: Context) {
     private val shared = SharedStorageAccess(context)
     private val resolver = context.contentResolver
+    private val temporaryCache by lazy { OperationCache.get(context.cacheDir) }
     private val archiveIndexes = linkedMapOf<OperationSource, ArchiveEntry>()
 
     suspend fun listArchive(location: BrowserLocation.Archive): Result<List<FileItem>> = withContext(Dispatchers.IO) {
@@ -130,7 +131,9 @@ internal class OperationStorage(private val context: Context) {
     ): T {
         val source = source(archive)
         try {
-            return ZipArchive.withPrivateSnapshot(context.cacheDir, source::openRead, onBytes, onCleanup, use)
+            return temporaryCache.create(expectedBytes = source.size).use { stage ->
+                ZipArchive.withPrivateSnapshot(stage.directory, source::openRead, onBytes, onCleanup, use)
+            }
         } catch (error: ZipException) {
             throw IOException(appText(Msg.pc_zip_archive_is_damaged_or_uses), error)
         }
@@ -142,33 +145,35 @@ internal class OperationStorage(private val context: Context) {
     ): T {
         validateOperationName(name)
         checkedZipPath(name)
-        val root = Files.createTempDirectory(context.cacheDir.toPath(), "new-zip-").toRealPath()
-        val file = root.resolve(name)
-        var failed: Exception? = null
-        try {
-            ZipArchive.write(Files.newOutputStream(file), sources, observer) {}
-            onVerify()
-            ZipArchive.verify(file.toFile())
-            return use(LocalOperationNode(root, file, stagedArchive = true))
-        } catch (error: Exception) {
-            failed = error
-            throw error
-        } finally {
-            observer.cleanupStarted()
+        return temporaryCache.create().use { stage ->
+            val root = stage.directory.toPath().toRealPath()
+            val file = root.resolve(name)
+            var failed: Exception? = null
             try {
-                Files.deleteIfExists(file)
-                Files.deleteIfExists(root)
-            } catch (cleanup: IOException) {
-                if (failed == null) throw cleanup
-                failed.addSuppressed(cleanup)
+                ZipArchive.write(Files.newOutputStream(file), sources, observer) {}
+                onVerify()
+                ZipArchive.verify(file.toFile())
+                use(LocalOperationNode(root, file, stagedArchive = true))
+            } catch (error: Exception) {
+                failed = error
+                throw error
+            } finally {
+                observer.cleanupStarted()
+                try {
+                    Files.deleteIfExists(file)
+                } catch (cleanup: IOException) {
+                    if (failed == null) throw cleanup
+                    failed.addSuppressed(cleanup)
+                }
             }
         }
     }
 
+
     fun createFolder(location: BrowserLocation, name: String): NameChange {
         val parent = directory(location)
         if (parent !is AdbNode) return parent.create(name, directory = true).asNameChange()
-        val target = ProtectedTarget.connect(parent, context.noBackupFilesDir)
+        val target = ProtectedTarget.connect(parent, context.noBackupFilesDir, cache = temporaryCache)
         return try { target.create(name, true).asNameChange() } finally { target.release() }
     }
 
@@ -179,7 +184,7 @@ internal class OperationStorage(private val context: Context) {
         if (node.name == name) return node.asNameChange()
         if (node is AdbNode && parent is AdbNode) {
             val token = writePermits.state.value[node.mode]
-            val target = ProtectedTarget.connect(parent, context.noBackupFilesDir, token)
+            val target = ProtectedTarget.connect(parent, context.noBackupFilesDir, token, cache = temporaryCache)
             var changed: NameChange? = null
             try {
                 FileOperations().copy(node.forRemoval(token), target, move = true, targetName = name,
@@ -344,7 +349,7 @@ internal class OperationStorage(private val context: Context) {
     ): OperationNode {
         val target = directory(location, safListings)
         if (target !is AdbNode) return target
-        return ProtectedTarget.connect(target, context.noBackupFilesDir, token)
+        return ProtectedTarget.connect(target, context.noBackupFilesDir, token, cache = temporaryCache)
     }
 
     internal fun canCreateIn(location: BrowserLocation): Boolean =

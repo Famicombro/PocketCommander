@@ -13,12 +13,13 @@ import kotlinx.coroutines.ensureActive
 // A destination for FileOperations.copy only. Navigation and deletion keep using AdbNode.
 internal class ProtectedTarget private constructor(
     private val node: AdbNode, private val port: WritePort, private val batch: String,
-    private val backups: File, private val parent: ProtectedTarget?, private var stamp: WriteStamp,
+    private val backups: File, private val cache: OperationCache, private val parent: ProtectedTarget?, private var stamp: WriteStamp,
     private val created: Boolean
 ) : OperationNode by node {
     companion object {
         fun connect(node: AdbNode, backups: File, token: Any? = writePermits.state.value[node.mode],
-                    transport: WritePort = WritePort(node::send)): ProtectedTarget {
+                    transport: WritePort = WritePort(node::send),
+                    cache: OperationCache = OperationCache(backups)): ProtectedTarget {
             checkWriteDirectory(node.mode, node.parts)
             val port = WritePort {
                 writePermits.require(node.mode, token)
@@ -26,13 +27,28 @@ internal class ProtectedTarget private constructor(
             }
             val batch = UUID.randomUUID().toString()
             val stamp = port.call(WriteRequest(WriteOp.PROBE, batch, node.parts))
-            return ProtectedTarget(node, port, batch, backups, null, stamp, false)
+            return ProtectedTarget(node, port, batch, backups, cache, null, stamp, false)
         }
     }
 
     override val size get() = stamp.size.takeUnless { isDirectory }
     val mode get() = node.mode
-    fun snapshotDirectory() = backups
+    fun openSnapshot(source: OperationNode, check: () -> Unit): InputStream {
+        val stage = cache.create(source.size, anonymous = true)
+        val file = try {
+            verifiedSnapshot(stage.directory, source, check)
+        } catch (error: Throwable) {
+            stage.close()
+            throw error
+        }
+        return object : InputStream() {
+            override fun read() = file.read()
+            override fun read(b: ByteArray, off: Int, len: Int) = file.read(b, off, len)
+            override fun close() {
+                try { file.close() } finally { stage.close() }
+            }
+        }
+    }
     private var hash: ByteArray? = null
     private var consumed = false
 
@@ -49,7 +65,7 @@ internal class ProtectedTarget private constructor(
         checkWriteDirectory(node.mode, node.parts + name)
         val info = port.call(WriteRequest(op, batch, node.parts, stamp, name))
         val directory = info.mode and 0xf000 == 0x4000
-        return ProtectedTarget(node.child(name, directory, info), port, batch, backups, this, info, op != WriteOp.INSPECT)
+        return ProtectedTarget(node.child(name, directory, info), port, batch, backups, cache, this, info, op != WriteOp.INSPECT)
     }
 
     override fun create(name: String, directory: Boolean) =

@@ -524,12 +524,7 @@ internal class FileOperations {
         val stream = if (source is AdbNode && source.mode == ReadMode.SU &&
             target is ProtectedTarget && target.mode == ReadMode.SU) {
             val job = currentCoroutineContext()
-            val file = verifiedSnapshot(target.snapshotDirectory(), source) { job.ensureActive() }
-            object : java.io.InputStream() {
-                override fun read() = file.read()
-                override fun read(b: ByteArray, off: Int, len: Int) = file.read(b, off, len)
-                override fun close() = file.close()
-            }
+            target.openSnapshot(source) { job.ensureActive() }
         } else source.openRead()
         val sum = stream.use { input ->
             transfer.observer?.sourceReadStarted()
