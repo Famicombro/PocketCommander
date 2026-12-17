@@ -24,6 +24,7 @@ import com.famicombro.pocketcommander.filesystem.FileOperations
 import com.famicombro.pocketcommander.filesystem.OperationFailure
 import com.famicombro.pocketcommander.filesystem.OperationSource
 import com.famicombro.pocketcommander.filesystem.OperationStorage
+import com.famicombro.pocketcommander.filesystem.ReadMode
 import com.famicombro.pocketcommander.filesystem.SafTransferListings
 import com.famicombro.pocketcommander.filesystem.TransferConflict
 import com.famicombro.pocketcommander.filesystem.validateOperationName
@@ -43,6 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.nio.file.AccessDeniedException
@@ -95,8 +97,8 @@ internal sealed interface FileOperationDialog {
 
         fun continueWork() { asking = false }
 
-        fun interrupt(): Boolean {
-            if (!asking || cancelling) return false
+        fun interrupt(requireConfirmation: Boolean = true): Boolean {
+            if (!cancellable || cancelling || requireConfirmation && !asking) return false
             asking = false
             cancelling = true
             return true
@@ -171,7 +173,7 @@ internal class FileOperationNotice(
     val expiresAt = SystemClock.elapsedRealtime() + durationMillis
 }
 
-internal class BrowserOperations {
+internal class BrowserOperations(private val foregroundContext: Context? = null) {
     companion object {
         private val mutation = Mutex()
     }
@@ -192,6 +194,23 @@ internal class BrowserOperations {
     private var focusConflict: FileConflict? = null
     private var focusInstallStage: ApkInstallStage? = null
     private var running: Job? = null
+
+    private class ForegroundUnavailable : Exception()
+
+    private suspend fun reserveForeground(
+        dialog: FileOperationDialog.Running, modes: Set<ReadMode>
+    ): ForegroundFileOperation? {
+        if (foregroundContext == null) return null
+        return ForegroundFileOperations.reserve(dialog, progress, modes, { conflict != null },
+            requireNotNull(currentCoroutineContext()[Job])) ?: throw ForegroundUnavailable()
+    }
+
+    private suspend fun awaitForeground(session: ForegroundFileOperation?) {
+        val context = foregroundContext ?: return
+        if (session == null || !FileOperationService.start(context, session) ||
+            withTimeoutOrNull(5_000) { session.started.await() } != true
+        ) throw ForegroundUnavailable()
+    }
 
     fun updateFocusContext() {
         val stage = (dialog as? FileOperationDialog.InstallApk)?.stage
@@ -329,7 +348,8 @@ internal class BrowserOperations {
         }
         edit.archiveItems?.let { items ->
             val archiveName = if (name.endsWith(".zip", ignoreCase = true)) name else "$name.zip"
-            runArchive(scope, storage, edit.title, edit.directory, edit.directory, browser::refreshAfterOperations) {
+            val modes = items.mapNotNull { it.parent.operationReadMode() }.toSet()
+            runArchive(scope, storage, edit.title, edit.directory, edit.directory, modes, browser::refreshAfterOperations) {
                 val nodes = items.map(storage::source)
                 val protected = nodes.map { it.address }
                 reporter.begin(ProgressStage.ZIP_WRITE, totalsFor(items))
@@ -513,7 +533,13 @@ internal class BrowserOperations {
             val reporter = ProgressReporter(SystemClock::elapsedRealtime, { progress.value = it },
                 onPhase = { runningDialog.phase.value = it })
             val ticker = reporter.startSampling(scope)
+            var foreground: ForegroundFileOperation? = null
+            var foregroundFailed = false
             try {
+                val modes = items.mapNotNull { it.parent.operationReadMode() }.toMutableSet()
+                destination?.operationReadMode()?.let(modes::add)
+                foreground = reserveForeground(runningDialog, modes)
+                awaitForeground(foreground)
                 val engine = FileOperations()
                 val safListings = SafTransferListings()
                 withContext(Dispatchers.IO) {
@@ -558,6 +584,8 @@ internal class BrowserOperations {
                         failures += OperationFailure(item.item.name, describe(error))
                     }
                 }
+            } catch (_: ForegroundUnavailable) {
+                foregroundFailed = true
             } catch (error: CancellationException) {
                 cancelled = true
                 if (error.suppressed.isNotEmpty()) {
@@ -566,6 +594,7 @@ internal class BrowserOperations {
             } finally {
                 ticker.cancel()
                 reporter.finish(!cancelled && completed.size == items.size)
+                ForegroundFileOperations.finish(foreground)
                 mutation.unlock()
                 if (useBuffer && move && buffer == originalBuffer) buffer = originalBuffer?.afterMove(completed)
                 if (!move && !delete && completed.isNotEmpty()) onCopied(completed)
@@ -577,6 +606,7 @@ internal class BrowserOperations {
                     if (skipped > 0) add(appText(Msg.pc_skipped, skipped))
                     if (mergedEntries > 0) add(appText(Msg.pc_items_processed_during_merge, mergedEntries))
                     if (cancelled) add(appText(Msg.pc_operation_canceled_check_the_source_and))
+                    if (foregroundFailed) add(appText(Msg.file_operation_service_unavailable))
                     failures.forEach { add("${it.item} — ${it.reason}") }
                 }
                 notice = FileOperationNotice(
@@ -607,7 +637,8 @@ internal class BrowserOperations {
             return
         }
         val source = selected?.firstOrNull()?.parent ?: BrowserLocation.Archive(archive)
-        runArchive(scope, storage, appText(Msg.pc_extract_zip), source, destination, refresh) {
+        val modes = setOfNotNull(archive.parent.operationReadMode())
+        runArchive(scope, storage, appText(Msg.pc_extract_zip), source, destination, modes, refresh) {
             val protected = listOf(storage.source(archive).address)
             reporter.begin(ProgressStage.ZIP_READ, ProgressTotals(bytes = archive.item.resource.size), archive.item.name)
             storage.withArchive(archive, { reporter.bytesProcessed(it.toLong()) }, reporter::cleanupStarted) { root, node ->
@@ -661,7 +692,8 @@ internal class BrowserOperations {
 
     private fun runArchive(
         scope: CoroutineScope, storage: OperationStorage, title: String, source: BrowserLocation,
-        destination: BrowserLocation, refresh: () -> Unit, run: suspend ArchiveWork.() -> Unit
+        destination: BrowserLocation, sourceModes: Set<ReadMode>, refresh: () -> Unit,
+        run: suspend ArchiveWork.() -> Unit
     ) {
         if (!mutation.tryLock()) {
             notifyFailure(title, appText(Msg.pc_wait_for_the_other_file_operation))
@@ -679,12 +711,18 @@ internal class BrowserOperations {
             val ticker = reporter.startSampling(scope)
             var work: ArchiveWork? = null
             var errorMessage: String? = null
+            var foreground: ForegroundFileOperation? = null
             try {
+                val modes = sourceModes + setOfNotNull(destination.operationReadMode())
+                foreground = reserveForeground(runningDialog, modes)
+                awaitForeground(foreground)
                 withContext(Dispatchers.IO) {
                     val operation = ArchiveWork(storage, source, destination, storage.directory(destination), reporter)
                     work = operation
                     operation.run()
                 }
+            } catch (_: ForegroundUnavailable) {
+                errorMessage = appText(Msg.file_operation_service_unavailable)
             } catch (error: CancellationException) {
                 errorMessage = if (error.suppressed.isEmpty()) appText(Msg.pc_operation_canceled_detail)
                     else appText(Msg.pc_operation_canceled_could_not_remove_the)
@@ -694,6 +732,7 @@ internal class BrowserOperations {
             } finally {
                 ticker.cancel()
                 reporter.finish(errorMessage == null && work?.skipped == 0)
+                ForegroundFileOperations.finish(foreground)
                 mutation.unlock()
                 dialog = null
                 refresh()

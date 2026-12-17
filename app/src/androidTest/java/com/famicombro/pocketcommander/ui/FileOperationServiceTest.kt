@@ -1,0 +1,131 @@
+package com.famicombro.pocketcommander.ui
+
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.famicombro.pocketcommander.MainActivity
+import com.famicombro.pocketcommander.filesystem.OperationSource
+import com.famicombro.pocketcommander.filesystem.OperationStorage
+import com.famicombro.pocketcommander.model.FileItem
+import com.famicombro.pocketcommander.model.LocalResource
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class FileOperationServiceTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val notifications = context.getSystemService(NotificationManager::class.java)
+    private fun notification() = notifications.activeNotifications.singleOrNull { it.notification.channelId == "file_operations" }
+
+    @Test
+    fun backgroundAndRecreationPreserveOperationAndNotificationCancelsMove() = runBlocking {
+        withConflictingMove { activity, fixture ->
+            val session = requireNotNull(ForegroundFileOperations.active.value)
+            val action = requireNotNull(notification()).notification.actions.single().actionIntent
+            activity.moveToState(Lifecycle.State.CREATED)
+            assertSame(session, ForegroundFileOperations.active.value)
+            activity.moveToState(Lifecycle.State.RESUMED)
+            activity.recreate()
+            assertSame(session, ForegroundFileOperations.active.value)
+            action.send()
+            await { ForegroundFileOperations.active.value == null && notification() == null }
+            fixture.assertIntact()
+        }
+    }
+
+    @Test
+    fun systemServiceStopCancelsAndDuplicateStartDoesNotReplaceTheOperation() = runBlocking {
+        withConflictingMove { activity, fixture ->
+            val session = requireNotNull(ForegroundFileOperations.active.value)
+            activity.onActivity { fixture.start() }
+            assertSame(session, ForegroundFileOperations.active.value)
+            assertTrue(context.stopService(Intent(context, FileOperationService::class.java)))
+            await { ForegroundFileOperations.active.value == null && notification() == null }
+            fixture.assertIntact()
+        }
+    }
+
+    @Test
+    fun transferCompletesWhileActivityIsStopped() = runBlocking {
+        withConflictingMove { activity, fixture ->
+            activity.moveToState(Lifecycle.State.CREATED)
+            withContext(Dispatchers.Main.immediate) { fixture.keepBoth() }
+            await { ForegroundFileOperations.active.value == null && notification() == null }
+            fixture.assertMoved()
+        }
+    }
+
+    private suspend fun withConflictingMove(test: suspend (ActivityScenario<MainActivity>, MoveFixture) -> Unit) {
+        val path = Files.createTempDirectory(context.filesDir.toPath(), "background-move-").toFile()
+        val fixture = MoveFixture(context, path)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { activity ->
+                activity.onActivity { fixture.start() }
+                await { notification()?.notification?.actions?.size == 1 && fixture.waiting }
+                test(activity, fixture)
+            }
+        } finally {
+            fixture.scope.cancel()
+            await { ForegroundFileOperations.active.value == null }
+            path.deleteRecursively()
+        }
+    }
+
+    private suspend fun await(ready: () -> Boolean) = withTimeout(10_000) {
+        while (!ready()) delay(25)
+    }
+
+    private class MoveFixture(context: Context, path: File) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        private val operations = BrowserOperations(context)
+        private val storage = OperationStorage(context)
+        private val sourceDir = File(path, "source").apply { mkdir() }
+        private val targetDir = File(path, "target").apply { mkdir() }
+        private val source = File(sourceDir, "sample.txt").apply { writeText("original") }
+        private val target = File(targetDir, source.name).apply { writeText("existing") }
+        val waiting get() = operations.conflict != null
+
+        fun start() {
+            val item = OperationSource(
+                BrowserLocation.Private(listOf(sourceDir.parentFile!!.name, sourceDir.name)),
+                FileItem(LocalResource(source.canonicalPath, source.name, false, null, null, null))
+            )
+            operations.execute(scope, storage, listOf(item),
+                BrowserLocation.Private(listOf(targetDir.parentFile!!.name, targetDir.name)),
+                move = true, refresh = {})
+        }
+
+        fun keepBoth() {
+            requireNotNull(operations.conflict).answer.complete(ConflictAnswer(
+                com.famicombro.pocketcommander.filesystem.ConflictChoice.KEEP_BOTH, false
+            ))
+        }
+
+        fun assertMoved() {
+            assertFalse(source.exists())
+            assertEquals("existing", target.readText())
+            assertEquals("original", File(targetDir, "sample (1).txt").readText())
+        }
+
+        fun assertIntact() {
+            assertEquals("original", source.readText())
+            assertEquals("existing", target.readText())
+            assertEquals(listOf("sample.txt"), targetDir.list()?.toList())
+        }
+    }
+}

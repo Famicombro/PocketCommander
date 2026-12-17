@@ -1,5 +1,6 @@
 package com.famicombro.pocketcommander.ui
 
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -40,7 +41,8 @@ internal class BrowserViewModel(
     private val readSearchDirectory: suspend (BrowserLocation) -> Result<List<FileItem>> = readDirectory,
     private val startup: BrowserStartup? = null,
     private val listDispatcher: CoroutineDispatcher = Dispatchers.Default,
-    private val launchSettings: BrowserLaunchSettings? = startup
+    private val launchSettings: BrowserLaunchSettings? = startup,
+    foregroundContext: Context? = null
 ) : ViewModel() {
     private val scope get() = testScope ?: viewModelScope
     private val mutableState = MutableStateFlow(BrowserState(
@@ -160,7 +162,7 @@ internal class BrowserViewModel(
     private var selectionHold: SelectionHold? = null
     private val selectionEditors = PanelId.entries.associateWith { SelectionEditor() }
     private var pendingAccess: PanelId? = null
-    val operations = BrowserOperations()
+    val operations = BrowserOperations(foregroundContext)
     var zipDestination by mutableStateOf<ZipDestinationRequest?>(null)
         private set
 

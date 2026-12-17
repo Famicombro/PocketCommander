@@ -646,4 +646,9 @@
     <string name="outside_root">Каталог вне выбранного корня</string>
     <string name="unsupported_storage">Неподдерживаемый накопитель</string>
     <string name="practice_only">Доступны только тестовые папки</string>
+    <string name="file_operation_channel">Файловые операции</string>
+    <string name="file_operation_waiting_for_conflict">Откройте ПокКом, чтобы разрешить конфликт</string>
+    <string name="file_operation_finishing">Завершение операции…</string>
+    <string name="file_operation_cancel">Отменить операцию</string>
+    <string name="file_operation_service_unavailable">Android не запустил сервис файловых операций. Повторите попытку в открытом приложении.</string>
 </resources>

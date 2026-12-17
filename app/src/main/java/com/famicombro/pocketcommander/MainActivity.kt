@@ -2,6 +2,8 @@ package com.famicombro.pocketcommander
 
 import com.famicombro.pocketcommander.R.string as Msg
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.storage.StorageManager
@@ -9,6 +11,7 @@ import android.os.storage.StorageVolume
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -23,6 +26,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 import com.famicombro.pocketcommander.filesystem.FileSystemService
 import com.famicombro.pocketcommander.filesystem.OperationStorage
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
@@ -43,17 +52,26 @@ import com.famicombro.pocketcommander.ui.PanelSortPreferences
 import com.famicombro.pocketcommander.model.FileItem
 import com.famicombro.pocketcommander.filesystem.AdbNode
 import com.famicombro.pocketcommander.filesystem.AdbSession
-import com.famicombro.pocketcommander.filesystem.RootSession
+import com.famicombro.pocketcommander.ui.ForegroundFileOperations
 import com.famicombro.pocketcommander.ui.theme.PocketCommanderTheme
 
 class MainActivity : ComponentActivity() {
+    private companion object {
+        val browserOwner = object : ViewModelStoreOwner {
+            override val viewModelStore = ViewModelStore()
+        }
+    }
+
+    private val notificationsPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     private val browser by lazy {
         val context = applicationContext
         val access = SharedStorageAccess(context)
         val files = FileSystemService(context)
         val unified = com.famicombro.pocketcommander.ui.UnifiedAccess(context, files)
         val storage = OperationStorage(context)
-        ViewModelProvider(this, object : ViewModelProvider.Factory {
+        ViewModelProvider(browserOwner, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 require(modelClass == BrowserViewModel::class.java)
@@ -74,7 +92,8 @@ class MainActivity : ComponentActivity() {
                     checkAccess = access::status,
                     hasSafAccess = { files.hasSafAccess(it.treeUri.toUri()) },
                     sortPreferences = PanelSortPreferences(context),
-                    startup = BrowserStartupPreferences(context)
+                    startup = BrowserStartupPreferences(context),
+                    foregroundContext = context
                 ) as T
             }
         })[BrowserViewModel::class.java]
@@ -126,13 +145,32 @@ class MainActivity : ComponentActivity() {
             }
         }
         input.install(window)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    ForegroundFileOperations.active.collect { operation ->
+                        if (operation != null) requestOperationNotifications()
+                    }
+                }
+            }
+        }
         input.traceEvent { "Activity created" }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun requestOperationNotifications() {
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val preferences = getSharedPreferences("browser_launch", MODE_PRIVATE)
+        if (preferences.getBoolean("file_operation_notifications_requested", false)) return
+        preferences.edit().putBoolean("file_operation_notifications_requested", true).apply()
+        notificationsPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private var stopVolumeObservation: (() -> Unit)? = null
 
     override fun onStart() {
         super.onStart()
+        ForegroundFileOperations.activityStarted()
         input.traceEvent { "Activity started" }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val storage = getSystemService(StorageManager::class.java) ?: return
@@ -147,7 +185,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        if (!isChangingConfigurations) RootSession.onStop()
+        if (!isChangingConfigurations) ForegroundFileOperations.activityStopped()
         input.traceEvent { "Activity stopped" }
         input.reset()
         stopVolumeObservation?.invoke()
@@ -173,8 +211,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (isFinishing) {
-            RootSession.disable()
-            AdbSession.disconnect()
+            ForegroundFileOperations.activityFinished()
+            if (ForegroundFileOperations.active.value == null) browserOwner.viewModelStore.clear()
         }
         input.traceEvent { "Activity destroyed" }
         input.dispose()
