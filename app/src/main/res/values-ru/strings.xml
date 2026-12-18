@@ -555,6 +555,12 @@
     <string name="pc_counting">Подсчёт…</string>
     <string name="pc_close">Закрыть</string>
     <string name="pc_verifying_extracted_files">Проверка извлечённых файлов</string>
+    <string name="pc_verifying_source">Проверка источника…</string>
+    <string name="pc_verifying_destination">Проверка копии…</string>
+    <string name="pc_removing_sources">Удаление источников…</string>
+    <string name="pc_verifying_and_removing_sources">Проверка и удаление источников…</string>
+    <string name="pc_phase_percent">Фаза: %1$d%%</string>
+    <string name="pc_overall_percent">Всего: %1$d%%</string>
     <string name="pc_in_progress">Выполнение</string>
     <string name="pc_files_detail">Файлы: %1$s / %2$s</string>
     <string name="pc_data">Данные: %1$s / %2$s</string>
@@ -564,6 +570,7 @@
     <string name="pc_files_s">Файлов/с: %1$.1f</string>
     <string name="pc_elapsed">Прошло: %1$s · %2$s</string>
     <string name="pc_remaining">Осталось: %1$s</string>
+    <string name="pc_phase_remaining">До конца фазы: %1$s</string>
     <string name="pc_waiting_for_input">Ожидание кнопки</string>
     <string name="pc_retry">Повторить</string>
     <string name="pc_reset_controls">Восстановить управление?</string>

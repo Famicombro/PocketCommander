@@ -158,15 +158,21 @@ internal object ZipArchive : ArchiveFormat {
         return root
     }
 
-    suspend fun verify(file: File) = read(file) { root, node ->
+    suspend fun verify(file: File, observer: OperationObserver? = null) = read(file) { root, node ->
+        observer?.discoveredTotals(root.fileCount, root.totalBytes)
         val buffer = ByteArray(64 * 1024)
         suspend fun verifyEntry(entry: ArchiveEntry) {
             currentCoroutineContext().ensureActive()
             if (entry.directory) entry.children.values.forEach { verifyEntry(it) }
             else node(entry, entry.path.last()).openRead().use { input ->
-                do {
+                observer?.fileStarted(entry.path.last())
+                while (true) {
                     currentCoroutineContext().ensureActive()
-                } while (input.read(buffer) >= 0)
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    observer?.bytesProcessed(count.toLong())
+                }
+                observer?.fileProcessed()
             }
         }
         verifyEntry(root)

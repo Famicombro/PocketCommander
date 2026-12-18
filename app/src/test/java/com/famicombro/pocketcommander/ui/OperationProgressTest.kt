@@ -63,7 +63,7 @@ class OperationProgressTest {
         repeat(2) { reporter.fileProcessed() }
         now = 1_250
         reporter.sample()
-        assertEquals(99, updates.last().percent)
+        assertNull(updates.last().percent)
         reporter.finish(success = true)
         assertEquals(100, updates.last().percent)
     }
@@ -102,7 +102,7 @@ class OperationProgressTest {
         assertEquals(2, updates.size)
         assertEquals(50_000L, updates.last().files)
         reporter.finish(success = false)
-        assertEquals(99, updates.last().percent)
+        assertNull(updates.last().percent)
     }
 
     @Test
@@ -121,7 +121,8 @@ class OperationProgressTest {
         assertEquals(41_742L, updates.last().files)
         assertEquals(10 * gib, updates.last().bytes)
         assertEquals(45, updates.last().percent)
-        assertNotNull(updates.last().remainingMillis)
+        // All writing bytes are counted, but remaining verification and file work have no reliable time estimate.
+        assertNull(updates.last().remainingMillis)
 
         reporter.verificationStarted()
         now = 2_000
@@ -136,7 +137,7 @@ class OperationProgressTest {
         repeat(8_258) { reporter.fileWritten(); reporter.fileProcessed() }
         now = 2_500
         reporter.sample()
-        assertEquals(99, updates.last().percent)
+        assertNull(updates.last().percent)
         reporter.finish(success = true)
         assertEquals(100, updates.last().percent)
     }
@@ -153,8 +154,60 @@ class OperationProgressTest {
         reporter.verificationStarted()
         now = 1_750
         reporter.sample()
-        assertEquals(50, updates.last().percent)
+        assertNull(updates.last().percent)
         assertNull(updates.last().remainingMillis)
+    }
+
+    @Test
+    fun largeMoveReportsActualReadbackAndRemovalWithFreshRates() {
+        reporter.copyingStarted(1, 23 * gib)
+        reporter.bytesProcessed(23 * gib)
+        reporter.fileWritten()
+        now = 300_000
+        reporter.sample()
+        assertNull(updates.last().percent)
+        reporter.verificationStarted(1, 23 * gib)
+        reporter.bytesVerified(10 * gib)
+        now += 60_000
+        reporter.sample()
+        assertEquals(ProgressStage.VERIFY_DESTINATION, updates.last().stage)
+        assertEquals(43, updates.last().percent)
+        assertEquals(10 * gib, updates.last().bytes)
+        assertNotNull(updates.last().remainingMillis)
+        reporter.sourceVerificationStarted(1, 23 * gib)
+        now += 1_000
+        reporter.sample()
+        assertEquals(ProgressStage.VERIFY_SOURCE, updates.last().stage)
+        assertEquals(0, updates.last().percent)
+        assertNull(updates.last().bytesPerSecond)
+        reporter.sourceRemovalStarted(1, null, false)
+        reporter.sourceRemoved()
+        now += 250
+        reporter.sample()
+        assertNull(updates.last().percent)
+        reporter.finish(true)
+        assertEquals(100, updates.last().percent)
+        assertEquals(now, updates.last().elapsedMillis)
+    }
+
+    @Test
+    fun knownCopyBatchKeepsWritingProgressAcrossObjects() {
+        reporter.begin(ProgressStage.WORK, ProgressTotals(2, 100), aggregateCopies = true)
+        reporter.copyingStarted(1, 50)
+        reporter.bytesProcessed(50)
+        reporter.fileWritten()
+        now = 250
+        reporter.sample()
+        assertEquals(50, updates.last().percent)
+        reporter.finishing()
+        reporter.preparing()
+        reporter.copyingStarted(1, 50)
+        reporter.bytesProcessed(25)
+        now = 500
+        reporter.sample()
+        assertEquals(75, updates.last().percent)
+        assertEquals(75L, updates.last().bytes)
+        assertEquals(1L, updates.last().files)
     }
 
     @Test

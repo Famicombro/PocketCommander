@@ -555,6 +555,12 @@
     <string name="pc_counting">Counting…</string>
     <string name="pc_close">Close</string>
     <string name="pc_verifying_extracted_files">Verifying extracted files</string>
+    <string name="pc_verifying_source">Verifying source…</string>
+    <string name="pc_verifying_destination">Verifying copy…</string>
+    <string name="pc_removing_sources">Removing sources…</string>
+    <string name="pc_verifying_and_removing_sources">Verifying and removing sources…</string>
+    <string name="pc_phase_percent">Phase: %1$d%%</string>
+    <string name="pc_overall_percent">Overall: %1$d%%</string>
     <string name="pc_in_progress">In progress</string>
     <string name="pc_files_detail">Files: %1$s / %2$s</string>
     <string name="pc_data">Data: %1$s / %2$s</string>
@@ -564,6 +570,7 @@
     <string name="pc_files_s">Files/s: %1$.1f</string>
     <string name="pc_elapsed">Elapsed: %1$s · %2$s</string>
     <string name="pc_remaining">Remaining: %1$s</string>
+    <string name="pc_phase_remaining">Phase remaining: %1$s</string>
     <string name="pc_waiting_for_input">Waiting for input</string>
     <string name="pc_retry">Retry</string>
     <string name="pc_reset_controls">Reset controls?</string>

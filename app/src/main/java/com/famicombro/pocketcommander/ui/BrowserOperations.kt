@@ -151,7 +151,7 @@ internal sealed interface FileOperationDialog {
 }
 
 internal enum class ApkInstallStage { PERMISSION, SETTINGS, CONTINUE, PREPARING }
-internal enum class OperationPhase { WORK, FINISHING, CLEANUP }
+internal enum class OperationPhase { WORK, PREPARING, FINISHING, CLEANUP }
 
 private fun extensionStart(name: String): Int =
     name.lastIndexOf('.').takeIf { it > 0 && it < name.lastIndex } ?: name.length
@@ -551,7 +551,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                 val safListings = SafTransferListings()
                 withContext(Dispatchers.IO) {
                     reporter.begin(if (delete) ProgressStage.DELETE_PREPARING else ProgressStage.WORK, totalsFor(items),
-                        countBased = delete)
+                        countBased = delete, aggregateCopies = !move && !delete)
                 }
                 items.forEach { item ->
                     reporter.fileStarted(item.item.name)

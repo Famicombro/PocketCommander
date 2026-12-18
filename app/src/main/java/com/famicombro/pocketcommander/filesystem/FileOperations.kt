@@ -186,6 +186,7 @@ internal class FileOperations {
                 return@withContext completeSystemMove(moved, onCompleted, observer)
             }
         }
+        observer?.preparing()
         val snapshot = captureForOperation(source, observer.takeIf { options.reportTreeTotals })
         val destinationDocument = destination.address.document
         if (snapshot.directory && destinationDocument != null &&
@@ -313,15 +314,24 @@ internal class FileOperations {
             }
             if (move) checkDeletion(snapshot)
             val immutableZip = snapshot.node.hasImmutableZipSnapshot()
-            val verifyContents = move || !immutableZip || options.verifyZipDestination || replace != null
+            // Standard copies to new Direct/SAF documents use the stream contract and length
+            // checks. Keep read-back verification for moves, replacements, archives and privileged I/O.
+            val standardCopy = !move && replace == null && source.address.isOrdinaryFileStorage() &&
+                target.address.isOrdinaryFileStorage()
+            val verifyContents = !standardCopy &&
+                (move || !immutableZip || options.verifyZipDestination || replace != null)
             val verifyAsWritten = immutableZip && verifyContents && retained != null
+            transfer.observer?.copyingStarted(snapshot.fileCount, snapshot.bytes)
             val result = copyTree(snapshot, target, created, transfer,
-                retained.takeIf { !verifyContents || verifyAsWritten }, verifyAsWritten)
+                retained.takeIf { !verifyContents || verifyAsWritten }, verifyAsWritten, standardCopy)
             // Verify source and destination structure before committing a copy.
-            if (verifyContents) transfer.observer?.verificationStarted()
+            if (!verifyContents || verifyAsWritten) transfer.observer?.finishing()
             if (!verifySingleSourceBeforeRemoval && (move || !immutableZip)) {
-                verify(snapshot, sourceObserver = transfer.observer)
+                if (!standardCopy) transfer.observer?.sourceVerificationStarted(snapshot.fileCount, snapshot.bytes)
+                verify(snapshot, sourceObserver = transfer.observer, verifyContents = !standardCopy)
             }
+            if (verifyContents && !verifyAsWritten)
+                transfer.observer?.verificationStarted(snapshot.fileCount, snapshot.bytes)
             verify(result, transfer.observer, verifyContents = verifyContents && !verifyAsWritten,
                 retained = retained.takeIf { verifyContents && !verifyAsWritten })
             transfer.observer?.finishing()
@@ -334,8 +344,10 @@ internal class FileOperations {
             // must verify the source before committing over the old destination.
             if (verifySingleSourceBeforeRemoval) {
                 source.requireSeparate(completedNode)
+                transfer.observer?.sourceVerificationStarted(snapshot.fileCount, snapshot.bytes)
                 verify(snapshot, sourceObserver = transfer.observer)
             }
+            transfer.observer?.finishing()
             replace?.let { plan ->
                 completedNode = plan.commit(target)
             }
@@ -370,7 +382,11 @@ internal class FileOperations {
                     if (destination is ProtectedTarget) destination.checkLive()
                 }
                 currentCoroutineContext().ensureActive()
-                if (verifySingleSourceBeforeRemoval) snapshot.node.deleteEmpty() else remove(snapshot)
+                transfer.observer?.sourceRemovalStarted(snapshot.fileCount, snapshot.bytes, !verifySingleSourceBeforeRemoval)
+                if (verifySingleSourceBeforeRemoval) {
+                    snapshot.node.deleteEmpty()
+                    transfer.observer?.sourceRemoved()
+                } else remove(snapshot, transfer.observer, moving = true)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 throw IOException(appText(Msg.pc_copy_saved_source_removal_incomplete, workerError(error.message.orEmpty())), error)
@@ -418,7 +434,7 @@ internal class FileOperations {
         if (source is AdbNode) source.requireRemovalPermit()
         val tree = captureDeletion(source, 0, hashSetOf())
         if (reportTreeTotals) observer?.discoveredTotals(tree.fileCount, null)
-        observer?.deletionPrepared()
+        observer?.deletionPrepared(tree.fileCount)
         remove(tree, observer)
     }
 
@@ -456,13 +472,13 @@ internal class FileOperations {
     )
 
     private suspend fun captureForOperation(node: OperationNode, observer: OperationObserver?): Tree {
-        val tree = capture(node, 0, emptySet(), countFiles = observer != null)
+        val tree = capture(node, 0, emptySet())
         observer?.discoveredTotals(tree.fileCount, tree.bytes)
         return tree
     }
 
     private suspend fun capture(
-        node: OperationNode, depth: Int, parents: Set<Any>, countFiles: Boolean, listed: PropertyInfo? = null
+        node: OperationNode, depth: Int, parents: Set<Any>, listed: PropertyInfo? = null
     ): Tree {
         checkTree(node, depth, parents)
         val info = listed ?: when (node) {
@@ -476,9 +492,9 @@ internal class FileOperations {
         var files = 0L
         var bytes: Long? = 0L
         suspend fun add(child: OperationNode, metadata: PropertyInfo? = null) {
-            val entry = capture(child, depth + 1, ancestors, countFiles, metadata)
+            val entry = capture(child, depth + 1, ancestors, metadata)
             children.add(entry)
-            if (countFiles) files += entry.fileCount
+            files += entry.fileCount
             bytes = bytes?.let { sum ->
                 entry.bytes?.takeIf { it <= Long.MAX_VALUE - sum }?.let { sum + it }
             }
@@ -488,7 +504,7 @@ internal class FileOperations {
                 add(item, PropertyInfo(attrs.isDirectory, attrs.size().takeIf { attrs.isRegularFile }))
             }
         } else node.children().forEach { add(it) }
-        return Tree(node, children, directory = true, fileCount = if (countFiles) files else 1, bytes = bytes)
+        return Tree(node, children, directory = true, fileCount = files, bytes = bytes)
     }
 
     private class RetainedFiles {
@@ -510,11 +526,12 @@ internal class FileOperations {
         created: MutableList<OperationNode>,
         transfer: Transfer,
         retained: RetainedFiles? = null,
-        verifyAsWritten: Boolean = false
+        verifyAsWritten: Boolean = false,
+        standardCopy: Boolean = false
     ): Tree {
         currentCoroutineContext().ensureActive()
         val source = tree.node
-        val attributes = (source as? LocalOperationNode)?.propertyInfo()
+        val attributes = if (standardCopy) source.propertyInfo() else (source as? LocalOperationNode)?.propertyInfo()
         val modified = if (attributes != null) attributes.modified else optionalTimestamp { source.lastModified }
         if (attributes?.directory ?: source.isDirectory) {
             retained?.parents?.addLast(target)
@@ -524,7 +541,7 @@ internal class FileOperations {
                     val child = target.create(it.node.name, it.node.isDirectory)
                     it.node.requireSeparate(child)
                     created.add(child)
-                    copyTree(it, child, created, transfer, retained, verifyAsWritten)
+                    copyTree(it, child, created, transfer, retained, verifyAsWritten, standardCopy)
                 }, originalModified = modified, directory = true)
             } finally {
                 retained?.parents?.removeLast()
@@ -532,22 +549,34 @@ internal class FileOperations {
         }
         transfer.observer?.fileStarted(source.name)
         // A su pipe serves one request at a time. Drain it before sending write frames.
+        val hash = if (standardCopy) null else MessageDigest.getInstance("SHA-256")
         val stream = if (source is AdbNode && source.mode == ReadMode.SU &&
             target is ProtectedTarget && target.mode == ReadMode.SU) {
             val job = currentCoroutineContext()
             target.openSnapshot(source) { job.ensureActive() }
         } else source.openRead()
-        val sum = stream.use { input ->
+        val copied = stream.use { input ->
             transfer.observer?.sourceReadStarted()
             target.openWrite().use { output ->
-                digest(input, output) { count ->
+                transferBytes(input, output, hash) { count ->
                     transfer.onBytes(count)
                     transfer.observer?.bytesProcessed(count.toLong())
                 }
             }
         }
+        if (standardCopy) {
+            val after = source.propertyInfo()
+            val destinationInfo = target.propertyInfo()
+            if (after.directory || destinationInfo.directory ||
+                tree.bytes?.let { it != copied } == true || attributes?.size?.let { it != copied } == true ||
+                after.size?.let { it != copied } == true || destinationInfo.size?.let { it != copied } == true
+            ) throw IOException(appText(Msg.pc_copy_size_mismatch))
+            if (modified != null && after.modified != modified)
+                throw IOException(appText(Msg.pc_size_or_modification_time_changed_refresh))
+        }
         if (target is ProtectedTarget && source.size != null && source.size != target.size)
             throw IOException(appText(Msg.pc_copy_size_mismatch))
+        val sum = hash?.digest()
         tree.digest = sum
         transfer.observer?.fileWritten()
         val result = Tree(target, emptyList(), sum, modified)
@@ -555,6 +584,7 @@ internal class FileOperations {
             transfer.observer?.verificationStarted()
             verify(result, transfer.observer, retained = retained)
         } else retained?.keep(target)
+        if (standardCopy) transfer.observer?.fileProcessed()
         return result
     }
 
@@ -625,27 +655,31 @@ internal class FileOperations {
             }
         } else if (verifyContents && tree.digest != null) {
             if (observer != null) observer.fileStarted(tree.node.name)
+            else sourceObserver?.fileStarted(tree.node.name)
             if (!tree.digest.contentEquals(tree.node.openRead().use { input ->
                     sourceObserver?.sourceReadStarted()
-                    if (observer == null) digest(input)
+                    if (observer == null) digest(input) { sourceObserver?.sourceBytesVerified(it.toLong()) }
                     else digest(input) { observer.bytesVerified(it.toLong()) }
                 })) {
                 throw IOException(appText(Msg.pc_file_content_verification_failed))
             }
             retained?.keep(tree.node)
             observer?.fileProcessed()
+            sourceObserver?.sourceFileVerified()
         }
     }
 
-    private suspend fun remove(tree: Tree, observer: OperationObserver? = null) {
+    private suspend fun remove(tree: Tree, observer: OperationObserver? = null, moving: Boolean = false) {
         currentCoroutineContext().ensureActive()
-        tree.children.forEach { remove(it, observer) }
+        tree.children.forEach { remove(it, observer, moving) }
         currentCoroutineContext().ensureActive()
-        if (tree.digest != null) verify(tree)
+        if (tree.digest != null) verify(tree, sourceObserver = observer.takeIf { moving })
         currentCoroutineContext().ensureActive()
         if (observer != null && !tree.directory) observer.fileStarted(tree.node.name)
         tree.node.deleteEmpty()
-        if (!tree.directory) observer?.fileProcessed()
+        if (!tree.directory) {
+            if (moving) observer?.sourceRemoved() else observer?.fileProcessed()
+        }
     }
 
     private suspend fun checkDeletion(tree: Tree) {
@@ -665,16 +699,31 @@ internal class FileOperations {
         onBytes: (Int) -> Unit = {}
     ): ByteArray {
         val digest = MessageDigest.getInstance("SHA-256")
+        transferBytes(input, output, digest, onBytes)
+        return digest.digest()
+    }
+
+    private suspend fun transferBytes(
+        input: InputStream,
+        output: OutputStream?,
+        digest: MessageDigest?,
+        onBytes: (Int) -> Unit
+    ): Long {
         val buffer = ByteArray(64 * 1024)
         val context = currentCoroutineContext()
+        var bytes = 0L
         while (true) {
             context.ensureActive()
             val read = input.read(buffer)
             context.ensureActive()
-            if (read < 0) return digest.digest()
+            if (read < 0) return bytes
             output?.write(buffer, 0, read)
-            digest.update(buffer, 0, read)
+            digest?.update(buffer, 0, read)
+            bytes = Math.addExact(bytes, read.toLong())
             onBytes(read)
         }
     }
 }
+
+private fun ObjectAddress.isOrdinaryFileStorage(): Boolean =
+    (local != null || document != null) && !rootSource && !protectedAdb && !isolatedArchiveSource

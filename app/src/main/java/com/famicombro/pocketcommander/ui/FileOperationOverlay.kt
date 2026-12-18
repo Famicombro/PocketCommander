@@ -126,6 +126,7 @@ internal fun FileOperationOverlay(
                     val status = when {
                         phase == OperationPhase.CLEANUP -> appText(Msg.pc_cleaning_up_temporary_files)
                         dialog.cancelling -> appText(Msg.pc_canceling_operation)
+                        phase == OperationPhase.PREPARING -> appText(Msg.pc_preparing)
                         phase == OperationPhase.FINISHING -> appText(Msg.pc_finishing_operation)
                         else -> null
                     }
@@ -146,6 +147,7 @@ internal fun FileOperationOverlay(
                                 LinearProgressIndicator(progress = { cleanup.processed.toFloat() / cleanup.total },
                                     modifier = bar, strokeCap = StrokeCap.Round, gapSize = 0.dp, drawStopIndicator = {})
                             }
+                            ProgressLine(appText(Msg.pc_elapsed, progressTime(progress.elapsedMillis), "—"))
                         } else RunningProgress(progress, status)
                     }
                     if (dialog.cancellable && !dialog.cancelling && phase != OperationPhase.CLEANUP) {
@@ -275,8 +277,15 @@ private fun RunningProgress(progress: OperationProgress, status: String?) {
     val data = if (bytes > 0 || progress.totals.bytes != null) formatFileSize(bytes) else "—"
     ProgressLine(appText(Msg.pc_data, data, progress.totals.bytes?.let(::formatFileSize) ?: "—"))
     val percent = progress.percent
-    ProgressLine(percent?.let { "${it}%" } ?: if (progress.stage == ProgressStage.ZIP_READ) appText(Msg.pc_preparing_archive)
-        else appText(Msg.pc_total_size_unknown))
+    ProgressLine(percent?.let {
+        if (progress.stage == ProgressStage.ZIP_EXTRACT) appText(Msg.pc_overall_percent, it)
+        else appText(Msg.pc_phase_percent, it)
+    } ?: status ?: when {
+        progress.stage == ProgressStage.ZIP_READ -> appText(Msg.pc_preparing_archive)
+        progress.totals.bytes == null && progress.stage !in setOf(ProgressStage.DELETING, ProgressStage.REMOVE_SOURCE) ->
+            appText(Msg.pc_total_size_unknown)
+        else -> "—"
+    })
     val bar = Modifier.fillMaxWidth().padding(vertical = 8.dp)
     if (percent == null) LinearProgressIndicator(bar, strokeCap = StrokeCap.Round, gapSize = 0.dp)
     else LinearProgressIndicator(progress = { percent / 100f }, modifier = bar,
@@ -285,7 +294,7 @@ private fun RunningProgress(progress: OperationProgress, status: String?) {
         ?: progress.filesPerSecond?.let { appText(Msg.pc_files_s, it) } ?: "—"
     ProgressLine(appText(Msg.pc_elapsed, progressTime(progress.elapsedMillis), speed))
     val remaining = progress.remainingMillis.takeIf { status == null }
-    ProgressLine(appText(Msg.pc_remaining, remaining?.let(::progressTime)?.let { "≈ ${it}" } ?: "—"))
+    ProgressLine(appText(Msg.pc_phase_remaining, remaining?.let(::progressTime)?.let { "≈ ${it}" } ?: "—"))
 }
 
 @Composable

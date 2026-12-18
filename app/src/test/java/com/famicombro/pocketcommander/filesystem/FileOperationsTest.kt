@@ -27,7 +27,7 @@ class FileOperationsTest {
     private fun node(root: Path, name: String) = LocalOperationNode(root, root.resolve(name))
 
     @Test
-    fun singleFileTransfersReadSourceTwiceAndDestinationOnce() = runBlocking {
+    fun standardCopyReadsOnceAndMoveStillVerifiesBothFiles() = runBlocking {
         val root = temporary.root.toPath().toRealPath()
         Files.createDirectory(root.resolve("dest"))
         for (move in listOf(false, true)) {
@@ -55,11 +55,54 @@ class FileOperationsTest {
                 }
             }
             FileOperations().copy(countedSource, countedDestination, TransferOptions(move = move))
-            assertEquals(2, sourceReads)
-            assertEquals(1, destinationReads)
+            assertEquals(if (move) 2 else 1, sourceReads)
+            assertEquals(if (move) 1 else 0, destinationReads)
             assertEquals(!move, Files.exists(original))
             assertArrayEquals(data, Files.readAllBytes(root.resolve("dest").resolve(name)))
         }
+    }
+
+    @Test
+    fun standardCopyRejectsTruncatedOutputAndKeepsSource() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val original = Files.write(root.resolve("sample"), byteArrayOf(1, 2, 3))
+        val destination = Files.createDirectory(root.resolve("dest"))
+        val folder = node(root, "dest")
+        val intercepted = object : OperationNode by folder {
+            override fun create(name: String, directory: Boolean): OperationNode {
+                val created = folder.create(name, directory)
+                return object : OperationNode by created {
+                    override fun openWrite(): java.io.OutputStream = object : java.io.FilterOutputStream(created.openWrite()) {
+                        override fun write(buffer: ByteArray, offset: Int, length: Int) {
+                            out.write(buffer, offset, length - 1)
+                        }
+                    }
+                }
+            }
+        }
+        val failure = runCatching { FileOperations().copy(node(root, "sample"), intercepted) }.exceptionOrNull()
+        assertEquals(appText(Msg.pc_copy_size_mismatch), failure?.message)
+        assertArrayEquals(byteArrayOf(1, 2, 3), Files.readAllBytes(original))
+        assertFalse(Files.exists(destination.resolve("sample")))
+    }
+
+    @Test
+    fun standardCopyRejectsObservedChangeOfSourceAndRemovesOnlyNewTarget() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val original = Files.write(root.resolve("sample"), byteArrayOf(1, 2, 3))
+        val destination = Files.createDirectory(root.resolve("dest"))
+        val source = node(root, "sample")
+        val intercepted = object : OperationNode by source {
+            override fun openRead(): java.io.InputStream = object : java.io.FilterInputStream(source.openRead()) {
+                override fun close() {
+                    super.close()
+                    Files.write(original, byteArrayOf(4, 5, 6, 7))
+                }
+            }
+        }
+        assertTrue(runCatching { FileOperations().copy(intercepted, node(root, "dest")) }.exceptionOrNull() is IOException)
+        assertArrayEquals(byteArrayOf(4, 5, 6, 7), Files.readAllBytes(original))
+        assertFalse(Files.exists(destination.resolve("sample")))
     }
 
     @Test

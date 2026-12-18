@@ -5,8 +5,13 @@ internal interface OperationObserver {
     fun bytesProcessed(count: Long)
     fun fileProcessed()
     fun fileWritten() {}
+    fun preparing() {}
+    fun copyingStarted(files: Long, bytes: Long?) {}
     fun fixtureProgress(created: Int, total: Int) {}
     fun deletionPrepared() {}
+    fun deletionPrepared(files: Long) = deletionPrepared()
+    fun sourceRemovalStarted(files: Long, verificationBytes: Long?, verifiesContents: Boolean) {}
+    fun sourceRemoved() {}
     fun finishing() {}
     fun cleanupStarted() {}
     fun cleanupStarted(objects: Int) = cleanupStarted()
@@ -14,6 +19,10 @@ internal interface OperationObserver {
     fun filesKeptOnCancel(count: Int) {}
     fun sourceReadStarted() {}
     fun verificationStarted() {}
+    fun verificationStarted(files: Long, bytes: Long?) = verificationStarted()
+    fun sourceVerificationStarted(files: Long, bytes: Long?) {}
+    fun sourceBytesVerified(count: Long) {}
+    fun sourceFileVerified() {}
     fun bytesVerified(count: Long) {}
     fun discoveredTotals(files: Long, bytes: Long?) {}
 }

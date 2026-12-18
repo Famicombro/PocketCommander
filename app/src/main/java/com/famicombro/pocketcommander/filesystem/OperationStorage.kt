@@ -159,7 +159,7 @@ internal class OperationStorage(private val context: Context) {
             try {
                 ZipArchive.write(Files.newOutputStream(file), sources, observer) {}
                 onVerify()
-                ZipArchive.verify(file.toFile())
+                ZipArchive.verify(file.toFile(), observer)
                 use(LocalOperationNode(root, file, stagedArchive = true))
             } catch (error: Exception) {
                 failed = error
@@ -536,7 +536,7 @@ internal class OperationStorage(private val context: Context) {
         override val size get() = metadata().size
         override val lastModified get() = metadata().modified
         override fun propertyInfo(): PropertyInfo = metadata().let {
-            PropertyInfo(it.mime == Document.MIME_TYPE_DIR, it.size)
+            PropertyInfo(it.mime == Document.MIME_TYPE_DIR, it.size, it.modified)
         }
 
         private fun permission(write: Boolean) {

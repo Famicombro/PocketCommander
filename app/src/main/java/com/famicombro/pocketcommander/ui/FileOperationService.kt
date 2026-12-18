@@ -151,7 +151,8 @@ class FileOperationService : Service() {
             launch {
                 val status = snapshotFlow { request.waitingForChoice() to request.dialog.cancelling }
                 combine(request.progress, request.dialog.phase, status) { progress, phase, (waiting, cancelling) ->
-                    NotificationState(progress.percent, phase, waiting, cancelling)
+                    NotificationState(progress.percent, phase, waiting, cancelling,
+                        if (progress.checking) R.string.pc_verifying_extracted_files else progress.stage.label)
                 }.collect { state ->
                     updateWakeLock(!state.waiting)
                     notifications.notify(NOTIFICATION, notification(request, state))
@@ -204,7 +205,7 @@ class FileOperationService : Service() {
 
     private data class NotificationState(
         val percent: Int? = null, val phase: OperationPhase = OperationPhase.WORK,
-        val waiting: Boolean = false, val cancelling: Boolean = false
+        val waiting: Boolean = false, val cancelling: Boolean = false, val stageLabel: Int? = null
     )
 
     private fun notification(request: ForegroundFileOperation?, state: NotificationState = NotificationState()): Notification {
@@ -215,8 +216,9 @@ class FileOperationService : Service() {
             state.phase == OperationPhase.CLEANUP -> R.string.pc_cleaning_up_temporary_files
             state.cancelling -> R.string.pc_canceling_operation
             state.waiting -> R.string.file_operation_waiting_for_conflict
+            state.phase == OperationPhase.PREPARING -> R.string.pc_preparing
             state.phase == OperationPhase.FINISHING -> R.string.file_operation_finishing
-            else -> null
+            else -> state.stageLabel
         }
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_toolbar_sources)
