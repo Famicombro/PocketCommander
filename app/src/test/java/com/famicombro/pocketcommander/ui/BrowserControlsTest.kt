@@ -26,6 +26,10 @@ class BrowserControlsTest {
         assertEquals(first.scrollRequest(1), next.scrollRequest(1))
         assertNotEquals(first.scrollRequest(1), PageCursorTarget(12, -1).scrollRequest(-1))
         assertEquals(PageScrollRequest(1, 24), next.scrollRequest(-1))
+        assertTrue(first.scrollRequest(1).accepts(next))
+        assertFalse(first.scrollRequest(0).accepts(next))
+        assertFalse(first.scrollRequest(1).accepts(PageCursorTarget(12, -1)))
+        assertFalse(first.scrollRequest(0).accepts(PageCursorTarget(12, -1)))
     }
 
     @Test

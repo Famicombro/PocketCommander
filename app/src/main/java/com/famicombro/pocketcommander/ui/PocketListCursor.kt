@@ -38,7 +38,10 @@ internal val LocalPocketPageRepeatDirection = staticCompositionLocalOf<() -> Int
 
 private data class EdgeHighlight(val direction: Int, val height: Int)
 internal data class PageCursorTarget(val index: Int, val direction: Int)
-internal data class PageScrollRequest(val direction: Int, val tapIndex: Int?)
+internal data class PageScrollRequest(val direction: Int, val tapIndex: Int?) {
+    fun accepts(target: PageCursorTarget): Boolean =
+        target.direction == direction && (tapIndex == null || target.index == tapIndex)
+}
 
 internal fun PageCursorTarget.scrollRequest(repeatDirection: Int): PageScrollRequest =
     PageScrollRequest(direction, index.takeUnless { repeatDirection == direction })
@@ -156,15 +159,18 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
         }
     }
 
-    private suspend fun jump(index: Int, layout: LazyListLayoutInfo) {
+    private suspend fun jump(index: Int, layout: LazyListLayoutInfo, isCurrent: () -> Boolean = { true }) {
+        if (!isCurrent()) return
         val above = index < list.firstVisibleItemIndex
         if (layout.visibleItemsInfo.none { it.index == index }) {
             list.scrollToItem(index, cursorArrivalOffset(above,
                 layout.viewportEndOffset - layout.viewportStartOffset, layout.visibleItemsInfo.last().size))
         }
         val displacement = list.layoutInfo.offsetTo(index) ?: 0
-        if (displacement != 0) list.scroll { scrollBy(displacement.toFloat()) }
-        if (list.layoutInfo.offsetTo(index) == 0) lastPlaced = index
+        if (displacement != 0 && isCurrent()) list.scroll {
+            if (isCurrent()) scrollBy(displacement.toFloat())
+        }
+        if (isCurrent() && list.layoutInfo.offsetTo(index) == 0) lastPlaced = index
     }
 
     private suspend fun glide(automatic: () -> Boolean, speed: Float, repeatDirection: () -> Int) {
@@ -210,21 +216,23 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
         snapshotFlow {
             page()?.scrollRequest(if (android.animation.ValueAnimator.areAnimatorsEnabled()) repeatDirection() else 0)
         }.collectLatest { key ->
-            val request = page()?.takeIf { it.direction == key?.direction }
+            val request = page()?.takeIf { key?.accepts(it) == true }
             try {
                 if (request == null || key == null) return@collectLatest
                 val (index, direction) = request
                 val layout = list.layoutInfo
                 if (index !in 0 until layout.totalItemsCount || layout.visibleItemsInfo.isEmpty()) return@collectLatest
                 if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
-                    jump(index, layout)
+                    jump(index, layout) { page() == request }
                     return@collectLatest
                 }
                 if (key.tapIndex == null) {
                     anchorPage(layout, request)
                     scrollHeldPages(direction, page, repeatDirection)
-                    page()?.takeIf { it.direction == direction }?.let { settlePage(it.index) }
-                    pageEdge = null
+                    page()?.takeIf { it.direction == direction }?.let {
+                        settlePage(it, page)
+                        if (page() == it) pageEdge = null
+                    }
                     return@collectLatest
                 }
                 val distance = pageDistance(layout, request)
@@ -233,6 +241,7 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
                     list.scroll {
                         var previous = 0f
                         animate(0f, 1f, animationSpec = tween(PocketMotion.PageScrollMillis)) { fraction, _ ->
+                            if (page() != request) return@animate
                             val remaining = pageDistance(list.layoutInfo, request)
                             val step = if (previous < 1f) (fraction - previous) / (1f - previous) else 0f
                             scrollBy(remaining * step.coerceIn(0f, 1f))
@@ -240,7 +249,7 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
                         }
                     }
                 }
-                if (page() == request) settlePage(index)
+                if (page() == request) settlePage(request, page)
             } finally {
                 // A retarget keeps the edge painted until its replacement acquires the list.
                 if (page() == null || page() == request) pageEdge = null
@@ -287,18 +296,22 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
         return (index - edgeRow.index) * average
     }
 
-    private suspend fun settlePage(index: Int) {
+    private suspend fun settlePage(request: PageCursorTarget, page: () -> PageCursorTarget?) {
+        if (page() != request) return
+        val index = request.index
         val layout = list.layoutInfo
         if (index !in 0 until layout.totalItemsCount || layout.visibleItemsInfo.isEmpty()) return
         val row = layout.visibleItemsInfo.firstOrNull { it.index == index }
-        if (row == null) jump(index, layout)
+        if (row == null) jump(index, layout) { page() == request }
         else {
             val height = rowHeights[row.key] ?: row.size
             val adjustment = cursorScrollAdjustment(row.offset + row.size - height, height,
                 layout.viewportStartOffset, layout.viewportEndOffset)
-            if (adjustment != 0) list.scroll { scrollBy(adjustment.toFloat()) }
+            if (adjustment != 0) list.scroll {
+                if (page() == request) scrollBy(adjustment.toFloat())
+            }
         }
-        lastPlaced = index
+        if (page() == request) lastPlaced = index
     }
 }
 
@@ -370,19 +383,19 @@ private fun LazyListLayoutInfo.offsetTo(index: Int): Int? {
 
 @Composable
 internal fun rememberPocketListCursor(
-    list: LazyListState, index: Int?, automatic: Boolean = true, firstRow: Int = 0, pageDirection: Int = 0
+    list: LazyListState, index: Int?, automatic: Boolean = true, firstRow: Int = 0, pageDirection: Int = 0,
+    livePageTarget: (() -> PageCursorTarget?)? = null
 ): PocketListCursor {
     val target by rememberUpdatedState(index)
     val follow by rememberUpdatedState(automatic && pageDirection == 0)
-    val pageTarget by rememberUpdatedState(index?.takeIf { automatic && pageDirection != 0 }
-        ?.let { PageCursorTarget(it, pageDirection) })
+    val pageTarget by rememberUpdatedState(livePageTarget)
     val repeatDirection by rememberUpdatedState(LocalPocketRepeatDirection.current)
     val speed = with(LocalDensity.current) { PocketMotion.ScrollDpPerSecond.dp.toPx() }
     val cursor = remember(list, firstRow) { PocketListCursor(list, firstRow) { target } }
     val action by rememberUpdatedState(LocalPocketCursorAction.current)
     LaunchedEffect(cursor) { cursor.motion.follow(cursor::placement) { action() } }
-    LaunchedEffect(cursor, speed) { cursor.follow({ follow }, speed) { repeatDirection() } }
+    LaunchedEffect(cursor, speed) { cursor.follow({ follow && pageTarget?.invoke() == null }, speed) { repeatDirection() } }
     val pageRepeatDirection by rememberUpdatedState(LocalPocketPageRepeatDirection.current)
-    LaunchedEffect(cursor) { cursor.followPages({ pageTarget }) { pageRepeatDirection() } }
+    LaunchedEffect(cursor) { cursor.followPages({ pageTarget?.invoke() }) { pageRepeatDirection() } }
     return cursor
 }

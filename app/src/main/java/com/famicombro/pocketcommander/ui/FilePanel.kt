@@ -78,7 +78,7 @@ internal fun FilePanel(
     id: PanelId,
     state: PanelState,
     cursor: State<String?>,
-    pageDirection: (String?) -> Int,
+    pageTarget: () -> PanelPageTarget?,
     active: Boolean,
     dual: Boolean,
     panelSwitch: State<Float>,
@@ -189,9 +189,17 @@ internal fun FilePanel(
             var touchAnchor by remember(groups) { mutableStateOf<String?>(null) }
             val index = entries.cursorIndex(cursorId)
             val renderedCursor = if (index >= 0) index else restoredIndex.coerceAtLeast(0)
+            val pageDirection = pageTarget()?.takeIf { it.cursor == cursorId }?.direction ?: 0
             val navigation = rememberPocketListCursor(listState, renderedCursor.takeIf { active && cursorVisible && entries.isNotEmpty() },
                 automatic = active && !inputBlocked && index >= 0 && touchAnchor != cursorId,
-                pageDirection = pageDirection(cursorId))
+                pageDirection = pageDirection,
+                livePageTarget = {
+                    if (!active || inputBlocked || !cursorVisible) null
+                    else pageTarget()?.let { target ->
+                        entries.cursorIndex(target.cursor).takeIf { it >= 0 }
+                            ?.let { PageCursorTarget(it, target.direction) }
+                    }
+                })
             val reportCursorPresentation by rememberUpdatedState(onCursorPresentation)
             DisposableEffect(navigation) {
                 reportCursorPresentation(state.request, navigation::canActivateKey)

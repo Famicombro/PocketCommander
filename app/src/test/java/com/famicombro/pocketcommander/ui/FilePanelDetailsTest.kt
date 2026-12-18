@@ -120,15 +120,15 @@ class FilePanelDetailsTest {
         val timestamp = Instant.parse("2026-12-10T12:00:00Z").toEpochMilli()
         val local = FileItem(LocalResource("one", "one", false, null, 256, timestamp))
         val saf = FileItem(DocumentResource("two", "two", true, null, null, timestamp))
-        assertEquals("256 B · 12.00 10.12.26", fileRowDetails(local, true, ZoneOffset.UTC))
+        assertEquals("256 B · 12:00 10.12.26", fileRowDetails(local, true, ZoneOffset.UTC))
         assertEquals("256 B", fileRowDetails(local, false, ZoneOffset.UTC))
-        assertEquals("15.00 10.12.26", fileRowDetails(saf, true, ZoneOffset.ofHours(3)))
+        assertEquals("15:00 10.12.26", fileRowDetails(saf, true, ZoneOffset.ofHours(3)))
         assertEquals("—", fileRowDetails(saf, false, ZoneOffset.UTC))
         assertEquals("256 B · —", fileRowDetails(file("a", 256), true, ZoneOffset.UTC))
         assertEquals("— · —", fileRowDetails(file("b", null), true, ZoneOffset.UTC))
         val early = Instant.parse("2026-01-03T22:04:00Z").toEpochMilli()
         val entry = FileItem(LocalResource("three", "three", false, null, null, early))
-        assertEquals("— · 01.04 04.01.26", fileRowDetails(entry, true, ZoneOffset.ofHours(3)))
+        assertEquals("— · 01:04 04.01.26", fileRowDetails(entry, true, ZoneOffset.ofHours(3)))
     }
 
     @Test
@@ -153,9 +153,9 @@ class FilePanelDetailsTest {
             val explicit = root.children.getValue("explicit").item()
             val implicit = root.children.getValue("implicit").item()
             val file = root.children.getValue("implicit").children.getValue("file.txt").item()
-            assertEquals("12.00 10.12.26", fileRowDetails(explicit, true, ZoneOffset.UTC))
+            assertEquals("12:00 10.12.26", fileRowDetails(explicit, true, ZoneOffset.UTC))
             assertEquals("—", fileRowDetails(implicit, true, ZoneOffset.UTC))
-            assertEquals("0 B · 12.00 10.12.26", fileRowDetails(file, true, ZoneOffset.UTC))
+            assertEquals("0 B · 12:00 10.12.26", fileRowDetails(file, true, ZoneOffset.UTC))
         }
     }
 }

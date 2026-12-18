@@ -12,6 +12,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.hasText
@@ -34,9 +35,14 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.famicombro.pocketcommander.AppLanguage
+import com.famicombro.pocketcommander.AppLanguageSettings
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.FileSystemService
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
@@ -60,19 +66,24 @@ class BrowserFileOperationTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private lateinit var fixture: File
     private lateinit var browser: BrowserViewModel
+    private var previousLanguage: AppLanguage? = null
     private val source get() = File(fixture, "source/sample.txt")
     private val destination get() = File(fixture, "destination/sample.txt")
 
     @After
     fun removeFixture() {
         if (::fixture.isInitialized) fixture.deleteRecursively()
+        previousLanguage?.let { language ->
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            instrumentation.runOnMainSync { AppLanguageSettings.select(instrumentation.targetContext, language) }
+        }
     }
 
     @Test
     fun touchCopyPastePropertiesAndConfirmedDeleteChangeTheRealFixture() {
         val sourceTime = FileTime.fromMillis(1_750_000_000_000)
         showBrowser { Files.setLastModifiedTime(source.toPath(), sourceTime) }
-        compose.onNodeWithText(source.name).performTouchInput { longClick() }
+        compose.onNode(fileName(source.name)).performTouchInput { longClick() }
         choose(ContextCommand.COPY)
         assertFalse(destination.exists())
 
@@ -110,9 +121,10 @@ class BrowserFileOperationTest {
     fun physicalOpenCutsAndPastesWhileContextActionTransfersToTheOtherPanel() {
         showBrowser()
         openContext()
-        awaitCommand(ContextCommand.MOVE)
+        focusContextIcon(ContextCommand.COPY)
+        var previousNotice = compose.runOnIdle { browser.operations.notice }
         press(KeyEvent.KEYCODE_BUTTON_X, heldRepeat = true)
-        awaitSuccess()
+        awaitSuccess(previous = previousNotice)
         assertTrue(source.exists())
         assertEquals("synthetic", destination.readText())
         compose.runOnIdle { assertNull(browser.operations.buffer) }
@@ -122,23 +134,23 @@ class BrowserFileOperationTest {
         openDestinationItem()
         choose(ContextCommand.DELETE)
         press(KeyEvent.KEYCODE_DPAD_UP)
+        previousNotice = compose.runOnIdle { browser.operations.notice }
         press(KeyEvent.KEYCODE_BUTTON_A)
-        awaitSuccess()
+        awaitSuccess(previous = previousNotice)
         press(KeyEvent.KEYCODE_BUTTON_L1)
 
         openContext()
-        awaitCommand(ContextCommand.MOVE)
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        focusContextIcon(ContextCommand.MOVE)
+        previousNotice = compose.runOnIdle { browser.operations.notice }
         press(KeyEvent.KEYCODE_BUTTON_X)
-        awaitSuccess()
+        awaitSuccess(previous = previousNotice)
         assertFalse(source.exists())
         assertEquals("synthetic", destination.readText())
         assertEquals(PanelId.FIRST, browser.state.value.active)
 
         press(KeyEvent.KEYCODE_BUTTON_R1)
         openDestinationItem()
-        awaitCommand(ContextCommand.MOVE)
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        focusContextIcon(ContextCommand.MOVE)
         press(KeyEvent.KEYCODE_BUTTON_A, heldRepeat = true)
         compose.waitUntil(8_000) { browser.operations.buffer?.move == true }
         assertTrue(destination.exists())
@@ -146,10 +158,10 @@ class BrowserFileOperationTest {
 
         press(KeyEvent.KEYCODE_BUTTON_L1)
         openContext()
-        awaitCommand(ContextCommand.PASTE)
-        repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        focusContextIcon(ContextCommand.PASTE)
+        previousNotice = compose.runOnIdle { browser.operations.notice }
         press(KeyEvent.KEYCODE_BUTTON_A)
-        awaitSuccess()
+        awaitSuccess(previous = previousNotice)
         assertFalse(destination.exists())
         assertEquals("synthetic", source.readText())
         compose.runOnIdle { assertNull(browser.operations.buffer) }
@@ -215,7 +227,7 @@ class BrowserFileOperationTest {
             File(source.parentFile, "Game/inside.txt").writeText("fixture")
         }
         compose.onNodeWithText("Game").performClick()
-        waitForText("inside.txt")
+        waitForFile("inside.txt")
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         pressChord(KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.KEYCODE_DPAD_DOWN)
         waitForText("Имя: inside.txt")
@@ -264,7 +276,7 @@ class BrowserFileOperationTest {
         assertTrue(properties.lines.any { it.startsWith("Дата изменения:") && !it.endsWith("Недоступно") })
         press(KeyEvent.KEYCODE_BUTTON_B)
 
-        compose.onNodeWithText(source.name).performTouchInput { longClick() }
+        compose.onNode(fileName(source.name)).performTouchInput { longClick() }
         choose(ContextCommand.DELETE)
         press(KeyEvent.KEYCODE_DPAD_UP)
         press(KeyEvent.KEYCODE_BUTTON_A)
@@ -302,7 +314,7 @@ class BrowserFileOperationTest {
             reserved = File(source.parentFile, "sample (1).txt").apply { writeText("keep") }
         }
         press(KeyEvent.KEYCODE_BUTTON_Y)
-        val selectFolder = compose.activity.getString(R.string.browser_select_item, folder.name)
+        val selectFolder = requireNotNull(AppLanguageSettings.resources).getString(R.string.browser_select_item, folder.name)
         compose.onNodeWithContentDescription(selectFolder).performClick()
         openContext()
         awaitCommand(ContextCommand.MOVE)
@@ -387,8 +399,8 @@ class BrowserFileOperationTest {
         compose.onNodeWithText("Закрыть").assertDoesNotExist()
         press(KeyEvent.KEYCODE_BUTTON_R1)
         assertEquals(PanelId.SECOND, browser.state.value.active)
-        compose.onNodeWithContentDescription(compose.activity.getString(R.string.favorite_menu)).performClick()
-        compose.onNodeWithText(compose.activity.getString(R.string.favorite_device)).assertExists()
+        compose.onNodeWithContentDescription(requireNotNull(AppLanguageSettings.resources).getString(R.string.favorite_menu)).performClick()
+        compose.onNodeWithText(requireNotNull(AppLanguageSettings.resources).getString(R.string.favorite_device)).assertExists()
         compose.waitUntil(4_000) { browser.operations.notice == null }
     }
 
@@ -400,7 +412,7 @@ class BrowserFileOperationTest {
             File(source.parentFile, extra).writeText("new")
         }
         press(KeyEvent.KEYCODE_BUTTON_Y)
-        val selectExtra = compose.activity.getString(R.string.browser_select_item, extra)
+        val selectExtra = requireNotNull(AppLanguageSettings.resources).getString(R.string.browser_select_item, extra)
         compose.onNodeWithContentDescription(selectExtra).performClick()
         openContext()
         choose(ContextCommand.COPY)
@@ -462,6 +474,14 @@ class BrowserFileOperationTest {
         compose.onNodeWithTag("context-row-MOVE").performTouchInput { longClick() }
         waitForText("Конфликт имён")
         press(KeyEvent.KEYCODE_BUTTON_B)
+        waitForText("Прервать операцию?")
+        compose.runOnIdle {
+            val running = browser.operations.dialog as FileOperationDialog.Running
+            assertTrue(running.asking)
+            assertFalse(running.interruptFocused)
+        }
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        press(KeyEvent.KEYCODE_BUTTON_A)
         waitForText("Успешно: 1 из 2")
         assertEquals("old", destination.readText())
         assertEquals("synthetic", source.readText())
@@ -711,7 +731,7 @@ class BrowserFileOperationTest {
         assertEquals(before.second.location, browser.state.value.second.location)
 
         compose.runOnIdle { reject = true }
-        compose.onNodeWithText(source.name).performClick()
+        compose.onNode(fileName(source.name)).performClick()
         waitForText("Нет подходящего приложения.")
         assertTrue(source.exists())
     }
@@ -730,6 +750,11 @@ class BrowserFileOperationTest {
     ) {
         val activity = compose.activity
         val context = activity.applicationContext
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            AppLanguageSettings.initialize(context)
+            previousLanguage = AppLanguageSettings.current
+            AppLanguageSettings.select(context, AppLanguage.RU)
+        }
         fixture = Files.createTempDirectory(context.filesDir.toPath(), "operation-test-").toFile()
         check(source.parentFile!!.mkdir())
         check(destination.parentFile!!.mkdir())
@@ -767,10 +792,20 @@ class BrowserFileOperationTest {
                 model.navigate(PanelId.SECOND, second)
             }
             val modifier = if (windowHeight == null) Modifier else Modifier.height(windowHeight)
-            MaterialTheme { FileManagerScreen(model, modifier = modifier, input = input, onExit = {},
-                practiceMode = practice, launchExternal = launchExternal) }
+            val localized = remember {
+                android.view.ContextThemeWrapper(activity, activity.theme).apply {
+                    applyOverrideConfiguration(AppLanguage.RU.configuration(activity.resources.configuration))
+                }
+            }
+            CompositionLocalProvider(
+                LocalContext provides localized,
+                LocalConfiguration provides localized.resources.configuration
+            ) {
+                MaterialTheme { FileManagerScreen(model, modifier = modifier, input = input, onExit = {},
+                    practiceMode = practice, launchExternal = launchExternal) }
+            }
         }
-        waitForText(source.name)
+        waitForFile(source.name)
         // A quick operation only needs the hidden panel's destination, not a loaded listing.
         compose.waitUntil(8_000) {
             val panel = browser.state.value.second
@@ -781,13 +816,13 @@ class BrowserFileOperationTest {
     private fun openContext() = press(KeyEvent.KEYCODE_BUTTON_X)
 
     private fun openDestinationItem() {
-        waitForText(destination.name)
-        compose.onNodeWithText(destination.name).performTouchInput { longClick() }
+        waitForFile(destination.name)
+        compose.onNode(fileName(destination.name)).performTouchInput { longClick() }
     }
 
     private fun choose(command: ContextCommand) {
         if (command !in ContextMenuState.topCommands) {
-            val text = compose.activity.getString(command.label)
+            val text = requireNotNull(AppLanguageSettings.resources).getString(command.label)
             compose.waitUntil(8_000) {
                 try {
                     compose.onNodeWithTag("file-context-commands").performScrollToNode(hasText(text))
@@ -808,7 +843,7 @@ class BrowserFileOperationTest {
         awaitCommand(ContextCommand.MOVE)
         val viewport = compose.onNodeWithTag("file-context-commands")
         val first = compose.onNodeWithTag("context-row-CREATE_FOLDER")
-        val archiver = compose.activity.getString(ContextCommand.ARCHIVER.label)
+        val archiver = requireNotNull(AppLanguageSettings.resources).getString(ContextCommand.ARCHIVER.label)
         viewport.performScrollToNode(hasText(archiver))
         compose.mainClock.autoAdvance = false
         try {
@@ -859,16 +894,41 @@ class BrowserFileOperationTest {
         }
     }
 
-    private fun awaitSuccess(count: Int = 1) {
+    private fun focusContextIcon(command: ContextCommand) {
+        awaitCommand(command)
+        val node = compose.onNodeWithTag("context-row-${command.name}")
+        repeat(ContextCommand.entries.size) {
+            if (node.fetchSemanticsNode().config[SemanticsProperties.Selected]) return
+            val onTop = ContextMenuState.topCommands.any { icon ->
+                compose.onNodeWithTag("context-row-${icon.name}").fetchSemanticsNode()
+                    .config[SemanticsProperties.Selected]
+            }
+            press(if (onTop) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_UP)
+        }
+        node.assertIsSelected()
+    }
+
+    private fun awaitSuccess(count: Int = 1, previous: FileOperationNotice? = null) {
         val text = "Успешно: $count из $count"
-        compose.waitUntil(8_000) { browser.operations.notice != null }
-        val result = compose.runOnIdle { requireNotNull(browser.operations.notice) }
+        var observed: FileOperationNotice? = null
+        compose.waitUntil(8_000) {
+            observed = browser.operations.notice?.takeUnless { it === previous }
+            observed != null
+        }
+        val result = requireNotNull(observed)
         assertEquals(result.lines.joinToString("\n"), text, result.lines.first())
         waitForText(text)
     }
 
     private fun waitForText(text: String) {
         compose.waitUntil(8_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun fileName(name: String) =
+        hasText(name.substringBeforeLast('.')) and hasText("." + name.substringAfterLast('.'))
+
+    private fun waitForFile(name: String) {
+        compose.waitUntil(8_000) { compose.onAllNodes(fileName(name)).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun press(code: Int, heldRepeat: Boolean = false) {

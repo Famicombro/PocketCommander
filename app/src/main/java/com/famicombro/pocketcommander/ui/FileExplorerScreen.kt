@@ -91,6 +91,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.runtime.mutableLongStateOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -908,7 +909,7 @@ private fun FileExplorerContent(
         val buffer = operations.buffer
         val location = browser.state.value.panel(contextPanel).location
         val search = browser.search.session
-        contextDispatch = operationScope.launch {
+        contextDispatch = operationScope.launch(Dispatchers.Main.immediate) {
             val allowed = canDispatchContext(operationStorage, choice, destination, items, buffer != null)
             val latest = contextMenu
             if (latest?.session != current.session || latest.archiveSubmenu != current.archiveSubmenu ||
@@ -1554,6 +1555,8 @@ private fun FileExplorerContent(
                             val next = browser.state.value.panel(id).cursorId
                             if (next != null && next != panel.cursorId)
                                 pageTargets.getValue(id).value = PanelPageTarget(panel.request, next, direction)
+                            else if (pageTargets.getValue(id).value?.direction != direction)
+                                pageTargets.getValue(id).value = null
                         }
                         else -> Unit
                     }
@@ -1868,10 +1871,13 @@ private fun FileExplorerContent(
                             id = id,
                             state = panel,
                             cursor = cursorId,
-                            pageDirection = { cursor ->
+                            pageTarget = {
+                                val current = browser.state.value
+                                val livePanel = current.panel(id)
                                 pageTargets.getValue(id).value?.takeIf {
-                                    it.request == panel.request && it.cursor == cursor
-                                }?.direction ?: 0
+                                    current.active == id && it.request == panel.request &&
+                                        it.request == livePanel.request && it.cursor == livePanel.cursorId
+                                }
                             },
                             active = state.active == id,
                             dual = dual,
@@ -2132,7 +2138,7 @@ private fun ObserveBrowserPanel(
     content(panel, cursor)
 }
 
-private data class PanelPageTarget(val request: Long, val cursor: String, val direction: Int)
+internal data class PanelPageTarget(val request: Long, val cursor: String, val direction: Int)
 
 private data class MenuChoice(
     val title: Int, val selected: Boolean = false, val toggle: Boolean = false,
