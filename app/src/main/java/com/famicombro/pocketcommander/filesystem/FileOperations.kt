@@ -176,18 +176,14 @@ internal class FileOperations {
         if (move && source is LocalOperationNode && destination is LocalOperationNode) {
             val moved = source.tryDirectMove(destination, targetName ?: source.name)
             if (moved != null) {
-                onCompleted(moved)
-                if (!moved.isDirectory) observer?.fileProcessed()
-                return@withContext 0
+                return@withContext completeSystemMove(moved, onCompleted, observer)
             }
         }
         source.requireSeparate(destination)
         if (move && source is OperationStorage.SafNode && destination is OperationStorage.SafNode) {
             val moved = source.tryMove(destination, targetName ?: source.name)
             if (moved != null) {
-                onCompleted(moved)
-                if (!moved.isDirectory) observer?.fileProcessed()
-                return@withContext 0
+                return@withContext completeSystemMove(moved, onCompleted, observer)
             }
         }
         val snapshot = captureForOperation(source, observer.takeIf { options.reportTreeTotals })
@@ -195,8 +191,20 @@ internal class FileOperations {
         if (snapshot.directory && destinationDocument != null &&
             destinationDocument in directoryIdentities(snapshot) { it.address.document ?: it.identity }
         ) throw IOException(appText(Msg.pc_destination_is_inside_the_source_folder))
-        val transfer = Transfer(options, onConflict, directoryIdentity, onMergedEntry, canReplaceTarget, observer, onBytes)
+        val transfer = Transfer(
+            options, onConflict, directoryIdentity, onMergedEntry, canReplaceTarget, observer, onBytes
+        )
         copyEntry(snapshot, destination, transfer, onCompleted)
+    }
+
+    private fun completeSystemMove(
+        moved: OperationNode,
+        onCompleted: (OperationNode) -> Unit,
+        observer: OperationObserver?
+    ): Int {
+        onCompleted(moved)
+        if (!moved.isDirectory) observer?.fileProcessed()
+        return 0
     }
 
     private class Transfer(

@@ -29,8 +29,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.channels.Channels
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -42,6 +46,7 @@ import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.FileTime
+import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipException
 
@@ -75,23 +80,24 @@ internal class SafChildIndex(initial: Map<String, String>) {
     private val ids = initial.toMutableMap()
     private val nameCounts = initial.values.groupingBy { it }.eachCount().toMutableMap()
 
-    private val foldedNames = initial.values.groupingBy { it.lowercase(java.util.Locale.ROOT) }.eachCount().toMutableMap()
+    private val foldedNames = initial.values
+        .groupingBy { it.lowercase(Locale.ROOT) }.eachCount().toMutableMap()
 
     fun containsId(id: String): Boolean = id in ids
     fun containsName(name: String): Boolean = name in nameCounts
-    fun hasNameIgnoringCase(name: String): Boolean = name.lowercase(java.util.Locale.ROOT) in foldedNames
+    fun hasNameIgnoringCase(name: String): Boolean = name.lowercase(Locale.ROOT) in foldedNames
 
     fun add(id: String, name: String) {
         check(ids.putIfAbsent(id, name) == null)
         nameCounts[name] = (nameCounts[name] ?: 0) + 1
-        val folded = name.lowercase(java.util.Locale.ROOT)
-        foldedNames[folded] = (foldedNames[folded] ?: 0) + 1
+        val normalizedName = name.lowercase(Locale.ROOT)
+        foldedNames[normalizedName] = (foldedNames[normalizedName] ?: 0) + 1
     }
 
     fun remove(id: String) {
         val name = ids.remove(id) ?: return
         nameCounts.decrement(name)
-        foldedNames.decrement(name.lowercase(java.util.Locale.ROOT))
+        foldedNames.decrement(name.lowercase(Locale.ROOT))
     }
 
     private fun MutableMap<String, Int>.decrement(key: String) {
@@ -319,7 +325,7 @@ internal class OperationStorage(private val context: Context) {
         val node = entries.singleOrNull { node ->
             val matches = when (node) {
                 is AdbNode -> node.identity == expected.resource.id
-                is LocalOperationNode -> node.path == java.io.File(expected.resource.id).toPath().toAbsolutePath().normalize()
+                is LocalOperationNode -> node.path == File(expected.resource.id).toPath().toAbsolutePath().normalize()
                 is SafNode -> node.id == (expected.resource as? DocumentResource)?.documentId
                 else -> false
             }
@@ -648,14 +654,7 @@ internal class OperationStorage(private val context: Context) {
                 for (child in childEntries(id, coroutine::ensureActive).keys) {
                     coroutine.ensureActive()
                     val node = SafNode(tree, child, id)
-                    val info = try {
-                        node.propertyInfo()
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (_: Exception) {
-                        onSkipped()
-                        continue
-                    }
+                    val info = node.propertyInfoOrSkip(onSkipped) ?: continue
                     visit(node, info)
                 }
                 return
@@ -666,20 +665,17 @@ internal class OperationStorage(private val context: Context) {
                 while (it.moveToNext()) {
                     coroutine.ensureActive()
                     val child = it.getString(0) ?: throw IOException(appText(Msg.pc_document_id_unavailable))
-                    if (child == id || child == treeRoot || !seen.add(child)) throw IOException(appText(Msg.pc_invalid_saf_tree_structure))
+                    if (child == id || child == treeRoot || !seen.add(child)) {
+                        throw IOException(appText(Msg.pc_invalid_saf_tree_structure))
+                    }
                     val type = if (typeColumn >= 0) it.getString(typeColumn) else null
-                    if (type == Document.MIME_TYPE_DIR) directories.add(child)
-                    else if (type != null && sizeColumn >= 0) visit(null, PropertyInfo(false, it.getLongOrNull(sizeColumn)?.takeIf { it >= 0 }))
-                    else {
+                    if (type == Document.MIME_TYPE_DIR) {
+                        directories.add(child)
+                    } else if (type != null && sizeColumn >= 0) {
+                        visit(null, PropertyInfo(false, it.getLongOrNull(sizeColumn)?.takeIf { it >= 0 }))
+                    } else {
                         val node = SafNode(tree, child, id)
-                        val info = try {
-                            node.propertyInfo()
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (_: Exception) {
-                            onSkipped()
-                            continue
-                        }
+                        val info = node.propertyInfoOrSkip(onSkipped) ?: continue
                         if (info.directory) directories.add(child) else visit(null, info)
                     }
                 }
@@ -690,6 +686,15 @@ internal class OperationStorage(private val context: Context) {
                 coroutine.ensureActive()
                 visit(SafNode(tree, child, id), PropertyInfo(true))
             }
+        }
+
+        private fun propertyInfoOrSkip(onSkipped: () -> Unit): PropertyInfo? = try {
+            propertyInfo()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            onSkipped()
+            null
         }
 
         private fun checkParent() {
@@ -710,12 +715,12 @@ internal class OperationStorage(private val context: Context) {
             return uri
         }
 
-        override fun openRead(): java.io.InputStream {
+        override fun openRead(): InputStream {
             permission(false)
             return resolver.openInputStream(uri) ?: throw IOException(appText(Msg.pc_cannot_read_document))
         }
 
-        override fun openWrite(): java.io.OutputStream {
+        override fun openWrite(): OutputStream {
             permission(true)
             // createDocument establishes the parent of its returned document.
             if (!createdHere) checkParent()
@@ -905,7 +910,7 @@ internal class LocalOperationNode(
             checkDeletion()
             requireSeparate(destination)
             if (!destination.checked(true).isDirectory || !Files.isWritable(destination.path))
-                throw java.nio.file.AccessDeniedException(destination.path.toString())
+                throw AccessDeniedException(destination.path.toString())
             val target = destination.path.resolve(name)
             if (target.parent != destination.path) throw IOException(appText(Msg.pc_invalid_file_name))
             if (entryExists(target)) return null
@@ -960,7 +965,7 @@ internal class LocalOperationNode(
             true
         } catch (_: SecurityException) {
             false
-        } catch (_: java.nio.file.AccessDeniedException) {
+        } catch (_: AccessDeniedException) {
             false
         }
         val supported = buildSet {
@@ -1135,7 +1140,7 @@ internal class LocalOperationNode(
         at(path)
     }
 
-    override fun openRead(): java.io.InputStream {
+    override fun openRead(): InputStream {
         checked(false)
         return Channels.newInputStream(Files.newByteChannel(path, StandardOpenOption.READ, NOFOLLOW_LINKS))
     }
@@ -1158,7 +1163,7 @@ internal class LocalOperationNode(
         }
     }
 
-    override fun openWrite(): java.io.OutputStream {
+    override fun openWrite(): OutputStream {
         checked(true)
         return Channels.newOutputStream(Files.newByteChannel(path, StandardOpenOption.WRITE, NOFOLLOW_LINKS))
     }
