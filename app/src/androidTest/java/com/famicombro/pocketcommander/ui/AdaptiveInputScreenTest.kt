@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.appText
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -64,7 +66,7 @@ class AdaptiveInputScreenTest {
             AdaptiveInputScreen(title = "Имя файла", initialValue = "sample.txt",
                 onConfirm = { submissions++ }, onCancel = { cancellations++ }, mode = InputMode.FULLSCREEN)
         }
-        compose.onNodeWithText("Назад").performClick()
+        compose.onNodeWithText(appText(Msg.pc_back)).performClick()
         compose.runOnIdle {
             assertEquals(1, cancellations)
             assertEquals(0, submissions)

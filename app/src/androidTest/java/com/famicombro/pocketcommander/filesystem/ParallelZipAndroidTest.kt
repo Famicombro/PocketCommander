@@ -1,8 +1,5 @@
 package com.famicombro.pocketcommander.filesystem
 
-import android.os.Debug
-import android.os.Process
-import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.nio.file.Files
@@ -56,19 +53,17 @@ class ParallelZipAndroidTest {
     }
     @Test fun extractIndependentEntriesInBothModes() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val root = Files.createTempDirectory(context.cacheDir.canonicalFile.toPath(), "zip-comparison-").toRealPath()
+        val root = Files.createTempDirectory(context.cacheDir.canonicalFile.toPath(), "zip-extraction-").toRealPath()
         try {
             for ((label, count) in listOf("mixed" to 24)) {
                 fun data(i: Int) = ByteArray(if (label == "mixed" && i % 10 == 0) 512 * 1024 else 8192) { i.toByte() }
                 val archive = root.resolve("$label.zip")
-                var total = 0L
                 ZipOutputStream(Files.newOutputStream(archive)).use { output ->
                     repeat(count) { i ->
                         val content = data(i)
                         output.putNextEntry(ZipEntry("$i.bin"))
                         output.write(content)
                         output.closeEntry()
-                        total += content.size
                     }
                 }
                 for (parallel in listOf(false, true)) {
@@ -84,12 +79,8 @@ class ParallelZipAndroidTest {
                             override fun bytesProcessed(count: Long) {}
                             override fun fileProcessed() {}
                         }
-                        val cpu = Process.getElapsedCpuTime()
-                        val start = SystemClock.elapsedRealtimeNanos()
                         if (parallel) assertTrue(engine.copyDirectFiles(entries, target, observer, options) {})
                         else entries.forEach { engine.copy(it, target, options, observer = observer) }
-                        val ms = (SystemClock.elapsedRealtimeNanos() - start) / 1e6
-                        println("018D_COMPARE $label parallel=$parallel count=$count bytes=$total ms=$ms cpuMs=${Process.getElapsedCpuTime()-cpu} pssKiB=${Debug.getPss()}")
                         repeat(count) { assertArrayEquals(data(it), Files.readAllBytes(destination.resolve("$it.bin"))) }
                     }
                     destination.toFile().deleteRecursively()

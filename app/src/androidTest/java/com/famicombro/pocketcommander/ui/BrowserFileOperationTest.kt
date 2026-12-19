@@ -239,6 +239,9 @@ class BrowserFileOperationTest {
         showBrowser(BrowserPracticeMode(report = { _, _, _ -> }, onCommand = { simulated.add(it) }))
         openContext()
         press(KeyEvent.KEYCODE_BUTTON_X)
+        compose.onNodeWithTag("file-context-menu").assertExists()
+        compose.runOnIdle { assertTrue(simulated.isEmpty()) }
+        choose(ContextCommand.COPY)
         openContext()
         choose(ContextCommand.DELETE)
         compose.runOnIdle {
@@ -335,6 +338,10 @@ class BrowserFileOperationTest {
         assertEquals("synthetic", File(source.parentFile, "sample (2).txt").readText())
         assertEquals("inside", File(source.parentFile, "Games (1)/nested.bin").readText())
 
+        // A successful copy clears the copied selection; select the originals again.
+        val selectSource = requireNotNull(AppLanguageSettings.resources).getString(R.string.browser_select_item, source.name)
+        compose.onNodeWithContentDescription(selectSource).performClick()
+        compose.onNodeWithContentDescription(selectFolder).performClick()
         openContext()
         awaitCommand(ContextCommand.MOVE)
         compose.onNodeWithTag("context-row-COPY").performTouchInput { longClick() }
@@ -381,7 +388,9 @@ class BrowserFileOperationTest {
         press(KeyEvent.KEYCODE_BUTTON_A)
         waitForText("Объекты будут удалены безвозвратно.")
         press(KeyEvent.KEYCODE_BUTTON_B)
+        focusContextIcon(ContextCommand.DELETE)
         repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        compose.onNodeWithTag("context-row-COPY").assertIsSelected()
         press(KeyEvent.KEYCODE_BUTTON_A)
         compose.waitUntil(8_000) { browser.operations.buffer != null }
         assertFalse(requireNotNull(compose.runOnIdle { browser.operations.buffer }).move)
@@ -391,6 +400,9 @@ class BrowserFileOperationTest {
         repeat(2) { press(KeyEvent.KEYCODE_DPAD_LEFT) }
         press(KeyEvent.KEYCODE_BUTTON_A)
         waitForText("Объекты будут удалены безвозвратно.")
+        compose.runOnIdle { assertFalse(browser.operations.confirmFocused) }
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.runOnIdle { assertTrue(browser.operations.confirmFocused) }
         press(KeyEvent.KEYCODE_BUTTON_A)
         awaitSuccess()
         assertFalse(source.exists())
@@ -669,6 +681,8 @@ class BrowserFileOperationTest {
         compose.onNode(hasSetTextAction()).performTextReplacement("cancelled.txt")
         press(KeyEvent.KEYCODE_BUTTON_R1)
         press(KeyEvent.KEYCODE_BUTTON_B)
+        // BACK dismisses an open IME before cancelling the name editor.
+        if (compose.runOnIdle { browser.operations.dialog != null }) press(KeyEvent.KEYCODE_BUTTON_B)
         compose.runOnIdle {
             assertNull(browser.operations.dialog)
             assertEquals(PanelId.FIRST, browser.state.value.active)

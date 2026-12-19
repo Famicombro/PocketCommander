@@ -556,10 +556,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                         countBased = delete, aggregateCopies = !move && !delete)
                 }
                 val directDestination = destination is BrowserLocation.Private || destination is BrowserLocation.Shared
-                // Temporary comparison switch, read once per operation on the IO dispatcher.
-                val parallelDirect = !move && !delete && directDestination && withContext(Dispatchers.IO) {
-                    foregroundContext?.getExternalFilesDir(null)?.resolve("018c-sequential")?.isFile != true
-                }
+                val parallelDirect = !move && !delete && directDestination
                 var batchHandled = false
                 if (parallelDirect && items.size > 1 && items.all {
                         !it.item.isDirectory && (it.parent is BrowserLocation.Private || it.parent is BrowserLocation.Shared)
@@ -715,8 +712,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                 val verify = verifyExtractedFiles || entries.any { !it.hasImmutableZipSnapshot() }
                 val parallel = (archive.parent is BrowserLocation.Private || archive.parent is BrowserLocation.Shared) &&
                     target is LocalOperationNode && entries.all { it.hasImmutableZipSnapshot() } &&
-                    (extractionTotals.files ?: 0) > 1 &&
-                    foregroundContext?.getExternalFilesDir(null)?.resolve("018d-sequential")?.isFile != true
+                    (extractionTotals.files ?: 0) > 1
                 reporter.begin(ProgressStage.ZIP_EXTRACT, extractionTotals, archive.item.name,
                     verifyExtraction = verify, parallelExtraction = parallel)
                 val options = TransferOptions(verifyZipDestination = verify, keepCompletedOnCancel = true,
