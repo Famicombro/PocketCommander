@@ -235,12 +235,22 @@ class BrowserControlsTest {
         assertEquals(BrowserCommand.FOCUS_TOOLBAR, browserCommand(InputAction.FOCUS_TOOLBAR, menuOpen = false))
         assertEquals(BrowserCommand.NONE, browserCommand(InputAction.FOCUS_TOOLBAR, menuOpen = true))
         assertEquals(BrowserCommand.MENU, browserCommand(InputAction.OPEN_APP_MENU, menuOpen = false))
-        assertEquals(ToolbarItem.SECOND, ToolbarItem.HOME.move(-1))
-        assertEquals(ToolbarItem.HOME, ToolbarItem.SECOND.move(1))
-        val picker = ToolbarItem.entries.filterNot { it == ToolbarItem.SEARCH }
+        val expected = listOf(ToolbarItem.HOME, ToolbarItem.FAVORITES, ToolbarItem.SEARCH, ToolbarItem.DISPLAY, ToolbarItem.SETTINGS)
+        assertEquals(expected, toolbarNavigationItems)
+        for ((index, item) in expected.withIndex()) {
+            assertEquals(expected[(index + 1) % expected.size], item.move(1))
+            assertEquals(expected[Math.floorMod(index - 1, expected.size)], item.move(-1))
+            assertEquals(item, toggleToolbarItem(null, item, toolbarNavigationItems))
+        }
+        for (invalid in listOf(ToolbarItem.FIRST, ToolbarItem.SECOND)) {
+            assertEquals(ToolbarItem.HOME, toggleToolbarItem(null, invalid, toolbarNavigationItems))
+            assertEquals(ToolbarItem.HOME, invalid.move(1))
+            assertEquals(ToolbarItem.HOME, invalid.move(-1))
+        }
+        val picker = folderToolbarItems
         assertEquals(ToolbarItem.DISPLAY, ToolbarItem.FAVORITES.move(1, picker))
-        assertNull(toggleToolbarItem(ToolbarItem.DISPLAY, ToolbarItem.DISPLAY, ToolbarItem.entries))
-        assertEquals(ToolbarItem.DISPLAY, toggleToolbarItem(null, ToolbarItem.DISPLAY, ToolbarItem.entries))
+        assertNull(toggleToolbarItem(ToolbarItem.DISPLAY, ToolbarItem.DISPLAY, toolbarNavigationItems))
+        assertEquals(ToolbarItem.DISPLAY, toggleToolbarItem(null, ToolbarItem.DISPLAY, toolbarNavigationItems))
         assertEquals(ToolbarItem.HOME, toggleToolbarItem(null, ToolbarItem.SEARCH, picker))
     }
     private val first = PanelId.FIRST

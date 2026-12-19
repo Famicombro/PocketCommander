@@ -112,9 +112,15 @@ internal class SelectionEditor {
 internal enum class ToolbarItem {
     HOME, FAVORITES, SEARCH, DISPLAY, SETTINGS, FIRST, SECOND;
 
-    fun move(delta: Int, available: List<ToolbarItem> = entries): ToolbarItem =
-        available[Math.floorMod(available.indexOf(this).coerceAtLeast(0) + delta, available.size)]
+    fun move(delta: Int, available: List<ToolbarItem> = toolbarNavigationItems): ToolbarItem {
+        val index = available.indexOf(this)
+        return if (index < 0) available.first() else available[Math.floorMod(index + delta, available.size)]
+    }
 }
+
+internal val toolbarNavigationItems = listOf(ToolbarItem.HOME, ToolbarItem.FAVORITES, ToolbarItem.SEARCH,
+    ToolbarItem.DISPLAY, ToolbarItem.SETTINGS)
+internal val folderToolbarItems = toolbarNavigationItems.filterNot { it == ToolbarItem.SEARCH }
 
 internal fun toggleToolbarItem(
     focused: ToolbarItem?, last: ToolbarItem, available: List<ToolbarItem>

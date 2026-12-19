@@ -44,6 +44,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.famicombro.pocketcommander.AppLanguage
 import com.famicombro.pocketcommander.AppLanguageSettings
 import com.famicombro.pocketcommander.ui.theme.ThemeMode
+import com.famicombro.pocketcommander.ui.theme.PocketCommanderTheme
+import androidx.compose.runtime.Composable
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.FileSystemService
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
@@ -78,6 +80,73 @@ class BrowserFileOperationTest {
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             instrumentation.runOnMainSync { AppLanguageSettings.select(instrumentation.targetContext, language) }
         }
+    }
+
+    @Test
+    fun toolbarWrapsAndPanelsRemainIndependentInSingleLightMode() = verifyToolbarCycle(ThemeMode.LIGHT, DisplayMode.SINGLE)
+
+    @Test
+    fun toolbarWrapsAndPanelsRemainIndependentInDualDarkMode() = verifyToolbarCycle(ThemeMode.DARK, DisplayMode.DUAL)
+
+    private fun verifyToolbarCycle(theme: ThemeMode, display: DisplayMode) {
+        showBrowser(theme = theme)
+        compose.runOnIdle { browser.setDisplay(display) }
+        val resources = requireNotNull(AppLanguageSettings.resources)
+        press(KeyEvent.KEYCODE_BUTTON_START)
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        waitForText(resources.getString(R.string.appearance_title))
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        press(KeyEvent.KEYCODE_BUTTON_START)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        waitForText(resources.getString(R.string.appearance_title))
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        compose.waitUntil(8_000) { browser.state.value.first.location == BrowserLocation.Home }
+        press(KeyEvent.KEYCODE_BUTTON_START)
+        press(KeyEvent.KEYCODE_BUTTON_R1)
+        compose.runOnIdle { assertEquals(PanelId.SECOND, browser.state.value.active) }
+        press(KeyEvent.KEYCODE_BUTTON_L1)
+        compose.runOnIdle { assertEquals(PanelId.FIRST, browser.state.value.active) }
+        for (id in listOf(PanelId.SECOND, PanelId.FIRST)) {
+            compose.onNodeWithContentDescription(resources.getString(R.string.browser_panel_name,
+                resources.getString(id.shortName))).performClick()
+            compose.runOnIdle { assertEquals(id, browser.state.value.active) }
+        }
+    }
+
+    @Test fun toolbarMenuReturnHasNoNativeFocusInLightTheme() = verifyToolbarFocus(ThemeMode.LIGHT)
+
+    @Test fun toolbarMenuReturnHasNoNativeFocusInDarkTheme() = verifyToolbarFocus(ThemeMode.DARK)
+
+    private fun verifyToolbarFocus(theme: ThemeMode) {
+        showBrowser(theme = theme)
+        val resources = requireNotNull(AppLanguageSettings.resources)
+        val labels = listOf(R.string.home_title, R.string.favorite_menu, R.string.browser_search,
+            R.string.browser_display, R.string.browser_settings).map(resources::getString) +
+            PanelId.entries.map { resources.getString(R.string.browser_panel_name, resources.getString(it.shortName)) }
+        fun assertToolbarFocusAbsent() {
+            for (label in labels) {
+                val config = compose.onNodeWithContentDescription(label).fetchSemanticsNode().config
+                assertFalse(config.contains(SemanticsProperties.Focused) && config[SemanticsProperties.Focused])
+            }
+        }
+        compose.onNodeWithContentDescription(resources.getString(R.string.home_title)).performClick()
+        compose.waitUntil(8_000) { browser.state.value.first.location == BrowserLocation.Home }
+        press(KeyEvent.KEYCODE_BUTTON_START)
+        repeat(3) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        waitForText(resources.getString(R.string.browser_display_panels))
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        assertToolbarFocusAbsent()
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        assertToolbarFocusAbsent()
+        compose.onNodeWithContentDescription(resources.getString(R.string.browser_settings)).performClick()
+        waitForText(resources.getString(R.string.appearance_title))
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        assertToolbarFocusAbsent()
     }
 
     @Test
@@ -788,6 +857,7 @@ class BrowserFileOperationTest {
         sameDirectory: Boolean = false,
         windowHeight: Dp? = null,
         launchExternal: ((Intent) -> Unit)? = null,
+        theme: ThemeMode? = null,
         populate: () -> Unit = {}
     ) {
         val activity = compose.activity
@@ -843,8 +913,12 @@ class BrowserFileOperationTest {
                 LocalContext provides localized,
                 LocalConfiguration provides localized.resources.configuration
             ) {
-                MaterialTheme { FileManagerScreen(model, modifier = modifier, input = input, onExit = {},
-                    practiceMode = practice, launchExternal = launchExternal) }
+                val content: @Composable () -> Unit = {
+                    FileManagerScreen(model, modifier = modifier, input = input, onExit = {},
+                        practiceMode = practice, launchExternal = launchExternal)
+                }
+                if (theme == null) MaterialTheme(content = content)
+                else PocketCommanderTheme(mode = theme, dynamicColor = false, content = content)
             }
         }
         waitForFile(source.name)

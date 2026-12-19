@@ -19,8 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -49,10 +48,9 @@ internal fun BrowserToolbar(
     panelsEnabled: Boolean,
     showLabels: Boolean,
     folderPicker: Boolean = false,
-    favoriteFocus: FocusRequester? = null,
     onAction: (ToolbarItem) -> Unit
 ) {
-    val indicators = rememberPocketCursorGroup(focused, if (folderPicker) folderToolbarItems else ToolbarItem.entries)
+    val indicators = rememberPocketCursorGroup(focused, if (folderPicker) folderToolbarItems else toolbarNavigationItems)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = maxWidth
         val targetWidth = if (showLabels) (64 * LocalDensity.current.fontScale).coerceAtLeast(64f).dp else 48.dp
@@ -60,10 +58,7 @@ internal fun BrowserToolbar(
             Row(modifier, verticalAlignment = Alignment.CenterVertically) {
                 group.forEach { action ->
                     val modifier = Modifier.weight(1f)
-                    val button = if (action.item == ToolbarItem.FAVORITES && favoriteFocus != null) {
-                        modifier.focusRequester(favoriteFocus)
-                    } else modifier
-                    ToolbarIcon(action, button.pocketCursorTarget(indicators, action.item), showLabels,
+                    ToolbarIcon(action, modifier.pocketCursorTarget(indicators, action.item), showLabels,
                         enabled = !folderPicker || action.item != ToolbarItem.SEARCH
                     ) { onAction(action.item) }
                 }
@@ -77,11 +72,11 @@ internal fun BrowserToolbar(
                     val selected = active == id
                     Box(
                         Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .focusProperties { canFocus = false }
                             .selectable(selected, enabled = panelsEnabled, role = Role.Tab, onClick = {
                                 onAction(if (id == PanelId.FIRST) ToolbarItem.FIRST else ToolbarItem.SECOND)
                             })
                             .semantics { contentDescription = label }
-                            .pocketCursorTarget(indicators, if (id == PanelId.FIRST) ToolbarItem.FIRST else ToolbarItem.SECOND)
                             .padding(3.dp)
                             .pocketCursor(selected, pocketColors.cursor)
                             .pocketCursor(true, panelColor(id), stroke = if (selected) 2.dp else 1.dp)
@@ -94,7 +89,7 @@ internal fun BrowserToolbar(
             }
         }
 
-        Column(Modifier.pocketCursorGroup(indicators, pocketColors.toolbarCursor, stroke = 2.dp)) {
+        Column(Modifier.pocketCursorGroup(indicators, pocketColors.toolbarCursor, stroke = 2.dp, inset = 3.dp)) {
             if (width >= targetWidth * toolbarActions.size + 96.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     actions(toolbarActions, Modifier.weight(1f))
@@ -124,7 +119,9 @@ private fun ToolbarIcon(action: ToolbarAction, modifier: Modifier, showLabel: Bo
 ) {
     val label = stringResource(action.label)
     Column(
-        modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .focusProperties { canFocus = false }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label }
             .padding(horizontal = 2.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

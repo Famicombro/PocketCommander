@@ -415,6 +415,7 @@ private fun FileExplorerContent(
         if (page == MenuPage.EXTENDED || page == MenuPage.ROOT) RootSession.probe()
         input.stopRepeating()
         browser.endSelectionHold()
+        if (menu != null && page == null) restoreBrowserFocus = true
         menu = page
         cursor = item
     }
@@ -500,8 +501,13 @@ private fun FileExplorerContent(
         toolbarFocus = item
     }
 
+    LaunchedEffect(toolbarFocus, choosingFolder) {
+        val available = if (choosingFolder) folderToolbarItems else toolbarNavigationItems
+        if (toolbarFocus != null && toolbarFocus !in available) focusToolbar(ToolbarItem.HOME)
+    }
+
     fun toggleToolbarFocus() {
-        val available = if (choosingFolder) folderToolbarItems else ToolbarItem.entries
+        val available = if (choosingFolder) folderToolbarItems else toolbarNavigationItems
         focusToolbar(toggleToolbarItem(toolbarFocus, lastToolbarFocus, available))
     }
 
@@ -1501,7 +1507,10 @@ private fun FileExplorerContent(
         val id = snapshot.active
         val panel = snapshot.panel(id)
         val page = menu
-        val previousToolbar = toolbarFocus
+        val previousToolbar = toolbarFocus?.let { item ->
+            val available = if (choosingFolder) folderToolbarItems else toolbarNavigationItems
+            item.takeIf { it in available } ?: ToolbarItem.HOME
+        }
         val command = browserCommand(action, page != null)
         val previousMenuCursor = cursor
         if (page != null) {
@@ -1527,7 +1536,7 @@ private fun FileExplorerContent(
             }
         } else if (previousToolbar != null) {
             fun moveToolbar(delta: Int) = previousToolbar.move(delta,
-                if (choosingFolder) folderToolbarItems else ToolbarItem.entries)
+                if (choosingFolder) folderToolbarItems else toolbarNavigationItems)
             when (action) {
                 InputAction.PAGE_UP -> focusToolbar(moveToolbar(-1))
                 InputAction.PAGE_DOWN -> focusToolbar(moveToolbar(1))
@@ -1747,7 +1756,7 @@ private fun FileExplorerContent(
     }
     LaunchedEffect(restoreFavoriteFocus, favoritePanel, menu) {
         if (restoreFavoriteFocus && favoritePanel == null && menu == null) {
-            favoriteFocus.requestFocus()
+            browserFocus.requestFocus()
             restoreFavoriteFocus = false
         }
     }
@@ -1811,7 +1820,6 @@ private fun FileExplorerContent(
                 panelsEnabled = menu == null && searchSession == null,
                 showLabels = showIconLabels,
                 folderPicker = choosingFolder,
-                favoriteFocus = favoriteFocus.takeIf { menu == null },
                 onAction = ::activateToolbar
             )
 
@@ -2213,7 +2221,6 @@ private class FavoriteNameDraft(val target: FavoriteTarget, name: String) {
 private enum class BrowserList { CONFLICT, FAVORITES, ZIP_DESTINATION, CONTEXT, SEARCH_SCOPE, SEARCH_RESULTS, MAIN_MENU }
 
 private val zipFileActions = listOf(ContextCommand.ZIP_OPEN, ContextCommand.ZIP_HERE, ContextCommand.ZIP_FOLDER, ContextCommand.ZIP_OTHER)
-internal val folderToolbarItems = listOf(ToolbarItem.HOME, ToolbarItem.FAVORITES, ToolbarItem.DISPLAY, ToolbarItem.SETTINGS, ToolbarItem.FIRST, ToolbarItem.SECOND)
 
 internal fun panelHeading(heading: String, code: String, panel: PanelId,
     color: Color = if (panel == PanelId.FIRST) DefaultFirstPanel else DefaultSecondPanel) = buildAnnotatedString {
