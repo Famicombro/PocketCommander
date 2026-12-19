@@ -136,6 +136,7 @@ internal fun FileOperationOverlay(
                         LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
                     } else {
                         val progress by operations.progress.collectAsState()
+                        val elapsedLabel = if (dialog.archive) Msg.pc_zip_elapsed else Msg.pc_elapsed
                         if (dialog.cancelling || phase == OperationPhase.CLEANUP) {
                             if (dialog.cancelling) ProgressLine(appText(Msg.pc_canceling_operation))
                             if (phase == OperationPhase.CLEANUP) ProgressLine(appText(Msg.pc_cleaning_up_temporary_files))
@@ -147,8 +148,8 @@ internal fun FileOperationOverlay(
                                 LinearProgressIndicator(progress = { cleanup.processed.toFloat() / cleanup.total },
                                     modifier = bar, strokeCap = StrokeCap.Round, gapSize = 0.dp, drawStopIndicator = {})
                             }
-                            ProgressLine(appText(Msg.pc_elapsed, progressTime(progress.elapsedMillis), "—"))
-                        } else RunningProgress(progress, status)
+                            ProgressLine(appText(elapsedLabel, progressTime(progress.elapsedMillis), "—"))
+                        } else RunningProgress(progress, status, elapsedLabel)
                     }
                     if (dialog.cancellable && !dialog.cancelling && phase != OperationPhase.CLEANUP) {
                         OperationButton(cancelLabel, true, action = operations::close)
@@ -269,7 +270,7 @@ internal fun handleConfirmationAction(
 }
 
 @Composable
-private fun RunningProgress(progress: OperationProgress, status: String?) {
+private fun RunningProgress(progress: OperationProgress, status: String?, elapsedLabel: Int) {
     ProgressLine(status ?: if (progress.combinedExtraction) appText(Msg.pc_extracting_and_verifying) else if (progress.checking) appText(Msg.pc_verifying_extracted_files) else appText(progress.stage.label ?: Msg.pc_in_progress))
     ProgressLine(progress.item.ifEmpty { "—" })
     ProgressLine(appText(Msg.pc_files_detail, progress.files, progress.totals.files ?: "—"))
@@ -292,7 +293,7 @@ private fun RunningProgress(progress: OperationProgress, status: String?) {
         strokeCap = StrokeCap.Round, gapSize = 0.dp, drawStopIndicator = {})
     val speed = progress.bytesPerSecond?.let { appText(Msg.pc_s, formatFileSize(it)) }
         ?: progress.filesPerSecond?.let { appText(Msg.pc_files_s, it) } ?: "—"
-    ProgressLine(appText(Msg.pc_elapsed, progressTime(progress.elapsedMillis), speed))
+    ProgressLine(appText(elapsedLabel, progressTime(progress.elapsedMillis), speed))
     val remaining = progress.remainingMillis.takeIf { status == null }
     ProgressLine(appText(Msg.pc_phase_remaining, remaining?.let(::progressTime)?.let { "≈ ${it}" } ?: "—"))
 }

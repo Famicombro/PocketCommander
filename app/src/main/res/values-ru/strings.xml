@@ -569,6 +569,7 @@
     <string name="pc_s">%1$s/с</string>
     <string name="pc_files_s">Файлов/с: %1$.1f</string>
     <string name="pc_elapsed">Прошло: %1$s · %2$s</string>
+    <string name="pc_zip_elapsed">Прошло: %1$s %2$s</string>
     <string name="pc_remaining">Осталось: %1$s</string>
     <string name="pc_phase_remaining">До конца фазы: %1$s</string>
     <string name="pc_waiting_for_input">Ожидание кнопки</string>

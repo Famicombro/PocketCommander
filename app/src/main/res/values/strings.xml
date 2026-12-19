@@ -569,6 +569,7 @@
     <string name="pc_s">%1$s/s</string>
     <string name="pc_files_s">Files/s: %1$.1f</string>
     <string name="pc_elapsed">Elapsed: %1$s · %2$s</string>
+    <string name="pc_zip_elapsed">Elapsed: %1$s %2$s</string>
     <string name="pc_remaining">Remaining: %1$s</string>
     <string name="pc_phase_remaining">Phase remaining: %1$s</string>
     <string name="pc_waiting_for_input">Waiting for input</string>

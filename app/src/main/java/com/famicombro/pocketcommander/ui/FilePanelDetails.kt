@@ -67,5 +67,5 @@ internal fun fileRowDetails(
     } ?: "—"
     if (item.isDirectory) return date
     val size = item.size?.takeIf { it >= 0 }?.let(::formatFileSize) ?: "—"
-    return if (showDates) "$size · $date" else size
+    return if (showDates) "$size $date" else size
 }

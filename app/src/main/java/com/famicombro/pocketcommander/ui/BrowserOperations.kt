@@ -81,7 +81,8 @@ internal class TransferConflictPolicy {
 internal sealed interface FileOperationDialog {
     data class Confirm(val items: List<OperationSource>) : FileOperationDialog
     class Running(
-        val command: String, val counting: Boolean = false, val cancellable: Boolean = true
+        val command: String, val counting: Boolean = false, val cancellable: Boolean = true,
+        val archive: Boolean = false
     ) : FileOperationDialog {
         var asking by mutableStateOf(false)
             private set
@@ -773,7 +774,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         }
         notice = null
         progress.value = OperationProgress()
-        val runningDialog = FileOperationDialog.Running(title)
+        val runningDialog = FileOperationDialog.Running(title, archive = true)
         dialog = runningDialog
         running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val reporter = ProgressReporter(SystemClock::elapsedRealtime, { progress.value = it },
