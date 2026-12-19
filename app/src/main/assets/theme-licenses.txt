@@ -4,7 +4,10 @@ Copyright (c) 2011 Ethan Schoonover
 Gruvbox - https://github.com/morhetz/gruvbox/tree/ef8864bb42bf244f0295d1c5a403b27e3d139695
 Copyright (c) morhetz
 
-The following MIT/X11 license applies to both palettes.
+Catppuccin - https://github.com/catppuccin/palette/tree/07d02aa110ef9eb7e7427afca5c73ba9cf7f8ebd
+Copyright (c) 2021 Catppuccin
+
+The following MIT/X11 license applies to Solarized, Gruvbox and Catppuccin.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -23,3 +26,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+Tokyo Night by Folke Lemaitre (folke/tokyonight.nvim)
+https://github.com/folke/tokyonight.nvim/tree/590951094a8f0b422b17c45788500fd719de86aa
+Apache License 2.0 - see tokyonight-LICENSE.txt.
+Pocket Commander adapted colors from extras/lua/tokyonight_day.lua and
+extras/lua/tokyonight_storm.lua to Material 3 roles in CustomPalettes.kt,
+adjusting text contrast and blending accents and cursor backgrounds.

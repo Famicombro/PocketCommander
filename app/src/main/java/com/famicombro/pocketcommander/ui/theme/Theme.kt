@@ -22,12 +22,16 @@ internal enum class ThemeMode(val title: Int) {
     SOLARIZED_LIGHT(R.string.theme_solarized_light),
     SOLARIZED_DARK(R.string.theme_solarized_dark),
     GRUVBOX_LIGHT(R.string.theme_gruvbox_light),
-    GRUVBOX_DARK(R.string.theme_gruvbox_dark);
+    GRUVBOX_DARK(R.string.theme_gruvbox_dark),
+    CATPPUCCIN_LATTE(R.string.theme_catppuccin_latte),
+    CATPPUCCIN_MOCHA(R.string.theme_catppuccin_mocha),
+    TOKYO_NIGHT_DAY(R.string.theme_tokyo_night_day),
+    TOKYO_NIGHT_STORM(R.string.theme_tokyo_night_storm);
 
     fun isDark(systemDark: Boolean): Boolean = when (this) {
         SYSTEM -> systemDark
-        LIGHT, SOLARIZED_LIGHT, GRUVBOX_LIGHT -> false
-        DARK, SOLARIZED_DARK, GRUVBOX_DARK -> true
+        LIGHT, SOLARIZED_LIGHT, GRUVBOX_LIGHT, CATPPUCCIN_LATTE, TOKYO_NIGHT_DAY -> false
+        DARK, SOLARIZED_DARK, GRUVBOX_DARK, CATPPUCCIN_MOCHA, TOKYO_NIGHT_STORM -> true
     }
 }
 

@@ -9,6 +9,30 @@ import androidx.compose.ui.graphics.compositeOver
 // Original swatches and attribution references in assets/theme-licenses.txt.
 internal fun ThemeMode.customPalette(): Pair<ColorScheme, PocketColors>? = when (this) {
     ThemeMode.SYSTEM, ThemeMode.LIGHT, ThemeMode.DARK -> null
+    ThemeMode.CATPPUCCIN_LATTE -> palette(
+        dark = false, background = Color(0xFFEFF1F5), raised = Color(0xFFE6E9EF),
+        text = Color(0xFF4C4F69).shade(), detail = Color(0xFF5C5F77).shade(),
+        blue = Color(0xFF1E66F5), red = Color(0xFFD20F39),
+        aqua = Color(0xFF179299), gold = Color(0xFFDF8E1D), cursorAlpha = .24f
+    )
+    ThemeMode.CATPPUCCIN_MOCHA -> palette(
+        dark = true, background = Color(0xFF1E1E2E), raised = Color(0xFF181825),
+        text = Color(0xFFCDD6F4), detail = Color(0xFFBAC2DE),
+        blue = Color(0xFF89B4FA), red = Color(0xFFF38BA8),
+        aqua = Color(0xFF94E2D5), gold = Color(0xFFF9E2AF)
+    )
+    ThemeMode.TOKYO_NIGHT_DAY -> palette(
+        dark = false, background = Color(0xFFE1E2E7), raised = Color(0xFFD0D5E3),
+        text = Color(0xFF3760BF).shade(), detail = Color(0xFF6172B0).shade(),
+        blue = Color(0xFF2E7DE9), red = Color(0xFFF52A65),
+        aqua = Color(0xFF007197), gold = Color(0xFF8C6C3E), cursorAlpha = .22f
+    )
+    ThemeMode.TOKYO_NIGHT_STORM -> palette(
+        dark = true, background = Color(0xFF24283B), raised = Color(0xFF1F2335),
+        text = Color(0xFFC0CAF5), detail = Color(0xFFA9B1D6),
+        blue = Color(0xFF7AA2F7), red = Color(0xFFF7768E),
+        aqua = Color(0xFF7DCFFF), gold = Color(0xFFE0AF68), cursorAlpha = .22f
+    )
     ThemeMode.SOLARIZED_LIGHT, ThemeMode.SOLARIZED_DARK -> {
         val dark = this == ThemeMode.SOLARIZED_DARK
         palette(
@@ -37,9 +61,13 @@ internal fun ThemeMode.customPalette(): Pair<ColorScheme, PocketColors>? = when 
     }
 }
 
+// Deepen the original light-theme foregrounds for small text over tinted rows.
+private fun Color.shade() = Color.Black.copy(alpha = .42f).compositeOver(this)
+
 private fun palette(
     dark: Boolean, background: Color, raised: Color, text: Color, detail: Color,
-    blue: Color, red: Color, aqua: Color, gold: Color
+    blue: Color, red: Color, aqua: Color, gold: Color,
+    cursorAlpha: Float = .32f
 ): Pair<ColorScheme, PocketColors> {
     // Keep small accent text readable even inside the tinted cursor.
     fun Color.over(base: Color, alpha: Float) = copy(alpha = alpha).compositeOver(base)
@@ -48,7 +76,7 @@ private fun palette(
     val secondary = ink(aqua)
     val tertiary = ink(gold)
     val error = ink(red)
-    val cursor = blue.over(background, .32f)
+    val cursor = blue.over(background, cursorAlpha)
     val highlight = gold.over(background, .24f)
     val warning = red.over(background, .2f)
     val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(

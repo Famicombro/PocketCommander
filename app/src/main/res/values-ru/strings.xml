@@ -669,5 +669,9 @@
     <string name="theme_solarized_dark">Solarized Dark</string>
     <string name="theme_gruvbox_light">Gruvbox Light</string>
     <string name="theme_gruvbox_dark">Gruvbox Dark</string>
+    <string name="theme_catppuccin_latte">Catppuccin Latte</string>
+    <string name="theme_catppuccin_mocha">Catppuccin Mocha</string>
+    <string name="theme_tokyo_night_day">Tokyo Night Day</string>
+    <string name="theme_tokyo_night_storm">Tokyo Night Storm</string>
     <string name="theme_dark">Тёмная</string>
 </resources>
