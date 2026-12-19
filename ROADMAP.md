@@ -128,6 +128,7 @@
 - [x] Build 019C — Catppuccin Latte/Mocha и Tokyo Night Day/Storm приняты на Retroid.
 - [x] Build 019D — Everforest Light/Dark и One Light/Dark приняты на Retroid. [Источники и лицензии](SPEC.md#pocket-themes).
 - [x] Build 019E — Dracula, Nord, категории тем и офлайн-лицензии приняты на Retroid.
+- [x] Build 019E.1 — PZDT Light и PZDT Dark приняты на Retroid.
 - [ ] Предварительный просмотр тем отложен. Далее рассмотреть 7z, запуск через выбранный эмулятор и сравнение панелей.
 
 ## Дополнительные функции
@@ -281,6 +282,7 @@
 - [x] Build 019C — Catppuccin Latte/Mocha и Tokyo Night Day/Storm приняты на Retroid.
 - [x] Build 019D — Everforest Light/Dark и One Light/Dark приняты на Retroid. [Источники и лицензии](SPEC.md#pocket-themes).
 - [x] Build 019E — Dracula, Nord, категории тем и офлайн-лицензии приняты на Retroid.
+- [x] Build 019E.1 — PZDT Light и PZDT Dark приняты на Retroid.
 - [ ] Предварительный просмотр тем отложен. Далее рассмотреть 7z, запуск через выбранный эмулятор и сравнение панелей.
 
 ## Дополнительные функции

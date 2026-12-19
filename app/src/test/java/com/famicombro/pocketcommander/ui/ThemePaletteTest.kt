@@ -13,8 +13,8 @@ class ThemePaletteTest {
         val categories = ThemeCategory.entries
         val expected = listOf(
             "SYSTEM LIGHT DARK",
-            "SOLARIZED_LIGHT GRUVBOX_LIGHT CATPPUCCIN_LATTE TOKYO_NIGHT_DAY EVERFOREST_LIGHT ONE_LIGHT",
-            "DRACULA NORD SOLARIZED_DARK GRUVBOX_DARK CATPPUCCIN_MOCHA TOKYO_NIGHT_STORM EVERFOREST_DARK ONE_DARK"
+            "PZDT_LIGHT SOLARIZED_LIGHT GRUVBOX_LIGHT CATPPUCCIN_LATTE TOKYO_NIGHT_DAY EVERFOREST_LIGHT ONE_LIGHT",
+            "PZDT_DARK DRACULA NORD SOLARIZED_DARK GRUVBOX_DARK CATPPUCCIN_MOCHA TOKYO_NIGHT_STORM EVERFOREST_DARK ONE_DARK"
         )
         assertEquals(expected, categories.map { category -> category.modes.joinToString(" ") { it.name } })
         for (mode in ThemeMode.entries) {
@@ -28,11 +28,11 @@ class ThemePaletteTest {
         assertEquals(listOf("SYSTEM", "LIGHT", "DARK", "SOLARIZED_LIGHT", "SOLARIZED_DARK",
             "GRUVBOX_LIGHT", "GRUVBOX_DARK", "CATPPUCCIN_LATTE", "CATPPUCCIN_MOCHA",
             "TOKYO_NIGHT_DAY", "TOKYO_NIGHT_STORM", "EVERFOREST_LIGHT", "EVERFOREST_DARK",
-            "ONE_LIGHT", "ONE_DARK", "DRACULA", "NORD"), ThemeMode.entries.map { it.name })
+            "ONE_LIGHT", "ONE_DARK", "DRACULA", "NORD", "PZDT_LIGHT", "PZDT_DARK"), ThemeMode.entries.map { it.name })
         ThemeMode.entries.take(3).forEach { assertNull(it.customPalette()) }
         val backgrounds = listOf(0xFFFDF6E3, 0xFF002B36, 0xFFFBF1C7, 0xFF282828,
             0xFFEFF1F5, 0xFF1E1E2E, 0xFFE1E2E7, 0xFF24283B,
-            0xFFFDF6E3, 0xFF2D353B, 0xFFFAFAFA, 0xFF282C34, 0xFF282A36, 0xFF2E3440)
+            0xFFFDF6E3, 0xFF2D353B, 0xFFFAFAFA, 0xFF282C34, 0xFF282A36, 0xFF2E3440, 0xFFFFF4DE, 0xFF231F23)
         ThemeMode.entries.drop(3).forEachIndexed { index, mode ->
             val (scheme, colors) = requireNotNull(mode.customPalette())
             assertEquals(Color(backgrounds[index]), scheme.surface)

@@ -1218,6 +1218,7 @@ private fun FileExplorerContent(
             MenuPage.CREDITS -> buildList {
                 add(MenuChoice(R.string.theme_mit) { show(MenuPage.MIT, nested = true) })
                 add(MenuChoice(R.string.theme_apache) { show(MenuPage.APACHE, nested = true) })
+                add(MenuChoice(R.string.family_pzdt, icon = R.drawable.ic_theme_palette, detail = R.string.pzdt_credit) {})
                 for (source in themeSources) {
                     val hostPath = "github.com/" + source.repository
                     add(MenuChoice(source.title, icon = R.drawable.ic_access_link,
@@ -1927,7 +1928,7 @@ private fun FileExplorerContent(
                             },
                             singleChoice = page == MenuPage.LANGUAGE || page == MenuPage.GROUP || page.category != null,
                             checked = item.selected.takeIf { item.toggle }, selected = item.selected,
-                            onChoose = { cursor = index; item.choose() }
+                            onChoose = if (item.title == R.string.family_pzdt) null else ({ cursor = index; item.choose() })
                         )
                     }
                 }

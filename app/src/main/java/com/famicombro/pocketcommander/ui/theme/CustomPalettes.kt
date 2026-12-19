@@ -6,9 +6,23 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 
-// Original swatches and attribution references in assets/theme-licenses.txt.
+// Pocket Commander PZDT swatches are documented in SPEC.md. Third-party sources are in assets/theme-licenses.txt.
 internal fun ThemeMode.customPalette(): Pair<ColorScheme, PocketColors>? = when (this) {
     ThemeMode.SYSTEM, ThemeMode.LIGHT, ThemeMode.DARK -> null
+    ThemeMode.PZDT_LIGHT -> palette(
+        dark = false, background = Color(0xFFFFF4DE), raised = Color(0xFFF2E2C3),
+        text = Color(0xFF30262B), detail = Color(0xFF584947),
+        blue = Color(0xFF2365A1), red = Color(0xFFB43139),
+        aqua = Color(0xFF146044), gold = Color(0xFF754600),
+        accentStrength = 1f, primaryInk = Color(0xFF92204F), cursorFill = Color(0xFFDFCFED)
+    )
+    ThemeMode.PZDT_DARK -> palette(
+        dark = true, background = Color(0xFF231F23), raised = Color(0xFF332D32),
+        text = Color(0xFFFFF1DC), detail = Color(0xFFD7C8BD),
+        blue = Color(0xFF70C8FF), red = Color(0xFFFF7067),
+        aqua = Color(0xFF8FE6AC), gold = Color(0xFFFFD36D),
+        accentStrength = 1f, primaryInk = Color(0xFFFF92BD), cursorFill = Color(0xFF463654)
+    )
     ThemeMode.DRACULA -> palette(
         dark = true, background = Color(0xFF282A36), raised = Color(0xFF44475A),
         text = Color(0xFFF8F8F2), detail = Color(0xFFF8F8F2),
@@ -105,16 +119,17 @@ private fun Color.lighten(amount: Float) = Color.White.copy(alpha = amount).comp
 private fun palette(
     dark: Boolean, background: Color, raised: Color, text: Color, detail: Color,
     blue: Color, red: Color, aqua: Color, gold: Color,
-    cursorAlpha: Float = .32f
+    cursorAlpha: Float = .32f, accentStrength: Float = .38f,
+    primaryInk: Color? = null, cursorFill: Color? = null
 ): Pair<ColorScheme, PocketColors> {
     // Keep small accent text readable even inside the tinted cursor.
     fun Color.over(base: Color, alpha: Float) = copy(alpha = alpha).compositeOver(base)
-    fun ink(color: Color) = color.over(text, .38f)
-    val primary = ink(blue)
+    fun ink(color: Color) = color.over(text, accentStrength)
+    val primary = primaryInk ?: ink(blue)
     val secondary = ink(aqua)
     val tertiary = ink(gold)
-    val error = ink(red)
-    val cursor = blue.over(background, cursorAlpha)
+    val error = red.over(text, .38f)
+    val cursor = cursorFill ?: blue.over(background, cursorAlpha)
     val highlight = gold.over(background, .24f)
     val warning = red.over(background, .2f)
     val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
