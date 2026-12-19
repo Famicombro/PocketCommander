@@ -665,5 +665,9 @@
     <string name="theme_title">Тема</string>
     <string name="theme_system">Тема устройства</string>
     <string name="theme_light">Светлая</string>
+    <string name="theme_solarized_light">Solarized Light</string>
+    <string name="theme_solarized_dark">Solarized Dark</string>
+    <string name="theme_gruvbox_light">Gruvbox Light</string>
+    <string name="theme_gruvbox_dark">Gruvbox Dark</string>
     <string name="theme_dark">Тёмная</string>
 </resources>

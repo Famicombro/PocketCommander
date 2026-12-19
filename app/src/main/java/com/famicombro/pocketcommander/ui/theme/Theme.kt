@@ -18,12 +18,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 
 internal enum class ThemeMode(val title: Int) {
-    SYSTEM(R.string.theme_system), LIGHT(R.string.theme_light), DARK(R.string.theme_dark);
+    SYSTEM(R.string.theme_system), LIGHT(R.string.theme_light), DARK(R.string.theme_dark),
+    SOLARIZED_LIGHT(R.string.theme_solarized_light),
+    SOLARIZED_DARK(R.string.theme_solarized_dark),
+    GRUVBOX_LIGHT(R.string.theme_gruvbox_light),
+    GRUVBOX_DARK(R.string.theme_gruvbox_dark);
 
     fun isDark(systemDark: Boolean): Boolean = when (this) {
         SYSTEM -> systemDark
-        LIGHT -> false
-        DARK -> true
+        LIGHT, SOLARIZED_LIGHT, GRUVBOX_LIGHT -> false
+        DARK, SOLARIZED_DARK, GRUVBOX_DARK -> true
     }
 }
 
@@ -95,7 +99,8 @@ internal fun PocketCommanderTheme(
     dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
+    val palette = remember(mode) { mode.customPalette() }
+    val colorScheme = palette?.first ?: when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -105,7 +110,7 @@ internal fun PocketCommanderTheme(
         else -> LightColorScheme
     }
 
-    val colors = remember(colorScheme) { PocketColors.from(colorScheme) }
+    val colors = palette?.second ?: remember(colorScheme) { PocketColors.from(colorScheme) }
     CompositionLocalProvider(LocalPocketColors provides colors, LocalThemeMode provides mode) {
         MaterialTheme(colorScheme = colorScheme, typography = Typography, content = content)
     }

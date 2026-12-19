@@ -124,7 +124,9 @@
 - [x] 018D.1 — косметическая правка отображения принята на Retroid, успешная работа копирования, создания и распаковки ZIP подтверждена.
 - [x] 018E — завершение Pocket Performance, удаление временных переключателей и итоговые проверки. Принят пользователем. Pocket Performance завершён; оставшиеся сценарии и измерения перечислены в PROGRESS.md.
 - [x] Build 019A — Pocket Themes: единая семантическая палитра, системная/светлая/тёмная тема, раздел «Оформление». Принято на Retroid.
-- [ ] Build 019 — дополнительные 12 палитр Solarized Light/Dark, Gruvbox Light/Dark, Catppuccin Latte/Mocha, Tokyo Night Day/Storm, Everforest Light/Dark, One Light/One Dark. Источники и лицензии — [SPEC.md](SPEC.md#pocket-themes). Далее рассмотреть 7z, запуск через выбранный эмулятор и сравнение панелей.
+- [x] Build 019B — Solarized Light/Dark и Gruvbox Light/Dark приняты на Retroid.
+- [ ] Build 019C — Catppuccin Latte/Mocha и Tokyo Night Day/Storm.
+- [ ] Далее — Everforest Light/Dark и One Light/One Dark. Источники и лицензии — [SPEC.md](SPEC.md#pocket-themes). Далее рассмотреть 7z, запуск через выбранный эмулятор и сравнение панелей.
 
 ## Дополнительные функции
 
@@ -273,7 +275,9 @@
 - [ ] 017H — итоговая проверка стабильности и производительности. Скопировать один файл размером 20 ГБ, проверить размер и SHA-256 копии и сохранность источника.
 - [ ] После выполнения рекомендаций независимого аудита исследовать адаптивную многопоточность файловых операций с замерами и проверкой безопасности.
 - [x] Build 019A — Pocket Themes: единая семантическая палитра, системная/светлая/тёмная тема, раздел «Оформление». Принято на Retroid.
-- [ ] Build 019 — дополнительные 12 палитр Solarized Light/Dark, Gruvbox Light/Dark, Catppuccin Latte/Mocha, Tokyo Night Day/Storm, Everforest Light/Dark, One Light/One Dark. Источники и лицензии — [SPEC.md](SPEC.md#pocket-themes). Далее рассмотреть 7z, запуск через выбранный эмулятор и сравнение панелей.
+- [x] Build 019B — Solarized Light/Dark и Gruvbox Light/Dark приняты на Retroid.
+- [ ] Build 019C — Catppuccin Latte/Mocha и Tokyo Night Day/Storm.
+- [ ] Далее — Everforest Light/Dark и One Light/One Dark. Источники и лицензии — [SPEC.md](SPEC.md#pocket-themes). Далее рассмотреть 7z, запуск через выбранный эмулятор и сравнение панелей.
 
 ## Дополнительные функции
 
