@@ -7,7 +7,14 @@ Copyright (c) morhetz
 Catppuccin - https://github.com/catppuccin/palette/tree/07d02aa110ef9eb7e7427afca5c73ba9cf7f8ebd
 Copyright (c) 2021 Catppuccin
 
-The following MIT/X11 license applies to Solarized, Gruvbox and Catppuccin.
+Everforest Medium - https://github.com/sainnhe/everforest/tree/755cfac99d7390ca5c23de120a5145267e73f496
+Copyright (c) 2019 sainnhe
+
+One Light and One Dark - https://github.com/navarasu/onedark.nvim/tree/b011f0eb58f2ffb2d84dc10017e28f3adf6db5a3
+Copyright (c) 2021 Navarasu
+
+The following MIT/X11 license applies to Solarized, Gruvbox, Catppuccin,
+Everforest and One.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

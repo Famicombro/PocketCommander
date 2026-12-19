@@ -126,7 +126,8 @@
 - [x] Build 019A — Pocket Themes: единая семантическая палитра, системная/светлая/тёмная тема, раздел «Оформление». Принято на Retroid.
 - [x] Build 019B — Solarized Light/Dark и Gruvbox Light/Dark приняты на Retroid.
 - [x] Build 019C — Catppuccin Latte/Mocha и Tokyo Night Day/Storm приняты на Retroid.
-- [ ] Build 019D — Everforest Light/Dark и One Light/Dark. Источники и лицензии — [SPEC.md](SPEC.md#pocket-themes). Далее рассмотреть 7z, запуск через выбранный эмулятор и сравнение панелей.
+- [x] Build 019D — Everforest Light/Dark и One Light/Dark приняты на Retroid. [Источники и лицензии](SPEC.md#pocket-themes).
+- [ ] Build 019E — предварительный просмотр тем. Далее рассмотреть 7z, запуск через выбранный эмулятор и сравнение панелей.
 
 ## Дополнительные функции
 
@@ -277,7 +278,8 @@
 - [x] Build 019A — Pocket Themes: единая семантическая палитра, системная/светлая/тёмная тема, раздел «Оформление». Принято на Retroid.
 - [x] Build 019B — Solarized Light/Dark и Gruvbox Light/Dark приняты на Retroid.
 - [x] Build 019C — Catppuccin Latte/Mocha и Tokyo Night Day/Storm приняты на Retroid.
-- [ ] Build 019D — Everforest Light/Dark и One Light/Dark. Источники и лицензии — [SPEC.md](SPEC.md#pocket-themes). Далее рассмотреть 7z, запуск через выбранный эмулятор и сравнение панелей.
+- [x] Build 019D — Everforest Light/Dark и One Light/Dark приняты на Retroid. [Источники и лицензии](SPEC.md#pocket-themes).
+- [ ] Build 019E — предварительный просмотр тем. Далее рассмотреть 7z, запуск через выбранный эмулятор и сравнение панелей.
 
 ## Дополнительные функции
 

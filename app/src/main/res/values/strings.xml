@@ -673,5 +673,9 @@
     <string name="theme_catppuccin_mocha">Catppuccin Mocha</string>
     <string name="theme_tokyo_night_day">Tokyo Night Day</string>
     <string name="theme_tokyo_night_storm">Tokyo Night Storm</string>
+    <string name="theme_everforest_light">Everforest Light</string>
+    <string name="theme_everforest_dark">Everforest Dark</string>
+    <string name="theme_one_light">One Light</string>
+    <string name="theme_one_dark">One Dark</string>
     <string name="theme_dark">Dark</string>
 </resources>

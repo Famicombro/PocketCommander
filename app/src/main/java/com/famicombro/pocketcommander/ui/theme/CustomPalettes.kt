@@ -9,6 +9,30 @@ import androidx.compose.ui.graphics.compositeOver
 // Original swatches and attribution references in assets/theme-licenses.txt.
 internal fun ThemeMode.customPalette(): Pair<ColorScheme, PocketColors>? = when (this) {
     ThemeMode.SYSTEM, ThemeMode.LIGHT, ThemeMode.DARK -> null
+    ThemeMode.EVERFOREST_LIGHT -> palette(
+        dark = false, background = Color(0xFFFDF6E3), raised = Color(0xFFF4F0D9),
+        text = Color(0xFF5C6A72).shade(.5f), detail = Color(0xFF5C6A72).shade(),
+        blue = Color(0xFF3A94C5), red = Color(0xFFF85552),
+        aqua = Color(0xFF35A77C), gold = Color(0xFFDFA000), cursorAlpha = .18f
+    )
+    ThemeMode.EVERFOREST_DARK -> palette(
+        dark = true, background = Color(0xFF2D353B), raised = Color(0xFF343F44),
+        text = Color(0xFFD3C6AA).lighten(.46f), detail = Color(0xFFD3C6AA).lighten(.28f),
+        blue = Color(0xFF7FBBB3), red = Color(0xFFE67E80),
+        aqua = Color(0xFF83C092), gold = Color(0xFFDBBC7F), cursorAlpha = .22f
+    )
+    ThemeMode.ONE_LIGHT -> palette(
+        dark = false, background = Color(0xFFFAFAFA), raised = Color(0xFFF0F0F0),
+        text = Color(0xFF383A42), detail = Color(0xFF383A42),
+        blue = Color(0xFF4078F2), red = Color(0xFFE45649),
+        aqua = Color(0xFF0184BC), gold = Color(0xFF986801), cursorAlpha = .28f
+    )
+    ThemeMode.ONE_DARK -> palette(
+        dark = true, background = Color(0xFF282C34), raised = Color(0xFF31353F),
+        text = Color(0xFFABB2BF).lighten(.46f), detail = Color(0xFFABB2BF).lighten(.28f),
+        blue = Color(0xFF61AFEF), red = Color(0xFFE86671),
+        aqua = Color(0xFF56B6C2), gold = Color(0xFFE5C07B), cursorAlpha = .21f
+    )
     ThemeMode.CATPPUCCIN_LATTE -> palette(
         dark = false, background = Color(0xFFEFF1F5), raised = Color(0xFFE6E9EF),
         text = Color(0xFF4C4F69).shade(), detail = Color(0xFF5C5F77).shade(),
@@ -62,7 +86,9 @@ internal fun ThemeMode.customPalette(): Pair<ColorScheme, PocketColors>? = when 
 }
 
 // Deepen the original light-theme foregrounds for small text over tinted rows.
-private fun Color.shade() = Color.Black.copy(alpha = .42f).compositeOver(this)
+private fun Color.shade(amount: Float = .42f) = Color.Black.copy(alpha = amount).compositeOver(this)
+
+private fun Color.lighten(amount: Float) = Color.White.copy(alpha = amount).compositeOver(this)
 
 private fun palette(
     dark: Boolean, background: Color, raised: Color, text: Color, detail: Color,

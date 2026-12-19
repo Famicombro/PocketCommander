@@ -26,12 +26,18 @@ internal enum class ThemeMode(val title: Int) {
     CATPPUCCIN_LATTE(R.string.theme_catppuccin_latte),
     CATPPUCCIN_MOCHA(R.string.theme_catppuccin_mocha),
     TOKYO_NIGHT_DAY(R.string.theme_tokyo_night_day),
-    TOKYO_NIGHT_STORM(R.string.theme_tokyo_night_storm);
+    TOKYO_NIGHT_STORM(R.string.theme_tokyo_night_storm),
+    EVERFOREST_LIGHT(R.string.theme_everforest_light),
+    EVERFOREST_DARK(R.string.theme_everforest_dark),
+    ONE_LIGHT(R.string.theme_one_light),
+    ONE_DARK(R.string.theme_one_dark);
 
     fun isDark(systemDark: Boolean): Boolean = when (this) {
         SYSTEM -> systemDark
-        LIGHT, SOLARIZED_LIGHT, GRUVBOX_LIGHT, CATPPUCCIN_LATTE, TOKYO_NIGHT_DAY -> false
-        DARK, SOLARIZED_DARK, GRUVBOX_DARK, CATPPUCCIN_MOCHA, TOKYO_NIGHT_STORM -> true
+        LIGHT, SOLARIZED_LIGHT, GRUVBOX_LIGHT, CATPPUCCIN_LATTE, TOKYO_NIGHT_DAY,
+        EVERFOREST_LIGHT, ONE_LIGHT -> false
+        DARK, SOLARIZED_DARK, GRUVBOX_DARK, CATPPUCCIN_MOCHA, TOKYO_NIGHT_STORM,
+        EVERFOREST_DARK, ONE_DARK -> true
     }
 }
 

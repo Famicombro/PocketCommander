@@ -11,10 +11,12 @@ class ThemePaletteTest {
     @Test fun menuOrderAndContrast() {
         assertEquals(listOf("SYSTEM", "LIGHT", "DARK", "SOLARIZED_LIGHT", "SOLARIZED_DARK",
             "GRUVBOX_LIGHT", "GRUVBOX_DARK", "CATPPUCCIN_LATTE", "CATPPUCCIN_MOCHA",
-            "TOKYO_NIGHT_DAY", "TOKYO_NIGHT_STORM"), ThemeMode.entries.map { it.name })
+            "TOKYO_NIGHT_DAY", "TOKYO_NIGHT_STORM", "EVERFOREST_LIGHT", "EVERFOREST_DARK",
+            "ONE_LIGHT", "ONE_DARK"), ThemeMode.entries.map { it.name })
         ThemeMode.entries.take(3).forEach { assertNull(it.customPalette()) }
         val backgrounds = listOf(0xFFFDF6E3, 0xFF002B36, 0xFFFBF1C7, 0xFF282828,
-            0xFFEFF1F5, 0xFF1E1E2E, 0xFFE1E2E7, 0xFF24283B)
+            0xFFEFF1F5, 0xFF1E1E2E, 0xFFE1E2E7, 0xFF24283B,
+            0xFFFDF6E3, 0xFF2D353B, 0xFFFAFAFA, 0xFF282C34)
         ThemeMode.entries.drop(3).forEachIndexed { index, mode ->
             val (scheme, colors) = requireNotNull(mode.customPalette())
             assertEquals(Color(backgrounds[index]), scheme.surface)
