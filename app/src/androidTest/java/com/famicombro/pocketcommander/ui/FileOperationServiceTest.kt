@@ -105,6 +105,45 @@ class FileOperationServiceTest {
             path.deleteRecursively()
         }
     }
+    @Test
+    fun parallelZipPublishesCombinedProgressThroughForegroundOperation() = runBlocking {
+        val path = Files.createTempDirectory(context.filesDir.toPath(), "parallel-zip-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val operations = BrowserOperations(context)
+        val target = File(path, "target").apply { mkdir() }
+        val archive = File(path, "test.zip")
+        val data = List(12) { index -> ByteArray(128 * 1024) { index.toByte() } }
+        java.util.zip.ZipOutputStream(archive.outputStream()).use { output ->
+            data.forEachIndexed { index, bytes ->
+                output.putNextEntry(java.util.zip.ZipEntry("$index.bin"))
+                output.write(bytes)
+                output.closeEntry()
+            }
+        }
+        val item = OperationSource(BrowserLocation.Private(listOf(path.name)),
+            FileItem(LocalResource(archive.canonicalPath, archive.name, false, null, archive.length(), null)))
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { activity ->
+                activity.onActivity {
+                    operations.extractZip(scope, OperationStorage(context), item,
+                        BrowserLocation.Private(listOf(path.name, target.name)), separateFolder = false,
+                        selected = null, verifyExtractedFiles = true, refresh = {})
+                }
+                await { operations.notice != null && ForegroundFileOperations.active.value == null }
+                val progress = operations.progress.value
+                assertEquals(100, progress.percent)
+                assertEquals(data.size.toLong(), progress.files)
+                assertEquals(data.sumOf { it.size.toLong() } * 2, progress.bytes)
+                assertTrue(progress.combinedExtraction)
+                data.forEachIndexed { index, bytes -> assertArrayEquals(bytes, File(target, "$index.bin").readBytes()) }
+                assertTrue(archive.exists())
+            }
+        } finally {
+            scope.cancel()
+            await { ForegroundFileOperations.active.value == null }
+            path.deleteRecursively()
+        }
+    }
     private suspend fun withConflictingMove(test: suspend (ActivityScenario<MainActivity>, MoveFixture) -> Unit) {
         val path = Files.createTempDirectory(context.filesDir.toPath(), "background-move-").toFile()
         val fixture = MoveFixture(context, path)

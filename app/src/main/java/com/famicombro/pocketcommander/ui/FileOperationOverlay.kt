@@ -270,7 +270,7 @@ internal fun handleConfirmationAction(
 
 @Composable
 private fun RunningProgress(progress: OperationProgress, status: String?) {
-    ProgressLine(status ?: if (progress.checking) appText(Msg.pc_verifying_extracted_files) else appText(progress.stage.label ?: Msg.pc_in_progress))
+    ProgressLine(status ?: if (progress.combinedExtraction) appText(Msg.pc_extracting_and_verifying) else if (progress.checking) appText(Msg.pc_verifying_extracted_files) else appText(progress.stage.label ?: Msg.pc_in_progress))
     ProgressLine(progress.item.ifEmpty { "—" })
     ProgressLine(appText(Msg.pc_files_detail, progress.files, progress.totals.files ?: "—"))
     val bytes = progress.bytes

@@ -29,6 +29,145 @@ class ZipArchiveTest {
     private val engine = FileOperations()
 
     @Test
+    fun parallelZipConflictAndLostAccessKeepArchiveAndExistingFiles() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val source = Files.createDirectory(root.resolve("source"))
+        val cache = Files.createDirectory(root.resolve("cache"))
+        val target = Files.createDirectory(root.resolve("out"))
+        repeat(12) { Files.write(source.resolve("$it.bin"), ByteArray(64 * 1024) { it.toByte() }) }
+        val archive = pack(root, "source")
+        val original = Files.readAllBytes(archive)
+        Files.write(target.resolve("0.bin"), byteArrayOf(123))
+        val started = java.util.concurrent.atomic.AtomicInteger()
+        val lost = java.util.concurrent.atomic.AtomicBoolean()
+        val observer = object : OperationObserver {
+            override fun fileStarted(name: String) { started.incrementAndGet() }
+            override fun bytesProcessed(count: Long) {}
+            override fun fileProcessed() {}
+        }
+        val options = TransferOptions(keepCompletedOnCancel = true, parallelZip = true)
+        ZipArchive.withPrivateSnapshot(cache.toFile(), { Files.newInputStream(archive) }) { index, node ->
+            val entries = index.at(listOf("source")).children.map { (name, entry) -> node(entry, name) }
+            assertFalse(engine.copyDirectFiles(entries, LocalOperationNode(root, target), observer, options) {})
+            assertArrayEquals(byteArrayOf(123), Files.readAllBytes(target.resolve("0.bin")))
+            assertEquals(1, target.toFile().list().orEmpty().size)
+            Files.delete(target.resolve("0.bin"))
+            val destination = LocalOperationNode(root, target, access = {
+                if (started.get() >= 2 && lost.compareAndSet(false, true)) throw VolumeUnavailableException()
+            })
+            val error = runCatching { engine.copyDirectFiles(entries, destination, observer, options) {} }.exceptionOrNull()
+            assertTrue(lost.get())
+            assertTrue(error is IOException)
+            Files.list(target).use { files -> files.forEach {
+                assertArrayEquals(Files.readAllBytes(source.resolve(it.fileName)), Files.readAllBytes(it))
+            } }
+        }
+        assertArrayEquals(original, Files.readAllBytes(archive))
+    }
+    @Test
+    fun parallelZipRejectsCorruptEntryAndNeverRetainsIt() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val archive = root.resolve("corrupt.zip")
+        val target = Files.createDirectory(root.resolve("out"))
+        val cache = Files.createDirectory(root.resolve("cache"))
+        val bad = byteArrayOf(11, 22, 33, 44, 55, 66, 77, 88)
+        ZipOutputStream(Files.newOutputStream(archive)).use { output ->
+            for ((name, data) in listOf("good" to byteArrayOf(1, 2, 3), "bad" to bad)) {
+                val entry = ZipEntry(name).apply {
+                    method = ZipEntry.STORED
+                    size = data.size.toLong()
+                    crc = CRC32().apply { update(data) }.value
+                }
+                output.putNextEntry(entry)
+                output.write(data)
+                output.closeEntry()
+            }
+        }
+        val bytes = Files.readAllBytes(archive)
+        val offset = bytes.indices.first { it + bad.size <= bytes.size && bad.indices.all { j -> bytes[it + j] == bad[j] } }
+        bytes[offset] = 0
+        Files.write(archive, bytes)
+        val observer = object : OperationObserver {
+            override fun fileStarted(name: String) {}
+            override fun bytesProcessed(count: Long) {}
+            override fun fileProcessed() {}
+        }
+        val error = runCatching {
+            ZipArchive.withPrivateSnapshot(cache.toFile(), { Files.newInputStream(archive) }) { index, node ->
+                val entries = index.children.map { (name, entry) -> node(entry, name) }
+                engine.copyDirectFiles(entries, LocalOperationNode(root, target), observer,
+                    TransferOptions(keepCompletedOnCancel = true, parallelZip = true)) {}
+            }
+        }.exceptionOrNull()
+        assertTrue(error is IOException)
+        assertFalse(Files.exists(target.resolve("bad")))
+        assertArrayEquals(bytes, Files.readAllBytes(archive))
+        assertEquals(0L, Files.list(cache).use { it.count() })
+    }
+    @Test
+    fun parallelZipCancellationKeepsOnlyCompletedEntries() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val source = Files.createDirectory(root.resolve("source"))
+        val cache = Files.createDirectory(root.resolve("cache"))
+        val out = Files.createDirectory(root.resolve("out"))
+        repeat(16) { Files.write(source.resolve("$it.bin"), ByteArray(256 * 1024) { it.toByte() }) }
+        val archive = pack(root, "source")
+        val done = mutableListOf<Int>()
+        coroutineScope {
+            val job = launch {
+                val operation = currentCoroutineContext().job
+                ZipArchive.withPrivateSnapshot(cache.toFile(), { Files.newInputStream(archive) }) { index, node ->
+                    val members = index.at(listOf("source")).children.map { (name, entry) -> node(entry, name) }
+                    val observer = object : OperationObserver {
+                        override fun fileStarted(name: String) {}
+                        override fun bytesProcessed(count: Long) {}
+                        override fun fileProcessed() {}
+                    }
+                    engine.copyDirectFiles(members, LocalOperationNode(root, out), observer,
+                        TransferOptions(keepCompletedOnCancel = true, parallelZip = true)) {
+                        done.add(it)
+                        operation.cancel()
+                    }
+                    fail("Expected cancellation")
+                }
+            }
+            job.join()
+            assertTrue(job.isCancelled)
+        }
+        assertTrue(done.isNotEmpty())
+        Files.list(out).use { entries -> assertEquals(done.size.toLong(), entries.count()) }
+        Files.list(out).use { entries -> entries.forEach { assertArrayEquals(Files.readAllBytes(source.resolve(it.fileName)), Files.readAllBytes(it)) } }
+        assertTrue(Files.exists(archive))
+        assertEquals(0L, Files.list(cache).use { it.count() })
+    }
+    @Test
+    fun parallelPrivateZipPreservesContentAndCountsEachEntryInBothModes() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val source = Files.createDirectory(root.resolve("source"))
+        val cache = Files.createDirectory(root.resolve("cache"))
+        repeat(24) { Files.write(source.resolve("$it.bin"), ByteArray(100_000) { it.toByte() }) }
+        val archive = pack(root, "source")
+        for (verify in listOf(false, true)) {
+            val target = Files.createDirectory(root.resolve("out-$verify"))
+            val reads = java.util.concurrent.atomic.AtomicInteger()
+            val checked = java.util.concurrent.atomic.AtomicLong()
+            val observer = object : OperationObserver {
+                override fun fileStarted(name: String) {}
+                override fun bytesProcessed(count: Long) {}
+                override fun fileProcessed() {}
+                override fun sourceReadStarted() { reads.incrementAndGet() }
+                override fun bytesVerified(count: Long) { checked.addAndGet(count) }
+            }
+            ZipArchive.withPrivateSnapshot(cache.toFile(), { Files.newInputStream(archive) }) { index, node ->
+                engine.copy(node(index.at(listOf("source")), "source"), LocalOperationNode(root, target),
+                    TransferOptions(verifyZipDestination = verify, keepCompletedOnCancel = true, parallelZip = true), observer = observer)
+            }
+            assertEquals(24, reads.get())
+            assertEquals(if (verify) 2_400_000L else 0L, checked.get())
+            repeat(24) { assertArrayEquals(Files.readAllBytes(source.resolve("$it.bin")), Files.readAllBytes(target.resolve("source/$it.bin"))) }
+        }
+    }
+    @Test
     fun browsesAndExtractsTheSameCyrillicPathsInUtf8AndCp866() = runBlocking {
         val root = temporary.root.toPath().toRealPath()
         val path = "Папка/Вложенная/Файл.txt"
@@ -39,6 +178,9 @@ class ZipArchiveTest {
                 output.putNextEntry(ZipEntry(path))
                 output.write("payload".toByteArray())
                 output.closeEntry()
+                output.putNextEntry(ZipEntry("Папка/Вложенная/Другой.txt"))
+                output.write("other".toByteArray())
+                output.closeEntry()
             }
 
             val browsed = ZipArchive.read(archive.toFile()) { tree, _ -> tree.at(segments).path }
@@ -48,7 +190,8 @@ class ZipArchiveTest {
             ZipArchive.withPrivateSnapshot(root.toFile(), { Files.newInputStream(archive) }) { tree, node ->
                 assertEquals(browsed, tree.at(segments).path)
                 val entry = tree.children.getValue(segments.first())
-                engine.copy(node(entry, segments.first()), LocalOperationNode(root, destination))
+                engine.copy(node(entry, segments.first()), LocalOperationNode(root, destination),
+                    TransferOptions(keepCompletedOnCancel = true, parallelZip = true))
             }
             assertEquals("payload", Files.readString(destination.resolve(path)))
         }

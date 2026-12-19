@@ -152,7 +152,7 @@ class FileOperationService : Service() {
                 val status = snapshotFlow { request.waitingForChoice() to request.dialog.cancelling }
                 combine(request.progress, request.dialog.phase, status) { progress, phase, (waiting, cancelling) ->
                     NotificationState(progress.percent, phase, waiting, cancelling,
-                        if (progress.checking) R.string.pc_verifying_extracted_files else progress.stage.label)
+                        if (progress.combinedExtraction) R.string.pc_extracting_and_verifying else if (progress.checking) R.string.pc_verifying_extracted_files else progress.stage.label)
                 }.collect { state ->
                     updateWakeLock(!state.waiting)
                     notifications.notify(NOTIFICATION, notification(request, state))

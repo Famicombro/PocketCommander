@@ -712,9 +712,15 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                 val extractionTotals = if (separateFolder || selected == null) ProgressTotals(root.fileCount, root.totalBytes)
                     else totals.totals()
                 val verify = verifyExtractedFiles || entries.any { !it.hasImmutableZipSnapshot() }
-                reporter.begin(ProgressStage.ZIP_EXTRACT, extractionTotals, archive.item.name, verifyExtraction = verify)
-                val options = TransferOptions(verifyZipDestination = verify, keepCompletedOnCancel = true)
-                entries.forEach { transfer(it, protected, options) }
+                val parallel = (archive.parent is BrowserLocation.Private || archive.parent is BrowserLocation.Shared) &&
+                    target is LocalOperationNode && entries.all { it.hasImmutableZipSnapshot() } &&
+                    (extractionTotals.files ?: 0) > 1 &&
+                    foregroundContext?.getExternalFilesDir(null)?.resolve("018d-sequential")?.isFile != true
+                reporter.begin(ProgressStage.ZIP_EXTRACT, extractionTotals, archive.item.name,
+                    verifyExtraction = verify, parallelExtraction = parallel)
+                val options = TransferOptions(verifyZipDestination = verify, keepCompletedOnCancel = true,
+                    parallelZip = parallel)
+                transferZip(entries, protected, options)
             }
         }
     }
@@ -730,6 +736,15 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         var merged = 0
         var timestampsSkipped = 0
 
+        suspend fun transferZip(entries: List<OperationNode>, protected: List<ObjectAddress>, options: TransferOptions) {
+            val done = hashSetOf<Int>()
+            if (options.parallelZip && target is LocalOperationNode && entries.all { !it.isDirectory }) {
+                if (engine.copyDirectFiles(entries, target, reporter, options, { timestampsSkipped += it }) { done.add(it); completed++ }) return
+            }
+            for ((index, entry) in entries.withIndex()) {
+                if (index !in done) transfer(entry, protected, options)
+            }
+        }
         suspend fun transfer(node: OperationNode, protected: List<ObjectAddress>, options: TransferOptions = TransferOptions()) {
             reporter.fileStarted(node.name)
             timestampsSkipped += engine.copy(node, target, options, onCompleted = { completed++ },

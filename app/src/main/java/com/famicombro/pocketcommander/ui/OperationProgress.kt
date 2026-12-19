@@ -41,7 +41,8 @@ internal data class OperationProgress(
     val percent: Int? = null,
     val checking: Boolean = false,
     val cleanup: CleanupProgress? = null,
-    val fixture: Pair<Int, Int>? = null
+    val fixture: Pair<Int, Int>? = null,
+    val combinedExtraction: Boolean = false
 )
 
 internal data class CleanupProgress(val processed: Int, val total: Int)
@@ -74,6 +75,7 @@ internal class ProgressReporter(
     private var totals = ProgressTotals()
     private var countBased = false
     private var verifyExtraction = true
+    private var parallelExtraction = false
     private var item = ""
     private var files = 0L
     private var bytes = 0L
@@ -88,7 +90,9 @@ internal class ProgressReporter(
 
     @Synchronized
     fun begin(stage: ProgressStage, totals: ProgressTotals = ProgressTotals(), item: String = "",
-        countBased: Boolean = false, verifyExtraction: Boolean = true, aggregateCopies: Boolean = false) {
+        countBased: Boolean = false, verifyExtraction: Boolean = true, aggregateCopies: Boolean = false,
+        parallelExtraction: Boolean = false) {
+        this.parallelExtraction = parallelExtraction
         batchCopyTotals = totals.takeIf { aggregateCopies && it.bytes != null }
         batchCopiedBytes = 0
         batchWrittenFiles = 0
@@ -116,12 +120,14 @@ internal class ProgressReporter(
 
     private fun measuredBytes() = when {
         sourceTotals != null -> sourceBytes
+        stage == ProgressStage.ZIP_EXTRACT && parallelExtraction && verifyExtraction -> bytes + verified.coerceAtMost(Long.MAX_VALUE - bytes)
         stage == ProgressStage.ZIP_EXTRACT && checking -> verified
         else -> bytes
     }
 
     private fun measuredFiles() = when {
         sourceTotals != null -> sourceFiles
+        stage == ProgressStage.ZIP_EXTRACT && parallelExtraction && verifyExtraction -> files
         stage == ProgressStage.ZIP_EXTRACT && !checking -> written
         else -> files
     }
@@ -219,6 +225,7 @@ internal class ProgressReporter(
         }
     }
     @Synchronized override fun verificationStarted() {
+        if (stage == ProgressStage.ZIP_EXTRACT && parallelExtraction && verifyExtraction && sourceTotals == null) return
         if (!checking || sourceTotals != null) {
             sourceTotals = null
             checking = true
@@ -270,7 +277,8 @@ internal class ProgressReporter(
     private fun emit(now: Long, success: Boolean = false) {
         val extracting = stage == ProgressStage.ZIP_EXTRACT
         val sourceCheck = sourceTotals
-        val activeTotals = sourceCheck ?: totals
+        val activeTotals = sourceCheck ?: if (extracting && parallelExtraction && verifyExtraction)
+            totals.copy(bytes = totals.bytes?.takeIf { it <= Long.MAX_VALUE / 2 }?.times(2)) else totals
         val currentBytes = measuredBytes()
         val currentFiles = measuredFiles()
         val interval = now - lastSample
@@ -311,7 +319,7 @@ internal class ProgressReporter(
             fileRate.takeIf { activeRate && it >= 0.1 }, estimate, percent,
             extracting && checking && sourceCheck == null,
             cleanupTotal?.takeIf { workPhase == OperationPhase.CLEANUP }?.let { CleanupProgress(cleanupProcessed, it) },
-            fixture))
+            fixture, extracting && parallelExtraction && verifyExtraction && sourceCheck == null))
     }
 
     private fun extractionWork(writtenBytes: Long, writtenFiles: Long, checkedBytes: Long, checkedFiles: Long): Double? {

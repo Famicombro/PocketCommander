@@ -98,7 +98,8 @@ internal data class TransferOptions(
     val reportTreeTotals: Boolean = false,
     val verifyZipDestination: Boolean = true,
     val keepCompletedOnCancel: Boolean = false,
-    val parallelDirect: Boolean = true
+    val parallelDirect: Boolean = true,
+    val parallelZip: Boolean = false
 )
 
 internal class FileOperations {
@@ -205,15 +206,18 @@ internal class FileOperations {
 
     /** Returns false when remaining entries require normal sequential conflict handling. */
     suspend fun copyDirectFiles(
-        sources: List<LocalOperationNode>, destination: LocalOperationNode,
-        observer: OperationObserver, onCompleted: (Int) -> Unit
+        sources: List<OperationNode>, destination: LocalOperationNode,
+        observer: OperationObserver, options: TransferOptions = TransferOptions(),
+        onTimestampsSkipped: (Int) -> Unit = {}, onCompleted: (Int) -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
         if (sources.size < 2 || !destination.address.isOrdinaryFileStorage()) return@withContext false
+        val zip = options.parallelZip && sources.all { it.hasImmutableZipSnapshot() }
+        if (!zip && sources.any { it !is LocalOperationNode }) return@withContext false
         observer.preparing()
         val names = HashSet<String>()
         for (source in sources) {
             currentCoroutineContext().ensureActive()
-            if (!source.address.isOrdinaryFileStorage() || source.isDirectory ||
+            if ((!zip && !source.address.isOrdinaryFileStorage()) || source.isDirectory ||
                 !names.add(source.name.lowercase()) || destination.namedChild(source.name) != null)
                 return@withContext false
             source.requireSeparate(destination)
@@ -226,7 +230,7 @@ internal class FileOperations {
         val folder = destination.path.toFile()
         if (bytes != null && folder.totalSpace > 0 && bytes > folder.usableSpace)
             throw IOException(appText(Msg.pc_not_enough_space))
-        val transfer = Transfer(TransferOptions(), null, { it.identity }, {}, { true }, observer, {})
+        val transfer = Transfer(options, null, { it.identity }, {}, { true }, observer, {})
         val created = mutableListOf<OperationNode>()
         val retained = RetainedFiles()
         var conflictEncountered = false
@@ -239,10 +243,14 @@ internal class FileOperations {
                     launch {
                         try {
                             for (task in tasks) {
-                                val result = copyTree(snapshots[task.index], task.target, created, transfer, standardCopy = true)
-                                restoreModifiedTimes(result)
+                                val result = copyTree(snapshots[task.index], task.target, created, transfer,
+                                    verifyAsWritten = zip && options.verifyZipDestination, standardCopy = !zip)
+                                val skipped = restoreModifiedTimes(result)
                                 retained.keep(task.target, emptyList())
-                                synchronized(transfer.callbackLock) { onCompleted(task.index) }
+                                synchronized(transfer.callbackLock) {
+                                    onTimestampsSkipped(skipped)
+                                    onCompleted(task.index)
+                                }
                             }
                         } catch (error: CancellationException) {
                             this@coroutineScope.cancel(error)
@@ -396,8 +404,9 @@ internal class FileOperations {
         source.requireSeparate(target)
         val created = mutableListOf(target)
         val parallel = options.parallelDirect && !move && newName && branch == null &&
-            snapshot.fileCount > 1 && source is LocalOperationNode && target is LocalOperationNode &&
-            source.address.isOrdinaryFileStorage() && target.address.isOrdinaryFileStorage()
+            snapshot.fileCount > 1 && target is LocalOperationNode && target.address.isOrdinaryFileStorage() &&
+            ((source is LocalOperationNode && source.address.isOrdinaryFileStorage()) ||
+                (options.parallelZip && source.hasImmutableZipSnapshot()))
         val retained = if (parallel || options.keepCompletedOnCancel && !move && replace == null) RetainedFiles() else null
         val verifySingleSourceBeforeRemoval = move && !snapshot.directory && replace == null
         var timestampsSkipped: Int
@@ -421,7 +430,7 @@ internal class FileOperations {
             val verifyAsWritten = immutableZip && verifyContents && retained != null
             transfer.observer?.copyingStarted(snapshot.fileCount, snapshot.bytes)
             val result = if (parallel) {
-                copyDirectTree(snapshot, target, created, transfer, requireNotNull(retained))
+                copyDirectTree(snapshot, target, created, transfer, requireNotNull(retained), standardCopy, verifyAsWritten)
             } else copyTree(snapshot, target, created, transfer,
                 retained.takeIf { !verifyContents || verifyAsWritten }, verifyAsWritten, standardCopy)
             // Verify source and destination structure before committing a copy.
@@ -627,7 +636,7 @@ internal class FileOperations {
     // The producer owns namespace mutations; two workers consume a bounded queue of leaves.
     private suspend fun copyDirectTree(
         tree: Tree, target: OperationNode, created: MutableList<OperationNode>,
-        transfer: Transfer, retained: RetainedFiles
+        transfer: Transfer, retained: RetainedFiles, standardCopy: Boolean, verifyAsWritten: Boolean
     ): Tree = coroutineScope {
         data class Leaf(val source: Tree, val result: Tree, val parents: List<OperationNode>)
         val leaves = Channel<Leaf>(2)
@@ -635,7 +644,8 @@ internal class FileOperations {
             launch {
                 try {
                     for (leaf in leaves) {
-                        val result = copyTree(leaf.source, leaf.result.node, created, transfer, standardCopy = true)
+                        val result = copyTree(leaf.source, leaf.result.node, created, transfer,
+                            verifyAsWritten = verifyAsWritten, standardCopy = standardCopy)
                         leaf.result.originalModified = result.originalModified
                         retained.keep(result.node, leaf.parents)
                     }
@@ -662,7 +672,7 @@ internal class FileOperations {
                 created.add(createdChild)
                 prepare(child, createdChild, ancestors)
             }
-            return Tree(output, children, originalModified = info.modified, directory = true)
+            return Tree(output, children, originalModified = info.modified ?: optionalTimestamp { entry.node.lastModified }, directory = true)
         }
         try {
             prepare(tree, target, emptyList())

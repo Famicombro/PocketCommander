@@ -10,6 +10,30 @@ class OperationProgressTest {
     private val gib = 1L shl 30
 
     @Test
+    fun parallelExtractionCountsCombinedIoWithoutCountingFilesTwice() {
+        reporter.begin(ProgressStage.ZIP_EXTRACT, ProgressTotals(2, 200), parallelExtraction = true)
+        reporter.bytesProcessed(100)
+        reporter.fileWritten()
+        reporter.verificationStarted()
+        reporter.bytesVerified(50)
+        reporter.bytesProcessed(100)
+        reporter.fileWritten()
+        now = 1000
+        reporter.sample()
+        assertEquals(250L, updates.last().bytes)
+        assertEquals(400L, updates.last().totals.bytes)
+        assertEquals(0L, updates.last().files)
+        assertTrue(updates.last().combinedExtraction)
+        reporter.bytesVerified(150)
+        repeat(2) { reporter.fileProcessed() }
+        now = 1250
+        reporter.sample()
+        assertNull(updates.last().percent)
+        reporter.finish(true)
+        assertEquals(100, updates.last().percent)
+        assertEquals(2L, updates.last().files)
+    }
+    @Test
     fun cleanupReportsActualAttemptsAndResetsForUnknownCacheCleanup() {
         reporter.begin(ProgressStage.ZIP_EXTRACT)
         reporter.cleanupStarted(4)
