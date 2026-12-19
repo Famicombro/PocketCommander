@@ -104,10 +104,36 @@ class AppLanguageTest {
         assertEquals(english.keys, russian.keys)
         val placeholder = Regex("%(?:[0-9]+[$])?(?:[.][0-9]+)?[dsf]")
         fun arguments(value: String) = placeholder.findAll(value).map { it.value }.sorted().toList()
+        val originalNames = mapOf(
+            "family_solarized" to "Solarized",
+            "family_gruvbox" to "Gruvbox",
+            "family_catppuccin" to "Catppuccin",
+            "family_tokyo" to "Tokyo Night",
+            "family_everforest" to "Everforest",
+            "family_one" to "One",
+            "family_dracula" to "Dracula",
+            "family_nord" to "Nord",
+            "theme_solarized_light" to "Solarized Light",
+            "theme_solarized_dark" to "Solarized Dark",
+            "theme_gruvbox_light" to "Gruvbox Light",
+            "theme_gruvbox_dark" to "Gruvbox Dark",
+            "theme_catppuccin_latte" to "Catppuccin Latte",
+            "theme_catppuccin_mocha" to "Catppuccin Mocha",
+            "theme_tokyo_night_day" to "Tokyo Night Day",
+            "theme_tokyo_night_storm" to "Tokyo Night Storm",
+            "theme_everforest_light" to "Everforest Light",
+            "theme_everforest_dark" to "Everforest Dark",
+            "theme_one_light" to "One Light",
+            "theme_one_dark" to "One Dark"
+        )
+        for ((key, name) in originalNames) {
+            assertEquals(key, name, english[key])
+            assertEquals(key, name, russian[key])
+        }
         english.forEach { (key, value) ->
             assertEquals(key, arguments(value), arguments(russian.getValue(key)))
             if (value == russian[key] && value.any { it.isLetter() }) {
-                assertTrue(key, key in setOf("root_data", "root_user", "adb_data", "adb_obb", "browser_saf_advanced",
+                assertTrue(key, key in originalNames || key in setOf("root_data", "root_user", "adb_data", "adb_obb", "browser_saf_advanced",
                     "app_name", "shizuku_title", "language_ru", "language_en", "root_title", "panel_blue", "panel_red") ||
                     placeholder.replace(value, "").none { it.isLetter() })
             }

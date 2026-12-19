@@ -30,15 +30,31 @@ internal enum class ThemeMode(val title: Int) {
     EVERFOREST_LIGHT(R.string.theme_everforest_light),
     EVERFOREST_DARK(R.string.theme_everforest_dark),
     ONE_LIGHT(R.string.theme_one_light),
-    ONE_DARK(R.string.theme_one_dark);
+    ONE_DARK(R.string.theme_one_dark),
+    DRACULA(R.string.family_dracula),
+    NORD(R.string.family_nord);
 
     fun isDark(systemDark: Boolean): Boolean = when (this) {
         SYSTEM -> systemDark
         LIGHT, SOLARIZED_LIGHT, GRUVBOX_LIGHT, CATPPUCCIN_LATTE, TOKYO_NIGHT_DAY,
         EVERFOREST_LIGHT, ONE_LIGHT -> false
         DARK, SOLARIZED_DARK, GRUVBOX_DARK, CATPPUCCIN_MOCHA, TOKYO_NIGHT_STORM,
-        EVERFOREST_DARK, ONE_DARK -> true
+        EVERFOREST_DARK, ONE_DARK, DRACULA, NORD -> true
     }
+}
+
+internal enum class ThemeCategory(val title: Int, val modes: List<ThemeMode>) {
+    STANDARD(R.string.theme_standard, listOf(ThemeMode.SYSTEM, ThemeMode.LIGHT, ThemeMode.DARK)),
+    LIGHT(R.string.theme_lights, listOf(
+        ThemeMode.SOLARIZED_LIGHT, ThemeMode.GRUVBOX_LIGHT, ThemeMode.CATPPUCCIN_LATTE,
+        ThemeMode.TOKYO_NIGHT_DAY, ThemeMode.EVERFOREST_LIGHT, ThemeMode.ONE_LIGHT
+    )),
+    DARK(R.string.theme_darks, listOf(
+        ThemeMode.DRACULA, ThemeMode.NORD, ThemeMode.SOLARIZED_DARK, ThemeMode.GRUVBOX_DARK,
+        ThemeMode.CATPPUCCIN_MOCHA, ThemeMode.TOKYO_NIGHT_STORM, ThemeMode.EVERFOREST_DARK, ThemeMode.ONE_DARK
+    ));
+
+    fun initialCursor(mode: ThemeMode) = modes.indexOf(mode).coerceAtLeast(0)
 }
 
 internal val DefaultFirstPanel = Color(0xFF2979D1)

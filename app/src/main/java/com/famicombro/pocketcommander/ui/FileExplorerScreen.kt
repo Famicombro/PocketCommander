@@ -7,6 +7,10 @@ import com.famicombro.pocketcommander.appText
 import com.famicombro.pocketcommander.AppLanguage
 import com.famicombro.pocketcommander.AppLanguageSettings
 import com.famicombro.pocketcommander.ui.theme.ThemeMode
+import com.famicombro.pocketcommander.ui.theme.ThemeCategory
+import com.famicombro.pocketcommander.ui.theme.themeSources
+import com.famicombro.pocketcommander.ui.theme.licenseBlocks
+import kotlinx.coroutines.withContext
 import com.famicombro.pocketcommander.ui.theme.DefaultFirstPanel
 import com.famicombro.pocketcommander.ui.theme.DefaultSecondPanel
 import androidx.compose.ui.graphics.Color
@@ -274,6 +278,21 @@ private fun FileExplorerContent(
 
     var menu by rememberSaveable { mutableStateOf<MenuPage?>(null) }
     var cursor by rememberSaveable { mutableIntStateOf(0) }
+    val licenseAsset = menu?.licenseAsset
+    var licenseRows by remember(licenseAsset) { mutableStateOf(emptyList<MenuChoice>()) }
+    LaunchedEffect(licenseAsset) {
+        if (licenseAsset != null) {
+            licenseRows = try {
+                withContext(Dispatchers.IO) {
+                    context.assets.licenseBlocks(licenseAsset).map { block ->
+                        MenuChoice(R.string.theme_credits, detailText = block) {}
+                    }
+                }
+            } catch (_: java.io.IOException) {
+                listOf(MenuChoice(R.string.theme_license_error) {})
+            }
+        }
+    }
     var menuTrail by rememberSaveable(
         stateSaver = listSaver<List<Int>, Int>(save = { it }, restore = { it.toList() })
     ) { mutableStateOf(emptyList()) }
@@ -428,7 +447,9 @@ private fun FileExplorerContent(
         else emptyList()
         changeMenu(page, when (page) {
             MenuPage.LANGUAGE -> AppLanguageSettings.current.ordinal
-            MenuPage.THEME -> browser.themeMode.value.ordinal
+            MenuPage.THEME -> ThemeCategory.entries.indexOfFirst { browser.themeMode.value in it.modes }
+            MenuPage.STANDARD, MenuPage.LIGHTS, MenuPage.DARKS ->
+                requireNotNull(page.category).initialCursor(browser.themeMode.value)
             else -> 0
         })
     }
@@ -1194,7 +1215,29 @@ private fun FileExplorerContent(
                 },
                 MenuChoice(R.string.panel_corner_radius, enabled = panelAppearance.rounded) {}
             )
-            MenuPage.THEME -> ThemeMode.entries.map { mode ->
+            MenuPage.CREDITS -> buildList {
+                add(MenuChoice(R.string.theme_mit) { show(MenuPage.MIT, nested = true) })
+                add(MenuChoice(R.string.theme_apache) { show(MenuPage.APACHE, nested = true) })
+                for (source in themeSources) {
+                    val hostPath = "github.com/" + source.repository
+                    add(MenuChoice(source.title, icon = R.drawable.ic_access_link,
+                        detailText = appText(R.string.theme_source_detail, source.author, source.license, hostPath)) {
+                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://" + hostPath))
+                        try {
+                            launchFileIntent(intent)
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(context, appText(R.string.theme_source_error), Toast.LENGTH_SHORT).show()
+                        } catch (_: SecurityException) {
+                            Toast.makeText(context, appText(R.string.theme_source_error), Toast.LENGTH_SHORT).show()
+                        }
+                    })
+                }
+            }
+            MenuPage.MIT, MenuPage.APACHE -> licenseRows
+            MenuPage.THEME -> themePages.map { child ->
+                MenuChoice(child.title) { show(child, nested = true) }
+            }
+            MenuPage.STANDARD, MenuPage.LIGHTS, MenuPage.DARKS -> requireNotNull(page.category).modes.map { mode ->
                 MenuChoice(mode.title, selected = themeMode == mode) { browser.setThemeMode(mode) }
             }
             MenuPage.PANELS -> listOf(
@@ -1248,6 +1291,7 @@ private fun FileExplorerContent(
                     if (!choosingFolder || snapshot.access == SharedAccessStatus.PERMISSION_REQUIRED ||
                         access.legacyWriteMissing(snapshot.access))
                         add(MenuChoice(R.string.browser_other) { show(MenuPage.OTHER, nested = true) })
+                    if (!choosingFolder) add(MenuChoice(R.string.theme_credits) { show(MenuPage.CREDITS, nested = true) })
                 }
             }
             MenuPage.LANGUAGE -> AppLanguage.entries.map { language ->
@@ -1851,6 +1895,13 @@ private fun FileExplorerContent(
                     .pocketEnter(PocketMotion.Screen, page)
                     .pocketEdge(navigation, pocketColors.cursor).pocketScrollIndicator(menuList, sideGutter = 4.dp)) {
                     itemsIndexed(options) { index, item ->
+                        if (page.licenseAsset != null) {
+                            Text(item.detailText ?: stringResource(item.title),
+                                modifier = Modifier.fillMaxWidth().pocketCursor(navigation.accepts(index), pocketColors.cursor)
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
+                            return@itemsIndexed
+                        }
                         if (item.title == R.string.panel_corner_radius) {
                             PanelRadiusRow(appearance, state.active, navigation.accepts(index),
                                 onValueChange = { radius ->
@@ -1874,7 +1925,7 @@ private fun FileExplorerContent(
                                 R.string.theme_title -> stringResource(themeMode.title)
                                 else -> null
                             },
-                            singleChoice = page == MenuPage.LANGUAGE || page == MenuPage.GROUP || page == MenuPage.THEME,
+                            singleChoice = page == MenuPage.LANGUAGE || page == MenuPage.GROUP || page.category != null,
                             checked = item.selected.takeIf { item.toggle }, selected = item.selected,
                             onChoose = { cursor = index; item.choose() }
                         )
@@ -2197,7 +2248,10 @@ private fun browserMenuIcon(title: Int): Int = when (title) {
     R.string.browser_sort_extension -> R.drawable.ic_context_select_extension
     R.string.browser_show_hidden -> R.drawable.ic_toolbar_search
     R.string.browser_show_dates -> R.drawable.ic_settings_date
-    R.string.appearance_title, R.string.theme_title, R.string.theme_system, R.string.theme_light, R.string.theme_dark -> R.drawable.ic_theme_palette
+    R.string.theme_lights -> R.drawable.ic_theme_sun
+    R.string.theme_darks -> R.drawable.ic_theme_moon
+    R.string.theme_credits, R.string.theme_mit, R.string.theme_apache -> R.drawable.ic_home_document
+    R.string.theme_standard, R.string.appearance_title, R.string.theme_title, R.string.theme_system, R.string.theme_light, R.string.theme_dark -> R.drawable.ic_theme_palette
     R.string.panel_rounding, R.string.panel_corner_radius -> R.drawable.ic_panel_rounded
     R.string.browser_sort_size, R.string.browser_private -> R.drawable.ic_toolbar_sources
     R.string.home_last_directories -> R.drawable.ic_context_info
@@ -2229,7 +2283,7 @@ internal fun panelHeading(heading: String, code: String, panel: PanelId,
     if (start >= 0) addStyle(SpanStyle(color = color), start, start + code.length)
 }
 
-private enum class MenuPage(val title: Int) {
+private enum class MenuPage(val title: Int, val category: ThemeCategory? = null, val licenseAsset: String? = null) {
     MAIN(R.string.input_app_menu),
     DISPLAY(R.string.browser_display),
     SETTINGS(R.string.browser_settings),
@@ -2244,7 +2298,15 @@ private enum class MenuPage(val title: Int) {
     LANGUAGE(R.string.language),
     APPEARANCE(R.string.appearance_title),
     THEME(R.string.theme_title),
+    STANDARD(ThemeCategory.STANDARD.title, ThemeCategory.STANDARD),
+    LIGHTS(ThemeCategory.LIGHT.title, ThemeCategory.LIGHT),
+    DARKS(ThemeCategory.DARK.title, ThemeCategory.DARK),
+    CREDITS(R.string.theme_credits),
+    MIT(R.string.theme_mit, licenseAsset = "theme-licenses.txt"),
+    APACHE(R.string.theme_apache, licenseAsset = "tokyonight-LICENSE.txt"),
 }
+
+private val themePages = MenuPage.entries.filter { it.category != null }
 
 private val rootFolders = listOf(
     R.string.root_fs to emptyList(),

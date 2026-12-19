@@ -9,6 +9,18 @@ import androidx.compose.ui.graphics.compositeOver
 // Original swatches and attribution references in assets/theme-licenses.txt.
 internal fun ThemeMode.customPalette(): Pair<ColorScheme, PocketColors>? = when (this) {
     ThemeMode.SYSTEM, ThemeMode.LIGHT, ThemeMode.DARK -> null
+    ThemeMode.DRACULA -> palette(
+        dark = true, background = Color(0xFF282A36), raised = Color(0xFF44475A),
+        text = Color(0xFFF8F8F2), detail = Color(0xFFF8F8F2),
+        blue = Color(0xFF8BE9FD), red = Color(0xFFFF5555),
+        aqua = Color(0xFFBD93F9), gold = Color(0xFFF1FA8C), cursorAlpha = .23f
+    )
+    ThemeMode.NORD -> palette(
+        dark = true, background = Color(0xFF2E3440), raised = Color(0xFF3B4252),
+        text = Color(0xFFECEFF4), detail = Color(0xFFD8DEE9),
+        blue = Color(0xFF81A1C1), red = Color(0xFFBF616A),
+        aqua = Color(0xFF88C0D0), gold = Color(0xFFEBCB8B), cursorAlpha = .26f
+    )
     ThemeMode.EVERFOREST_LIGHT -> palette(
         dark = false, background = Color(0xFFFDF6E3), raised = Color(0xFFF4F0D9),
         text = Color(0xFF5C6A72).shade(.5f), detail = Color(0xFF5C6A72).shade(),

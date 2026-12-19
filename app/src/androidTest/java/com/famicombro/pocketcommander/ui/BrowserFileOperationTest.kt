@@ -159,6 +159,7 @@ class BrowserFileOperationTest {
         compose.onNodeWithText(resources.getString(R.string.appearance_title)).performClick()
         compose.onNodeWithText(resources.getString(R.string.panel_rounding)).assertExists()
         compose.onNodeWithText(resources.getString(R.string.theme_title)).performClick()
+        compose.onNodeWithText(resources.getString(R.string.theme_standard)).performClick()
         val before = compose.runOnIdle { browser.state.value }
         compose.onNodeWithText(resources.getString(R.string.theme_system)).assertIsSelected()
         compose.onNodeWithText(resources.getString(R.string.theme_dark)).performClick()
@@ -174,6 +175,46 @@ class BrowserFileOperationTest {
             assertEquals(ThemeMode.LIGHT, browser.themeMode.value)
             assertSame(before, browser.state.value)
         }
+    }
+
+    @Test
+    fun themeCategoriesRestoreActiveCursorAndOpenOfflineCredits() {
+        showBrowser()
+        val resources = requireNotNull(AppLanguageSettings.resources)
+        fun row(id: Int) = compose.onNodeWithText(resources.getString(id))
+        fun back() = press(KeyEvent.KEYCODE_BUTTON_B)
+        fun accept() = press(KeyEvent.KEYCODE_BUTTON_A)
+        compose.onNodeWithContentDescription(resources.getString(R.string.browser_settings)).performClick()
+        row(R.string.appearance_title).performClick()
+        row(R.string.theme_title).performClick()
+        row(R.string.theme_lights).performClick()
+        accept()
+        row(R.string.theme_solarized_light).assertIsSelected()
+        back()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        accept()
+        accept()
+        row(R.string.family_dracula).assertIsSelected()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        accept()
+        row(R.string.family_nord).assertIsSelected()
+        back()
+        back()
+        row(R.string.family_nord).assertExists()
+        accept()
+        accept()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        accept()
+        row(R.string.family_dracula).assertIsSelected()
+        back()
+        back()
+        back()
+        row(R.string.theme_credits).performScrollTo().performClick()
+        row(R.string.theme_mit).performClick()
+        compose.onNodeWithText("Copyright (c) 2011 Ethan Schoonover", substring = true).assertExists()
+        back()
+        row(R.string.theme_apache).performClick()
+        compose.onNodeWithText("Version 2.0, January 2004", substring = true).assertExists()
     }
 
     @Test

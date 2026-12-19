@@ -13,8 +13,14 @@ Copyright (c) 2019 sainnhe
 One Light and One Dark - https://github.com/navarasu/onedark.nvim/tree/b011f0eb58f2ffb2d84dc10017e28f3adf6db5a3
 Copyright (c) 2021 Navarasu
 
+Dracula - https://github.com/dracula/dracula-theme/tree/f7dd2bb6a8a35637a398e8a8a3a0bab5174aa18d
+Copyright (c) 2023 Dracula Theme
+
+Nord - https://github.com/nordtheme/nord/tree/1cef71605416a222e57225b544540ce0fcec18d4
+Copyright (c) 2016-present Sven Greb <development@svengreb.de> (https://www.svengreb.de)
+
 The following MIT/X11 license applies to Solarized, Gruvbox, Catppuccin,
-Everforest and One.
+Everforest, One, Dracula and Nord.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
