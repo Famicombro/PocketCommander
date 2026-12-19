@@ -70,6 +70,41 @@ class FileOperationServiceTest {
         }
     }
 
+    @Test
+    fun directFileSelectionPublishesCombinedProgressAndPreservesSources() = runBlocking {
+        val path = Files.createTempDirectory(context.filesDir.toPath(), "parallel-selection-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val operations = BrowserOperations(context)
+        val source = File(path, "source").apply { mkdir() }
+        val target = File(path, "target").apply { mkdir() }
+        val data = List(12) { index -> ByteArray(128 * 1024) { index.toByte() } }
+        val items = data.mapIndexed { index, bytes ->
+            val file = File(source, "$index.bin").apply { writeBytes(bytes) }
+            OperationSource(BrowserLocation.Private(listOf(path.name, source.name)),
+                FileItem(LocalResource(file.canonicalPath, file.name, false, null, file.length(), null)))
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { activity ->
+                activity.onActivity {
+                    operations.execute(scope, OperationStorage(context), items,
+                        BrowserLocation.Private(listOf(path.name, target.name)), refresh = {})
+                }
+                await { operations.notice != null && ForegroundFileOperations.active.value == null }
+                val progress = operations.progress.value
+                assertEquals(100, progress.percent)
+                assertEquals(data.size.toLong(), progress.files)
+                assertEquals(data.sumOf { it.size.toLong() }, progress.bytes)
+                data.forEachIndexed { index, bytes ->
+                    assertArrayEquals(bytes, File(source, "$index.bin").readBytes())
+                    assertArrayEquals(bytes, File(target, "$index.bin").readBytes())
+                }
+            }
+        } finally {
+            scope.cancel()
+            await { ForegroundFileOperations.active.value == null }
+            path.deleteRecursively()
+        }
+    }
     private suspend fun withConflictingMove(test: suspend (ActivityScenario<MainActivity>, MoveFixture) -> Unit) {
         val path = Files.createTempDirectory(context.filesDir.toPath(), "background-move-").toFile()
         val fixture = MoveFixture(context, path)

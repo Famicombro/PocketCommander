@@ -27,6 +27,138 @@ class FileOperationsTest {
     private fun node(root: Path, name: String) = LocalOperationNode(root, root.resolve(name))
 
     @Test
+    fun parallelSelectionStopsForNewConflictAfterJoiningWorkers() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val destination = Files.createDirectory(root.resolve("destination"))
+        Files.write(root.resolve("first"), byteArrayOf(1))
+        Files.write(root.resolve("second"), byteArrayOf(2))
+        val completed = mutableListOf<Int>()
+        val observer = object : OperationObserver {
+            override fun copyingStarted(files: Long, bytes: Long?) {
+                Files.write(destination.resolve("second"), byteArrayOf(3))
+            }
+            override fun fileStarted(name: String) {}
+            override fun bytesProcessed(count: Long) {}
+            override fun fileProcessed() {}
+        }
+        val handled = FileOperations().copyDirectFiles(listOf(node(root, "first"), node(root, "second")),
+            node(root, "destination"), observer) { completed.add(it) }
+        assertFalse(handled)
+        assertEquals(listOf(0), completed)
+        assertArrayEquals(byteArrayOf(1), Files.readAllBytes(destination.resolve("first")))
+        assertArrayEquals(byteArrayOf(3), Files.readAllBytes(destination.resolve("second")))
+        assertArrayEquals(byteArrayOf(2), Files.readAllBytes(root.resolve("second")))
+    }
+    @Test
+    fun parallelSelectionStopsOnLostAccessAndCleansOnlyIncompleteTargets() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val destination = Files.createDirectory(root.resolve("destination"))
+        Files.write(destination.resolve("unrelated"), byteArrayOf(99))
+        val started = java.util.concurrent.atomic.AtomicInteger()
+        val lost = java.util.concurrent.atomic.AtomicBoolean()
+        val sources = List(12) { index ->
+            val path = Files.write(root.resolve("$index.bin"), ByteArray(512 * 1024) { index.toByte() })
+            LocalOperationNode(root, path, access = {
+                if (started.get() >= 2 && lost.compareAndSet(false, true)) throw VolumeUnavailableException()
+            })
+        }
+        val completed = mutableSetOf<Int>()
+        val observer = object : OperationObserver {
+            override fun fileStarted(name: String) { started.incrementAndGet() }
+            override fun bytesProcessed(count: Long) {}
+            override fun fileProcessed() {}
+        }
+        val error = runCatching {
+            FileOperations().copyDirectFiles(sources, node(root, "destination"), observer) { completed.add(it) }
+        }.exceptionOrNull()
+        assertTrue(lost.get())
+        assertTrue(error is VolumeUnavailableException)
+        assertArrayEquals(byteArrayOf(99), Files.readAllBytes(destination.resolve("unrelated")))
+        for (index in sources.indices) {
+            val original = Files.readAllBytes(root.resolve("$index.bin"))
+            assertEquals(512 * 1024, original.size)
+            val copied = destination.resolve("$index.bin")
+            if (index in completed) assertArrayEquals(original, Files.readAllBytes(copied))
+            else assertFalse(Files.exists(copied))
+        }
+    }
+    @Test
+    fun parallelDirectTreeCountsEachFileAndByteOnce() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val source = Files.createDirectory(root.resolve("source"))
+        val nested = Files.createDirectory(source.resolve("nested"))
+        val destination = Files.createDirectory(root.resolve("destination"))
+        repeat(24) { Files.write((if (it % 2 == 0) source else nested).resolve("$it.bin"), ByteArray(150_000) { it.toByte() }) }
+        var bytes = 0L
+        var files = 0
+        val observer = object : OperationObserver {
+            override fun fileStarted(name: String) {}
+            override fun bytesProcessed(count: Long) { bytes += count }
+            override fun fileProcessed() { files++ }
+        }
+        FileOperations().copy(node(root, "source"), node(root, "destination"), observer = observer)
+        assertEquals(24, files)
+        assertEquals(24 * 150_000L, bytes)
+        repeat(24) {
+            val relative = if (it % 2 == 0) "$it.bin" else "nested/$it.bin"
+            assertArrayEquals(Files.readAllBytes(source.resolve(relative)), Files.readAllBytes(destination.resolve("source/$relative")))
+        }
+    }
+
+    @Test
+    fun parallelSelectionConflictFallsBackBeforeCreatingAnything() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val destination = Files.createDirectory(root.resolve("destination"))
+        Files.write(root.resolve("first"), byteArrayOf(1))
+        Files.write(root.resolve("second"), byteArrayOf(2))
+        Files.write(destination.resolve("second"), byteArrayOf(3))
+        val observer = object : OperationObserver {
+            override fun fileStarted(name: String) {}
+            override fun bytesProcessed(count: Long) {}
+            override fun fileProcessed() {}
+        }
+        val handled = FileOperations().copyDirectFiles(listOf(node(root, "first"), node(root, "second")),
+            node(root, "destination"), observer) { fail("Unexpected completion") }
+        assertFalse(handled)
+        assertFalse(Files.exists(destination.resolve("first")))
+        assertArrayEquals(byteArrayOf(3), Files.readAllBytes(destination.resolve("second")))
+    }
+
+    @Test
+    fun parallelSelectionCancellationRetainsCompletedFilesAndNeverDeletesSources() = runBlocking {
+        val root = temporary.root.toPath().toRealPath()
+        val destination = Files.createDirectory(root.resolve("destination"))
+        val sources = List(12) { index ->
+            Files.write(root.resolve("$index.bin"), ByteArray(512 * 1024) { index.toByte() })
+            node(root, "$index.bin")
+        }
+        val completed = mutableSetOf<Int>()
+        coroutineScope {
+            val job = launch {
+                val operation = currentCoroutineContext().job
+                val observer = object : OperationObserver {
+                    override fun fileStarted(name: String) {}
+                    override fun bytesProcessed(count: Long) {}
+                    override fun fileProcessed() {}
+                }
+                FileOperations().copyDirectFiles(sources, node(root, "destination"), observer) {
+                    completed.add(it)
+                    operation.cancel()
+                }
+            }
+            job.join()
+            assertTrue(job.isCancelled)
+        }
+        assertTrue(completed.isNotEmpty())
+        for (index in sources.indices) {
+            val original = Files.readAllBytes(root.resolve("$index.bin"))
+            assertEquals(512 * 1024, original.size)
+            val copied = destination.resolve("$index.bin")
+            if (index in completed) assertArrayEquals(original, Files.readAllBytes(copied))
+            else assertFalse(Files.exists(copied))
+        }
+    }
+    @Test
     fun standardCopyReadsOnceAndMoveStillVerifiesBothFiles() = runBlocking {
         val root = temporary.root.toPath().toRealPath()
         Files.createDirectory(root.resolve("dest"))

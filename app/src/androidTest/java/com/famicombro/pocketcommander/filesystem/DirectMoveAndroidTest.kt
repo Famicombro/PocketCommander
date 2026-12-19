@@ -77,6 +77,66 @@ class DirectMoveAndroidTest {
         }
     }
 
+    @Test
+    fun parallelCopyOnAndroidPreservesTreeAndAggregatesProgress() = runBlocking {
+        withTree { root ->
+            val source = Files.createDirectory(root.resolve("source"))
+            val destination = Files.createDirectory(root.resolve("destination"))
+            repeat(40) { Files.write(source.resolve("$it.bin"), ByteArray(96 * 1024) { it.toByte() }) }
+            val workers = java.util.concurrent.ConcurrentHashMap.newKeySet<Thread>()
+            val reading = java.util.concurrent.CountDownLatch(2)
+            val entered = java.util.concurrent.ConcurrentHashMap.newKeySet<Thread>()
+            var bytes = 0L
+            var files = 0
+            val observer = object : OperationObserver {
+                override fun fileStarted(name: String) { workers.add(Thread.currentThread()) }
+                override fun bytesProcessed(count: Long) { bytes += count }
+                override fun fileProcessed() { files++ }
+            }
+            val sourceNode = LocalOperationNode(root, source, access = {
+                val thread = Thread.currentThread()
+                if (thread in workers && entered.add(thread) && reading.count > 0) {
+                    reading.countDown()
+                    assertTrue("Two workers must overlap", reading.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                }
+            })
+            FileOperations().copy(sourceNode, LocalOperationNode(root, destination), observer = observer)
+            assertEquals(0L, reading.count)
+            assertEquals(40, files)
+            assertEquals(40L * 96 * 1024, bytes)
+            repeat(40) { assertArrayEquals(Files.readAllBytes(source.resolve("$it.bin")), Files.readAllBytes(destination.resolve("source/$it.bin"))) }
+        }
+    }
+    @Test
+    fun parallelSelectionRejectsInsufficientSpaceBeforeWriting() = runBlocking {
+        val secondary = context.getExternalFilesDirs(null).drop(1).firstOrNull { it != null }
+        assumeTrue(secondary != null)
+        val destination = Files.createTempDirectory(requireNotNull(secondary).canonicalFile.toPath(), "direct-space-").toRealPath()
+        try {
+            withTree { root ->
+                val free = destination.toFile().usableSpace
+                assumeTrue(free in 1..(1024L * 1024 * 1024))
+                val sources = List(2) { index ->
+                    val path = root.resolve("large-$index")
+                    java.io.RandomAccessFile(path.toFile(), "rw").use { it.setLength(free / 2 + 1024 * 1024) }
+                    LocalOperationNode(root, path, appPrivate = true)
+                }
+                val observer = object : OperationObserver {
+                    override fun fileStarted(name: String) { fail("Must reject before copying") }
+                    override fun bytesProcessed(count: Long) { fail("Must reject before writing") }
+                    override fun fileProcessed() {}
+                }
+                val error = runCatching {
+                    FileOperations().copyDirectFiles(sources, LocalOperationNode(destination, destination, volumeId = "secondary"), observer) {}
+                }.exceptionOrNull()
+                assertTrue(error is java.io.IOException)
+                assertEquals(0, destination.toFile().list().orEmpty().size)
+                sources.forEach { assertEquals(free / 2 + 1024 * 1024, Files.size(it.path)) }
+            }
+        } finally {
+            destination.toFile().deleteRecursively()
+        }
+    }
     private inline fun withTree(test: (Path) -> Unit) {
         val root = Files.createTempDirectory(context.cacheDir.canonicalFile.toPath(), "direct-move-")
         try {

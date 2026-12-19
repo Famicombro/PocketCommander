@@ -658,4 +658,5 @@
     <string name="file_operation_finishing">Завершение операции…</string>
     <string name="file_operation_cancel">Отменить операцию</string>
     <string name="file_operation_service_unavailable">Android не запустил сервис файловых операций. Повторите попытку в открытом приложении.</string>
+    <string name="pc_copy_files_retained">Сохранено завершённых файлов из незавершённых папок: %1$d</string>
 </resources>

@@ -658,4 +658,5 @@
     <string name="file_operation_finishing">Finishing operation…</string>
     <string name="file_operation_cancel">Cancel operation</string>
     <string name="file_operation_service_unavailable">Android did not start the file operation service. Try again with the app open.</string>
+    <string name="pc_copy_files_retained">Completed files retained from incomplete folders: %1$d</string>
 </resources>

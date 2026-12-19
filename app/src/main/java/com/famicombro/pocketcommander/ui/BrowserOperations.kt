@@ -21,6 +21,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.famicombro.pocketcommander.filesystem.ConflictChoice
 import com.famicombro.pocketcommander.filesystem.FileOperations
+import com.famicombro.pocketcommander.filesystem.LocalOperationNode
 import com.famicombro.pocketcommander.filesystem.FailureEvent
 import com.famicombro.pocketcommander.filesystem.logOperationFailure
 import com.famicombro.pocketcommander.filesystem.OperationFailure
@@ -553,7 +554,44 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                     reporter.begin(if (delete) ProgressStage.DELETE_PREPARING else ProgressStage.WORK, totalsFor(items),
                         countBased = delete, aggregateCopies = !move && !delete)
                 }
-                items.forEach { item ->
+                val directDestination = destination is BrowserLocation.Private || destination is BrowserLocation.Shared
+                // Temporary comparison switch, read once per operation on the IO dispatcher.
+                val parallelDirect = !move && !delete && directDestination && withContext(Dispatchers.IO) {
+                    foregroundContext?.getExternalFilesDir(null)?.resolve("018c-sequential")?.isFile != true
+                }
+                var batchHandled = false
+                if (parallelDirect && items.size > 1 && items.all {
+                        !it.item.isDirectory && (it.parent is BrowserLocation.Private || it.parent is BrowserLocation.Shared)
+                    }) {
+                    try {
+                        reporter.preparing()
+                        batchHandled = withContext(Dispatchers.IO) {
+                            val target: LocalOperationNode
+                            val sources: List<LocalOperationNode>
+                            try {
+                                target = storage.copyDestination(requireNotNull(destination), writeToken) as? LocalOperationNode
+                                    ?: return@withContext false
+                                sources = items.map {
+                                    val source = storage.source(it) as? LocalOperationNode ?: return@withContext false
+                                    if (storage.checkTransfer(source, target, destination)) return@withContext false
+                                    source
+                                }
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (_: Exception) {
+                                return@withContext false
+                            }
+                            engine.copyDirectFiles(sources, target, reporter) { completed.add(items[it]) }
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        batchHandled = true
+                        firstFailure = error
+                        items.filterNot(completed::contains).forEach { failures += OperationFailure(it.item.name, describe(error)) }
+                    }
+                }
+                if (!batchHandled) items.filterNot(completed::contains).forEach { item ->
                     reporter.fileStarted(item.item.name)
                     try {
                         withContext(Dispatchers.IO) {
@@ -570,7 +608,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                                 try {
                                     val sameParent = storage.checkTransfer(source, target, destination)
                                     val options = TransferOptions(move = move, sameParent = sameParent,
-                                        reportTreeTotals = reportTreeTotals)
+                                        reportTreeTotals = reportTreeTotals, parallelDirect = parallelDirect)
                                     engine.copy(source, target, options,
                                         onCompleted = { completed.add(item) },
                                         onConflict = { details ->
@@ -623,6 +661,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                     else add(appText(Msg.pc_completed_of, completed.size, items.size))
                     if (skipped > 0) add(appText(Msg.pc_skipped, skipped))
                     if (mergedEntries > 0) add(appText(Msg.pc_items_processed_during_merge, mergedEntries))
+                    if (reporter.filesRetainedOnCancel() > 0) add(appText(Msg.pc_copy_files_retained, reporter.filesRetainedOnCancel()))
                     if (cancelled) add(appText(Msg.pc_operation_canceled_check_the_source_and))
                     if (foregroundFailed) add(appText(Msg.file_operation_service_unavailable))
                     failures.forEach { add("${it.item} — ${it.reason}") }

@@ -5,10 +5,14 @@ import com.famicombro.pocketcommander.appText
 import com.famicombro.pocketcommander.workerError
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -93,7 +97,8 @@ internal data class TransferOptions(
     val targetName: String? = null,
     val reportTreeTotals: Boolean = false,
     val verifyZipDestination: Boolean = true,
-    val keepCompletedOnCancel: Boolean = false
+    val keepCompletedOnCancel: Boolean = false,
+    val parallelDirect: Boolean = true
 )
 
 internal class FileOperations {
@@ -198,6 +203,91 @@ internal class FileOperations {
         copyEntry(snapshot, destination, transfer, onCompleted)
     }
 
+    /** Returns false when remaining entries require normal sequential conflict handling. */
+    suspend fun copyDirectFiles(
+        sources: List<LocalOperationNode>, destination: LocalOperationNode,
+        observer: OperationObserver, onCompleted: (Int) -> Unit
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (sources.size < 2 || !destination.address.isOrdinaryFileStorage()) return@withContext false
+        observer.preparing()
+        val names = HashSet<String>()
+        for (source in sources) {
+            currentCoroutineContext().ensureActive()
+            if (!source.address.isOrdinaryFileStorage() || source.isDirectory ||
+                !names.add(source.name.lowercase()) || destination.namedChild(source.name) != null)
+                return@withContext false
+            source.requireSeparate(destination)
+        }
+        val snapshots = sources.map { captureForOperation(it, null) }
+        if (snapshots.any { it.directory }) return@withContext false
+        val bytes = snapshots.fold(0L as Long?) { sum, entry ->
+            sum?.let { total -> entry.bytes?.takeIf { it <= Long.MAX_VALUE - total }?.plus(total) }
+        }
+        val folder = destination.path.toFile()
+        if (bytes != null && folder.totalSpace > 0 && bytes > folder.usableSpace)
+            throw IOException(appText(Msg.pc_not_enough_space))
+        val transfer = Transfer(TransferOptions(), null, { it.identity }, {}, { true }, observer, {})
+        val created = mutableListOf<OperationNode>()
+        val retained = RetainedFiles()
+        var conflictEncountered = false
+        observer.copyingStarted(snapshots.size.toLong(), bytes)
+        try {
+            coroutineScope {
+                data class Task(val index: Int, val target: OperationNode)
+                val tasks = Channel<Task>(2)
+                repeat(2) {
+                    launch {
+                        try {
+                            for (task in tasks) {
+                                val result = copyTree(snapshots[task.index], task.target, created, transfer, standardCopy = true)
+                                restoreModifiedTimes(result)
+                                retained.keep(task.target, emptyList())
+                                synchronized(transfer.callbackLock) { onCompleted(task.index) }
+                            }
+                        } catch (error: CancellationException) {
+                            this@coroutineScope.cancel(error)
+                            throw error
+                        }
+                    }
+                }
+                try {
+                    for ((index, entry) in snapshots.withIndex()) {
+                        currentCoroutineContext().ensureActive()
+                        val target = try {
+                            destination.create(entry.node.name, false)
+                        } catch (_: FileAlreadyExistsException) {
+                            conflictEncountered = true
+                            break
+                        }
+                        entry.node.requireSeparate(target)
+                        created.add(target)
+                        tasks.send(Task(index, target))
+                    }
+                } finally {
+                    tasks.close()
+                }
+            }
+            observer.finishing()
+        } catch (error: Exception) {
+            val incomplete = created.filterNot(retained.nodes::contains)
+            if (incomplete.isNotEmpty()) observer.cleanupStarted(incomplete.size)
+            for (node in incomplete.asReversed()) {
+                try {
+                    node.deleteEmpty()
+                } catch (failure: Exception) {
+                    if (failure !== error) error.addSuppressed(failure)
+                } finally {
+                    observer.cleanupStep()
+                }
+            }
+            if (error !is CancellationException && error.suppressed.isNotEmpty()) {
+                throw IOException(appText(Msg.pc_could_not_fully_remove_the_incomplete, workerError(error.message.orEmpty())), error)
+            }
+            throw error
+        }
+        !conflictEncountered
+    }
+
     private fun completeSystemMove(
         moved: OperationNode,
         onCompleted: (OperationNode) -> Unit,
@@ -216,7 +306,9 @@ internal class FileOperations {
         val canReplaceTarget: (OperationNode) -> Boolean,
         val observer: OperationObserver?,
         val onBytes: (Int) -> Unit
-    )
+    ) {
+        val callbackLock = Any()
+    }
 
     private data class MergeBranch(
         val sourceDirectories: Set<Any>,
@@ -240,8 +332,10 @@ internal class FileOperations {
         val name = options.targetName.takeIf { branch == null } ?: source.name
         val isDirectory = source.isDirectory
         var replace: SafeReplacement? = null
+        var newName = true
         val target = when {
             branch == null && options.sameParent -> {
+                newName = false
                 if (onConflict == null) throw FileAlreadyExistsException(name)
                 val item = conflictItem(source, snapshot)
                 when (onConflict(TransferConflict(item, item, canReplace = false, sameObject = true))) {
@@ -254,6 +348,7 @@ internal class FileOperations {
             else -> try {
                 destination.create(name, isDirectory)
             } catch (error: FileAlreadyExistsException) {
+                newName = false
                 if (onConflict == null) throw error
                 val existing = destination.namedChild(name) ?: throw error
                 val merge = if (isDirectory && existing.isDirectory) {
@@ -300,7 +395,10 @@ internal class FileOperations {
         // Never register a possible alias of the original for rollback.
         source.requireSeparate(target)
         val created = mutableListOf(target)
-        val retained = if (options.keepCompletedOnCancel && !move && replace == null) RetainedFiles() else null
+        val parallel = options.parallelDirect && !move && newName && branch == null &&
+            snapshot.fileCount > 1 && source is LocalOperationNode && target is LocalOperationNode &&
+            source.address.isOrdinaryFileStorage() && target.address.isOrdinaryFileStorage()
+        val retained = if (parallel || options.keepCompletedOnCancel && !move && replace == null) RetainedFiles() else null
         val verifySingleSourceBeforeRemoval = move && !snapshot.directory && replace == null
         var timestampsSkipped: Int
         var completedNode: OperationNode = target
@@ -322,7 +420,9 @@ internal class FileOperations {
                 (move || !immutableZip || options.verifyZipDestination || replace != null)
             val verifyAsWritten = immutableZip && verifyContents && retained != null
             transfer.observer?.copyingStarted(snapshot.fileCount, snapshot.bytes)
-            val result = copyTree(snapshot, target, created, transfer,
+            val result = if (parallel) {
+                copyDirectTree(snapshot, target, created, transfer, requireNotNull(retained))
+            } else copyTree(snapshot, target, created, transfer,
                 retained.takeIf { !verifyContents || verifyAsWritten }, verifyAsWritten, standardCopy)
             // Verify source and destination structure before committing a copy.
             if (!verifyContents || verifyAsWritten) transfer.observer?.finishing()
@@ -352,7 +452,7 @@ internal class FileOperations {
                 completedNode = plan.commit(target)
             }
         } catch (error: Exception) {
-            val keep = if (error is CancellationException && retained != null) {
+            val keep = if ((parallel || error is CancellationException) && retained != null) {
                 transfer.observer?.filesKeptOnCancel(retained.fileCount)
                 retained.nodes
             } else null
@@ -465,7 +565,7 @@ internal class FileOperations {
         val node: OperationNode,
         val children: List<Tree>,
         var digest: ByteArray? = null,
-        val originalModified: Long? = null,
+        var originalModified: Long? = null,
         val directory: Boolean = false,
         val fileCount: Long = 1,
         val bytes: Long? = null
@@ -512,11 +612,62 @@ internal class FileOperations {
         val parents = ArrayDeque<OperationNode>()
         var fileCount = 0
             private set
+        @Synchronized fun keep(file: OperationNode, ancestors: List<OperationNode>) {
+            if (nodes.add(file)) fileCount++
+            nodes.addAll(ancestors)
+        }
         fun keep(file: OperationNode) {
             if (nodes.add(file)) fileCount++
             for (index in parents.lastIndex downTo 0) {
                 if (!nodes.add(parents[index])) break
             }
+        }
+    }
+
+    // The producer owns namespace mutations; two workers consume a bounded queue of leaves.
+    private suspend fun copyDirectTree(
+        tree: Tree, target: OperationNode, created: MutableList<OperationNode>,
+        transfer: Transfer, retained: RetainedFiles
+    ): Tree = coroutineScope {
+        data class Leaf(val source: Tree, val result: Tree, val parents: List<OperationNode>)
+        val leaves = Channel<Leaf>(2)
+        repeat(2) {
+            launch {
+                try {
+                    for (leaf in leaves) {
+                        val result = copyTree(leaf.source, leaf.result.node, created, transfer, standardCopy = true)
+                        leaf.result.originalModified = result.originalModified
+                        retained.keep(result.node, leaf.parents)
+                    }
+                } catch (error: CancellationException) {
+                    this@coroutineScope.cancel(error)
+                    throw error
+                }
+            }
+        }
+        suspend fun prepare(entry: Tree, output: OperationNode, parents: List<OperationNode>): Tree {
+            currentCoroutineContext().ensureActive()
+            if (!entry.directory) {
+                val result = Tree(output, emptyList())
+                leaves.send(Leaf(entry, result, parents))
+                return result
+            }
+            val info = entry.node.propertyInfo()
+            if (!info.directory) throw IOException(appText(Msg.pc_folder_contents_changed))
+            val ancestors = parents + output
+            val children = entry.children.map { child ->
+                currentCoroutineContext().ensureActive()
+                val createdChild = output.create(child.node.name, child.directory)
+                child.node.requireSeparate(createdChild)
+                created.add(createdChild)
+                prepare(child, createdChild, ancestors)
+            }
+            return Tree(output, children, originalModified = info.modified, directory = true)
+        }
+        try {
+            prepare(tree, target, emptyList())
+        } finally {
+            leaves.close()
         }
     }
 
@@ -533,6 +684,8 @@ internal class FileOperations {
         val source = tree.node
         val attributes = if (standardCopy) source.propertyInfo() else (source as? LocalOperationNode)?.propertyInfo()
         val modified = if (attributes != null) attributes.modified else optionalTimestamp { source.lastModified }
+        if (standardCopy && attributes?.directory != tree.directory)
+            throw IOException(appText(Msg.pc_folder_contents_changed))
         if (attributes?.directory ?: source.isDirectory) {
             retained?.parents?.addLast(target)
             try {
@@ -547,7 +700,7 @@ internal class FileOperations {
                 retained?.parents?.removeLast()
             }
         }
-        transfer.observer?.fileStarted(source.name)
+        synchronized(transfer.callbackLock) { transfer.observer?.fileStarted(source.name) }
         // A su pipe serves one request at a time. Drain it before sending write frames.
         val hash = if (standardCopy) null else MessageDigest.getInstance("SHA-256")
         val stream = if (source is AdbNode && source.mode == ReadMode.SU &&
@@ -556,11 +709,13 @@ internal class FileOperations {
             target.openSnapshot(source) { job.ensureActive() }
         } else source.openRead()
         val copied = stream.use { input ->
-            transfer.observer?.sourceReadStarted()
+            synchronized(transfer.callbackLock) { transfer.observer?.sourceReadStarted() }
             target.openWrite().use { output ->
                 transferBytes(input, output, hash) { count ->
-                    transfer.onBytes(count)
-                    transfer.observer?.bytesProcessed(count.toLong())
+                    synchronized(transfer.callbackLock) {
+                        transfer.onBytes(count)
+                        transfer.observer?.bytesProcessed(count.toLong())
+                    }
                 }
             }
         }
@@ -578,13 +733,13 @@ internal class FileOperations {
             throw IOException(appText(Msg.pc_copy_size_mismatch))
         val sum = hash?.digest()
         tree.digest = sum
-        transfer.observer?.fileWritten()
+        synchronized(transfer.callbackLock) { transfer.observer?.fileWritten() }
         val result = Tree(target, emptyList(), sum, modified)
         if (verifyAsWritten) {
             transfer.observer?.verificationStarted()
             verify(result, transfer.observer, retained = retained)
         } else retained?.keep(target)
-        if (standardCopy) transfer.observer?.fileProcessed()
+        if (standardCopy) synchronized(transfer.callbackLock) { transfer.observer?.fileProcessed() }
         return result
     }
 
