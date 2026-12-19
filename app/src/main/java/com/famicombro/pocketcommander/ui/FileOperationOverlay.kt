@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import com.famicombro.pocketcommander.R.string as Msg
 import com.famicombro.pocketcommander.appText
 
@@ -237,7 +239,7 @@ internal fun ConfirmationContent(
             if (interactive && revealFocused) (if (confirmFocused) confirm else cancel).bringIntoView()
         }
         val indicators = rememberPocketCursorGroup(confirmFocused, listOf(true, false))
-        Column(Modifier.pocketCursorGroup(indicators, MaterialTheme.colorScheme.secondaryContainer)) {
+        Column(Modifier.pocketCursorGroup(indicators, pocketColors.cursor)) {
             OperationButton(confirmLabel, confirmFocused,
                 Modifier.pocketCursorTarget(indicators, true)
                     .then(if (revealFocused) Modifier.bringIntoViewRequester(confirm) else Modifier),
@@ -316,15 +318,15 @@ private fun OperationButton(label: String, focused: Boolean, modifier: Modifier 
     showBackground: Boolean = true, action: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val interactive = LocalPocketInteractive.current
-    val button = modifier.fillMaxWidth().pocketCursor(focused && showBackground, scheme.secondaryContainer)
+    val button = modifier.fillMaxWidth().pocketCursor(focused && showBackground, pocketColors.cursor)
     if (interactive) {
         TextButton(onClick = action, modifier = button,
             colors = ButtonDefaults.textButtonColors(
-                contentColor = if (focused) scheme.onSecondaryContainer else scheme.primary
+                contentColor = if (focused) pocketColors.onCursor else scheme.primary
             )) { Text(label) }
     } else {
         Box(button.heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
-            Text(label, color = if (focused) scheme.onSecondaryContainer else scheme.primary,
+            Text(label, color = if (focused) pocketColors.onCursor else scheme.primary,
                 style = MaterialTheme.typography.labelLarge)
         }
     }

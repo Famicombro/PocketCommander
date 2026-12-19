@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.ui.res.painterResource
@@ -70,8 +72,9 @@ import kotlinx.coroutines.flow.first
 internal val PanelId.shortName: Int
     get() = if (this == PanelId.FIRST) R.string.panel_blue else R.string.panel_red
 
+@Composable
 internal fun panelColor(id: PanelId): Color =
-    if (id == PanelId.FIRST) Color(0xFF2979D1) else Color(0xFFD7474D)
+    if (id == PanelId.FIRST) pocketColors.firstPanel else pocketColors.secondPanel
 
 @Composable
 internal fun FilePanel(
@@ -269,7 +272,7 @@ internal fun FilePanel(
                     state = listState,
                     modifier = Modifier
                         .clipToBounds()
-                        .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer)
+                        .pocketEdge(navigation, pocketColors.cursor)
                 ) {
                     itemsIndexed(entries, key = { _, entry -> entry.id }, contentType = { _, entry -> entry::class }) { rowIndex, entry ->
                         when (entry) {
@@ -285,7 +288,7 @@ internal fun FilePanel(
                                     if (entry.groupStart) {
                                         if (entry != entries.firstOrNull()) HorizontalDivider(
                                             modifier = Modifier.padding(top = 8.dp),
-                                            color = MaterialTheme.colorScheme.outlineVariant
+                                            color = pocketColors.divider
                                         )
                                         Text(stringResource(entry.entry.group.title),
                                             Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -483,7 +486,7 @@ private fun BrowserRow(
                 if (directory) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
             if (details != null) {
                 Text(details, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = pocketColors.secondaryText,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -495,7 +498,7 @@ internal fun FileNameText(
     title: String, extension: String?, marquee: Boolean, style: androidx.compose.ui.text.TextStyle,
     modifier: Modifier = Modifier
 ) {
-    val accent = MaterialTheme.colorScheme.primary
+    val accent = pocketColors.extension
     val pinned = extension != null && extension.length <= 8
     val name = remember(title, extension, accent) {
         buildAnnotatedString {
@@ -521,7 +524,7 @@ internal fun FileNameText(
 
 @Composable
 internal fun EntryIcon(directory: Boolean, selected: Boolean) {
-    val ink = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val ink = if (selected) pocketColors.selection else pocketColors.fileIcon
     Box(Modifier.size(20.dp).drawWithCache {
         val w = size.width
         val h = size.height

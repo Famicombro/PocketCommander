@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
@@ -248,7 +250,7 @@ private fun SetupFeedback(signal: SetupSignal, indicator: String, heading: Strin
     val scheme = MaterialTheme.colorScheme
     val (background, foreground) = when (signal) {
         SetupSignal.WAITING -> scheme.surfaceVariant to scheme.onSurfaceVariant
-        SetupSignal.DETECTED -> Color(0xFFD9F4DF) to Color(0xFF175A34)
+        SetupSignal.DETECTED -> pocketColors.detectedBackground to pocketColors.detectedText
         SetupSignal.CONFLICT -> scheme.errorContainer to scheme.onErrorContainer
     }
     Surface(
@@ -281,7 +283,7 @@ private fun SetupLayout(
 ) {
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)
         .pocketEnter(PocketMotion.Screen)
-        .pocketCursorGroup(indicators, MaterialTheme.colorScheme.secondaryContainer)) {
+        .pocketCursorGroup(indicators, pocketColors.cursor)) {
         val fontScale = LocalDensity.current.fontScale
         val compact = maxHeight < (350 * fontScale).dp || maxWidth < 360.dp
         val scrollWholeScreen = maxHeight < (275 * fontScale).dp
@@ -325,7 +327,7 @@ private fun SetupAction(button: SetupButton, focused: Boolean, modifier: Modifie
         enabled = button.enabled,
         modifier = modifier.bringIntoViewRequester(requester),
         colors = if (focused) ButtonDefaults.textButtonColors(
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            contentColor = pocketColors.onCursor
         ) else ButtonDefaults.textButtonColors()
     ) {
         Text(button.label)

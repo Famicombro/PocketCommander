@@ -43,6 +43,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.famicombro.pocketcommander.AppLanguage
 import com.famicombro.pocketcommander.AppLanguageSettings
+import com.famicombro.pocketcommander.ui.theme.ThemeMode
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.FileSystemService
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
@@ -76,6 +77,33 @@ class BrowserFileOperationTest {
         previousLanguage?.let { language ->
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             instrumentation.runOnMainSync { AppLanguageSettings.select(instrumentation.targetContext, language) }
+        }
+    }
+
+    @Test
+    fun appearanceMenuKeepsCurrentPageAndPanelStateWhenThemeChanges() {
+        showBrowser()
+        press(KeyEvent.KEYCODE_BUTTON_Y)
+        val resources = requireNotNull(AppLanguageSettings.resources)
+        compose.onNodeWithContentDescription(resources.getString(R.string.browser_settings)).performClick()
+        waitForText(resources.getString(R.string.appearance_title))
+        compose.onNodeWithText(resources.getString(R.string.appearance_title)).performClick()
+        compose.onNodeWithText(resources.getString(R.string.panel_rounding)).assertExists()
+        compose.onNodeWithText(resources.getString(R.string.theme_title)).performClick()
+        val before = compose.runOnIdle { browser.state.value }
+        compose.onNodeWithText(resources.getString(R.string.theme_system)).assertIsSelected()
+        compose.onNodeWithText(resources.getString(R.string.theme_dark)).performClick()
+        compose.onNodeWithText(resources.getString(R.string.theme_dark)).assertIsSelected()
+        compose.runOnIdle {
+            assertEquals(ThemeMode.DARK, browser.themeMode.value)
+            assertSame(before, browser.state.value)
+        }
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        compose.onNodeWithText(resources.getString(R.string.theme_light)).assertIsSelected()
+        compose.runOnIdle {
+            assertEquals(ThemeMode.LIGHT, browser.themeMode.value)
+            assertSame(before, browser.state.value)
         }
     }
 

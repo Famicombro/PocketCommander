@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -55,11 +57,11 @@ internal fun SearchScopeMenu(
                 style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = onCancel) { Text(stringResource(android.R.string.cancel)) }
         }
-        LazyColumn(Modifier.weight(1f).pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(list, sideGutter = 4.dp), state = list) {
+        LazyColumn(Modifier.weight(1f).pocketEdge(navigation, pocketColors.cursor).pocketScrollIndicator(list, sideGutter = 4.dp), state = list) {
             itemsIndexed(options, key = { _, option -> option.id }) { index, option ->
                 val enabled = option.roots.isNotEmpty()
                 val colors = MaterialTheme.colorScheme
-                val color = if (navigation.accepts(index)) colors.onSecondaryContainer else colors.onSurface
+                val color = if (navigation.accepts(index)) pocketColors.onCursor else colors.onSurface
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .clickable(enabled = enabled, role = Role.Button) { onChoose(option) }.padding(12.dp),

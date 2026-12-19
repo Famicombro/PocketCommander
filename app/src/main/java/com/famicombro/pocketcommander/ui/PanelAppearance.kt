@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -50,7 +52,7 @@ internal fun Modifier.filePanelOutline(
 ): Modifier {
     val appearance = LocalPanelAppearance.current
     val accent = panelColor(id)
-    val quiet = lerp(accent, MaterialTheme.colorScheme.outlineVariant, 0.2f).copy(alpha = 0.65f)
+    val quiet = lerp(accent, pocketColors.divider, 0.2f).copy(alpha = 0.65f)
     return drawWithContent {
         drawContent()
         val emphasis = if (dual) transition.panelEmphasis(id) else if (active) 1f else 0f
@@ -89,7 +91,7 @@ internal fun PanelRadiusRow(
                     .focusProperties { canFocus = false }
                     .semantics { contentDescription = label }
             )
-            val highlight = MaterialTheme.colorScheme.secondaryContainer
+            val highlight = pocketColors.cursor
             Box(Modifier.padding(start = 12.dp).size(width = 48.dp, height = 34.dp)
                 .panelOutline(panelColor(activePanel), 2.dp, appearance.outlineRadius / 2f),
                 contentAlignment = Alignment.Center) {

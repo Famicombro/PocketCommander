@@ -661,4 +661,9 @@
     <string name="file_operation_service_unavailable">Android did not start the file operation service. Try again with the app open.</string>
     <string name="pc_copy_files_retained">Completed files retained from incomplete folders: %1$d</string>
     <string name="pc_extracting_and_verifying">Extracting and verifying files</string>
+    <string name="appearance_title">Appearance</string>
+    <string name="theme_title">Theme</string>
+    <string name="theme_system">System theme</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
 </resources>

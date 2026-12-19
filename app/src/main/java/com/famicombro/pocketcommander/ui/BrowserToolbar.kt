@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,7 +83,7 @@ internal fun BrowserToolbar(
                             .semantics { contentDescription = label }
                             .pocketCursorTarget(indicators, if (id == PanelId.FIRST) ToolbarItem.FIRST else ToolbarItem.SECOND)
                             .padding(3.dp)
-                            .pocketCursor(selected, MaterialTheme.colorScheme.secondaryContainer)
+                            .pocketCursor(selected, pocketColors.cursor)
                             .pocketCursor(true, panelColor(id), stroke = if (selected) 2.dp else 1.dp)
                             .padding(horizontal = 4.dp),
                         contentAlignment = Alignment.Center
@@ -92,7 +94,7 @@ internal fun BrowserToolbar(
             }
         }
 
-        Column(Modifier.pocketCursorGroup(indicators, MaterialTheme.colorScheme.primary, stroke = 2.dp)) {
+        Column(Modifier.pocketCursorGroup(indicators, pocketColors.toolbarCursor, stroke = 2.dp)) {
             if (width >= targetWidth * toolbarActions.size + 96.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     actions(toolbarActions, Modifier.weight(1f))

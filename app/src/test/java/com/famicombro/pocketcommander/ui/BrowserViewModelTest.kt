@@ -1,6 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
+import com.famicombro.pocketcommander.ui.theme.ThemeMode
 import com.famicombro.pocketcommander.AppLanguage
 import com.famicombro.pocketcommander.LanguageSelection
 import com.famicombro.pocketcommander.filesystem.SharedVolume
@@ -22,6 +23,54 @@ class BrowserViewModelTest {
     private val second = PanelId.SECOND
     private val volume = SharedVolume(File("primary"), "Shared", false, true)
     private fun item(id: String) = FileItem(LocalResource(id, id, true, null, null, null))
+
+    @Test
+    fun themeChoicePreservesBothPanelsAndDoesNotReloadDirectories() = runBlocking {
+        val startup = object : BrowserStartup {
+            override var destination = StartupDestination.HOME
+            override var themeMode = ThemeMode.SYSTEM
+            override var panelAppearance = PanelAppearance(true, 12)
+            override fun lastDirectory(panel: PanelId): FavoriteTarget? = null
+            override fun rememberDirectory(panel: PanelId, target: FavoriteTarget) = Unit
+        }
+        var reads = 0
+        fun browser() = BrowserViewModel(
+            readDirectory = { reads++; Result.success(listOf(item("a"), item("b"))) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true },
+            testScope = this,
+            startup = startup
+        )
+        val model = browser()
+        val local = BrowserLocation.Private()
+        val saf = BrowserLocation.Saf("content://example/tree/test", "test")
+        model.navigate(first, local)
+        model.navigate(second, saf)
+        yield()
+        model.toggleSelection(first, PanelEntry.File(item("a")))
+        model.toggleSelection(second, PanelEntry.File(item("b")))
+        model.setCursor(first, "file:a")
+        model.setCursor(second, "file:b")
+        model.rememberPosition(first, local, model.state.value.first.request, ListPosition("file:a", 5))
+        model.rememberPosition(second, saf, model.state.value.second.request, ListPosition("file:b", 9))
+        val before = model.state.value
+        val readsBefore = reads
+        for (mode in ThemeMode.entries) {
+            model.setThemeMode(mode)
+            assertEquals(mode, model.themeMode.value)
+            assertEquals(mode, browser().themeMode.value)
+            assertSame(before, model.state.value)
+            assertEquals(PanelAppearance(true, 12), model.appearance.value)
+        }
+        assertEquals(readsBefore, reads)
+        assertEquals(ListPosition("file:a", 5), model.panelPosition(first, before.first))
+        assertEquals(ListPosition("file:b", 9), model.panelPosition(second, before.second))
+        assertFalse(ThemeMode.SYSTEM.isDark(false))
+        assertTrue(ThemeMode.SYSTEM.isDark(true))
+        assertFalse(ThemeMode.LIGHT.isDark(true))
+        assertTrue(ThemeMode.DARK.isDark(false))
+    }
 
     @Test
     fun launchPreferencesPersistAndTheFirstAccessPromptRunsOnce() = runBlocking {

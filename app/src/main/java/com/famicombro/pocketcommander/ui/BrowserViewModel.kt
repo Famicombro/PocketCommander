@@ -1,6 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
 import android.content.Context
+import com.famicombro.pocketcommander.ui.theme.ThemeMode
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -83,6 +84,14 @@ internal class BrowserViewModel(
             refresh(id)
         } else navigate(id, location)
         return true
+    }
+
+    private val mutableThemeMode = MutableStateFlow(startup?.themeMode ?: ThemeMode.SYSTEM)
+    val themeMode = mutableThemeMode.asStateFlow()
+
+    fun setThemeMode(mode: ThemeMode) {
+        startup?.themeMode = mode
+        mutableThemeMode.value = mode
     }
 
     private var savedAppearance = startup?.panelAppearance ?: PanelAppearance()

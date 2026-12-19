@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -71,7 +73,7 @@ internal fun FileSearchResults(
         if (!results.searching && results.matches.isEmpty() && results.visited > results.unreadable) {
             Text(stringResource(R.string.browser_search_empty))
         }
-        LazyColumn(Modifier.weight(1f).pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(list, sideGutter = 4.dp),
+        LazyColumn(Modifier.weight(1f).pocketEdge(navigation, pocketColors.cursor).pocketScrollIndicator(list, sideGutter = 4.dp),
             state = list, userScrollEnabled = !blocked) {
             itemsIndexed(results.matches, key = { _, match -> match.id }) { index, match ->
                 val focused by androidx.compose.runtime.remember(navigation, index) {
@@ -104,10 +106,10 @@ internal fun FileSearchResults(
                             ).padding(horizontal = 4.dp, vertical = 4.dp)
                         ) {
                             Text(match.item.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                color = if (focused) colors.onSecondaryContainer else colors.onSurface)
+                                color = if (focused) pocketColors.onCursor else colors.onSurface)
                             Text(locationLabel(match.parent), maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (focused) colors.onSecondaryContainer else colors.onSurfaceVariant)
+                                color = if (focused) pocketColors.onCursor else pocketColors.secondaryText)
                         }
                     }
                 }

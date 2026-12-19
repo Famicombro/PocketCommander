@@ -1,6 +1,12 @@
 package com.famicombro.pocketcommander.ui.theme
 
-import android.app.Activity
+import androidx.compose.material3.ColorScheme
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
+import com.famicombro.pocketcommander.R
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -10,6 +16,54 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
+
+internal enum class ThemeMode(val title: Int) {
+    SYSTEM(R.string.theme_system), LIGHT(R.string.theme_light), DARK(R.string.theme_dark);
+
+    fun isDark(systemDark: Boolean): Boolean = when (this) {
+        SYSTEM -> systemDark
+        LIGHT -> false
+        DARK -> true
+    }
+}
+
+internal val DefaultFirstPanel = Color(0xFF2979D1)
+internal val DefaultSecondPanel = Color(0xFFD7474D)
+
+@Immutable
+internal data class PocketColors(
+    val firstPanel: Color = DefaultFirstPanel,
+    val secondPanel: Color = DefaultSecondPanel,
+    val cursor: Color,
+    val onCursor: Color,
+    val toolbarCursor: Color,
+    val selection: Color,
+    val fileIcon: Color,
+    val extension: Color,
+    val secondaryText: Color,
+    val divider: Color,
+    val detectedBackground: Color = Color(0xFFD9F4DF),
+    val detectedText: Color = Color(0xFF175A34)
+) {
+    companion object {
+        fun from(scheme: ColorScheme) = PocketColors(
+            cursor = scheme.secondaryContainer,
+            onCursor = scheme.onSecondaryContainer,
+            toolbarCursor = scheme.primary,
+            selection = scheme.primary,
+            fileIcon = scheme.onSurfaceVariant,
+            extension = scheme.primary,
+            secondaryText = scheme.onSurfaceVariant,
+            divider = scheme.outlineVariant
+        )
+    }
+}
+
+private val LocalPocketColors = compositionLocalOf<PocketColors?> { null }
+internal val LocalThemeMode = compositionLocalOf { ThemeMode.SYSTEM }
+
+internal val pocketColors: PocketColors
+    @Composable get() = LocalPocketColors.current ?: PocketColors.from(MaterialTheme.colorScheme)
 
 private val DarkColorScheme = darkColorScheme(
     primary = Purple80,
@@ -34,8 +88,9 @@ private val LightColorScheme = lightColorScheme(
 )
 
 @Composable
-fun PocketCommanderTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+internal fun PocketCommanderTheme(
+    mode: ThemeMode = ThemeMode.SYSTEM,
+    darkTheme: Boolean = mode.isDark(isSystemInDarkTheme()),
     // Dynamic color is available on Android 12+
     dynamicColor: Boolean = true,
     content: @Composable () -> Unit
@@ -50,9 +105,8 @@ fun PocketCommanderTheme(
         else -> LightColorScheme
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content
-    )
+    val colors = remember(colorScheme) { PocketColors.from(colorScheme) }
+    CompositionLocalProvider(LocalPocketColors provides colors, LocalThemeMode provides mode) {
+        MaterialTheme(colorScheme = colorScheme, typography = Typography, content = content)
+    }
 }

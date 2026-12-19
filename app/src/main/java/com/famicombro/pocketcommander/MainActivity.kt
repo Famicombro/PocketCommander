@@ -47,6 +47,9 @@ import com.famicombro.pocketcommander.ui.LocalPocketRepeatDirection
 import com.famicombro.pocketcommander.ui.LocalPocketCursorAction
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.core.view.WindowCompat
 import com.famicombro.pocketcommander.ui.LocalPanelAppearance
 import com.famicombro.pocketcommander.ui.PanelSortPreferences
 import com.famicombro.pocketcommander.model.FileItem
@@ -129,7 +132,15 @@ class MainActivity : ComponentActivity() {
                 LocalPocketPageRepeatDirection provides input::pageRepeatDirection,
                 LocalPocketCursorAction provides input::cursorActionVersion
             ) {
-                PocketCommanderTheme {
+                val themeMode = browser.themeMode.collectAsState().value
+                val darkTheme = themeMode.isDark(isSystemInDarkTheme())
+                SideEffect {
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !darkTheme
+                        isAppearanceLightNavigationBars = !darkTheme
+                    }
+                }
+                PocketCommanderTheme(mode = themeMode) {
                     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                         val modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
                         val screenState = rememberSaveableStateHolder()

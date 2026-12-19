@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -32,7 +34,7 @@ internal inline fun FileGroupRow(
     }
     Column {
         if (previous != null) HorizontalDivider(
-            Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.outlineVariant
+            Modifier.padding(top = 4.dp), color = pocketColors.divider
         )
         Text(
             if (header.bucket == Bucket.EXTENSION) header.extension else stringResource(header.bucket.title),

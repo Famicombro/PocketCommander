@@ -1,9 +1,15 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import com.famicombro.pocketcommander.R.string as Msg
 import com.famicombro.pocketcommander.appText
 import com.famicombro.pocketcommander.AppLanguage
 import com.famicombro.pocketcommander.AppLanguageSettings
+import com.famicombro.pocketcommander.ui.theme.ThemeMode
+import com.famicombro.pocketcommander.ui.theme.DefaultFirstPanel
+import com.famicombro.pocketcommander.ui.theme.DefaultSecondPanel
+import androidx.compose.ui.graphics.Color
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
@@ -405,7 +411,7 @@ private fun FileExplorerContent(
     fun changeMenu(page: MenuPage?, item: Int) {
         if (contextMenu != null) return
         if (page != MenuPage.SHIZUKU) pendingAdb = null
-        if (menu == MenuPage.DISPLAY) browser.savePanelAppearance()
+        if (menu == MenuPage.APPEARANCE) browser.savePanelAppearance()
         if (page == MenuPage.EXTENDED || page == MenuPage.ROOT) RootSession.probe()
         input.stopRepeating()
         browser.endSelectionHold()
@@ -419,7 +425,11 @@ private fun FileExplorerContent(
         val parent = menu
         menuTrail = if (nested && parent != null) menuTrail + listOf(parent.ordinal, cursor)
         else emptyList()
-        changeMenu(page, if (page == MenuPage.LANGUAGE) AppLanguageSettings.current.ordinal else 0)
+        changeMenu(page, when (page) {
+            MenuPage.LANGUAGE -> AppLanguageSettings.current.ordinal
+            MenuPage.THEME -> browser.themeMode.value.ordinal
+            else -> 0
+        })
     }
 
     fun closeOrBack() {
@@ -1091,7 +1101,8 @@ private fun FileExplorerContent(
     }
 
     fun choices(page: MenuPage, snapshot: BrowserChrome = BrowserChrome.from(browser.state.value),
-        panelAppearance: PanelAppearance = browser.appearance.value): List<MenuChoice> {
+        panelAppearance: PanelAppearance = browser.appearance.value,
+        themeMode: ThemeMode = browser.themeMode.value): List<MenuChoice> {
         val active = snapshot.active
         val shizukuRoot = shizukuMode == ReadMode.SHIZUKU_ROOT
         fun writeChoice(mode: ReadMode) = MenuChoice(R.string.allow_write, selected = mode in writing,
@@ -1168,12 +1179,18 @@ private fun FileExplorerContent(
                 },
                 MenuChoice(R.string.browser_show_dates, selected = snapshot.showDates, toggle = true) {
                     browser.setShowDates(!browser.state.value.showDates)
-                },
+                }
+            )
+            MenuPage.APPEARANCE -> listOf(
+                MenuChoice(R.string.theme_title) { show(MenuPage.THEME, nested = true) },
                 MenuChoice(R.string.panel_rounding, selected = panelAppearance.rounded, toggle = true) {
                     browser.togglePanelRounding()
                 },
                 MenuChoice(R.string.panel_corner_radius, enabled = panelAppearance.rounded) {}
             )
+            MenuPage.THEME -> ThemeMode.entries.map { mode ->
+                MenuChoice(mode.title, selected = themeMode == mode) { browser.setThemeMode(mode) }
+            }
             MenuPage.PANELS -> listOf(
                 DisplayMode.AUTO to R.string.browser_mode_auto,
                 DisplayMode.SINGLE to R.string.browser_mode_single,
@@ -1215,6 +1232,7 @@ private fun FileExplorerContent(
                     add(MenuChoice(R.string.input_settings) { input.show(InputMode.SETTINGS) })
                 }
                 add(MenuChoice(R.string.browser_display) { show(MenuPage.DISPLAY, nested = true) })
+                if (!practice && !choosingFolder) add(MenuChoice(R.string.appearance_title) { show(MenuPage.APPEARANCE, nested = true) })
                 if (!practice) add(MenuChoice(R.string.language) { show(MenuPage.LANGUAGE, nested = true) })
                 if (!practice) {
                     add(MenuChoice(R.string.extended_access) {
@@ -1807,7 +1825,8 @@ private fun FileExplorerContent(
                     onNavigation = { reportList(BrowserList.FAVORITES, it) }
                 )
             } else if (page != null) {
-                val options = choices(page, state, appearance)
+                val themeMode by browser.themeMode.collectAsState()
+                val options = choices(page, state, appearance, themeMode)
                 val menuList = rememberLazyListState()
                 val navigation = rememberPocketListCursor(menuList,
                     cursor.takeIf { it in options.indices && !promptVisible && operationDialog == null })
@@ -1816,13 +1835,13 @@ private fun FileExplorerContent(
                 if (page == MenuPage.DISPLAY || page == MenuPage.SORT || page == MenuPage.GROUP) {
                     val code = stringResource(state.active.shortName)
                     val heading = stringResource(R.string.panel_menu_title, title, code)
-                    Text(panelHeading(heading, code, state.active), style = MaterialTheme.typography.titleLarge)
+                    Text(panelHeading(heading, code, state.active, panelColor(state.active)), style = MaterialTheme.typography.titleLarge)
                 } else {
                     Text(title, style = MaterialTheme.typography.titleLarge)
                 }
                 LazyColumn(state = menuList, modifier = Modifier.weight(1f, fill = false)
                     .pocketEnter(PocketMotion.Screen, page)
-                    .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(menuList, sideGutter = 4.dp)) {
+                    .pocketEdge(navigation, pocketColors.cursor).pocketScrollIndicator(menuList, sideGutter = 4.dp)) {
                     itemsIndexed(options) { index, item ->
                         if (item.title == R.string.panel_corner_radius) {
                             PanelRadiusRow(appearance, state.active, navigation.accepts(index),
@@ -1842,8 +1861,12 @@ private fun FileExplorerContent(
                             stringResource(item.title), item.icon, focused = navigation.accepts(index),
                             modifier = if (favorite) Modifier.focusRequester(favoriteFocus) else Modifier,
                             detail = item.detailText ?: item.detail?.let { stringResource(it) },
-                            trailing = if (item.title == R.string.language) stringResource(AppLanguageSettings.current.title) else null,
-                            singleChoice = page == MenuPage.LANGUAGE || page == MenuPage.GROUP,
+                            trailing = when (item.title) {
+                                R.string.language -> stringResource(AppLanguageSettings.current.title)
+                                R.string.theme_title -> stringResource(themeMode.title)
+                                else -> null
+                            },
+                            singleChoice = page == MenuPage.LANGUAGE || page == MenuPage.GROUP || page == MenuPage.THEME,
                             checked = item.selected.takeIf { item.toggle }, selected = item.selected,
                             onChoose = { cursor = index; item.choose() }
                         )
@@ -2166,6 +2189,7 @@ private fun browserMenuIcon(title: Int): Int = when (title) {
     R.string.browser_sort_extension -> R.drawable.ic_context_select_extension
     R.string.browser_show_hidden -> R.drawable.ic_toolbar_search
     R.string.browser_show_dates -> R.drawable.ic_settings_date
+    R.string.appearance_title, R.string.theme_title, R.string.theme_system, R.string.theme_light, R.string.theme_dark -> R.drawable.ic_theme_palette
     R.string.panel_rounding, R.string.panel_corner_radius -> R.drawable.ic_panel_rounded
     R.string.browser_sort_size, R.string.browser_private -> R.drawable.ic_toolbar_sources
     R.string.home_last_directories -> R.drawable.ic_context_info
@@ -2191,10 +2215,11 @@ private enum class BrowserList { CONFLICT, FAVORITES, ZIP_DESTINATION, CONTEXT, 
 private val zipFileActions = listOf(ContextCommand.ZIP_OPEN, ContextCommand.ZIP_HERE, ContextCommand.ZIP_FOLDER, ContextCommand.ZIP_OTHER)
 internal val folderToolbarItems = listOf(ToolbarItem.HOME, ToolbarItem.FAVORITES, ToolbarItem.DISPLAY, ToolbarItem.SETTINGS, ToolbarItem.FIRST, ToolbarItem.SECOND)
 
-internal fun panelHeading(heading: String, code: String, panel: PanelId) = buildAnnotatedString {
+internal fun panelHeading(heading: String, code: String, panel: PanelId,
+    color: Color = if (panel == PanelId.FIRST) DefaultFirstPanel else DefaultSecondPanel) = buildAnnotatedString {
     append(heading)
     val start = heading.lastIndexOf(code)
-    if (start >= 0) addStyle(SpanStyle(color = panelColor(panel)), start, start + code.length)
+    if (start >= 0) addStyle(SpanStyle(color = color), start, start + code.length)
 }
 
 private enum class MenuPage(val title: Int) {
@@ -2210,6 +2235,8 @@ private enum class MenuPage(val title: Int) {
     SHIZUKU(R.string.shizuku_title),
     ROOT(R.string.root_title),
     LANGUAGE(R.string.language),
+    APPEARANCE(R.string.appearance_title),
+    THEME(R.string.theme_title),
 }
 
 private val rootFolders = listOf(

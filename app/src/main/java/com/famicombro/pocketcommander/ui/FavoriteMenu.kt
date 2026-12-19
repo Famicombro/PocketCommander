@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -172,7 +174,7 @@ internal fun FavoriteMenuContent(
         Text(stringResource(R.string.favorite_menu), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             style = MaterialTheme.typography.titleLarge)
         LazyColumn(state = list, userScrollEnabled = interactive, modifier = Modifier.weight(1f, fill = false)
-            .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(list, sideGutter = 4.dp)) {
+            .pocketEdge(navigation, pocketColors.cursor).pocketScrollIndicator(list, sideGutter = 4.dp)) {
             if (commands.isEmpty()) {
                 itemsIndexed(rows, key = { _, row -> row.key.toString() }) { _, row ->
                     val target = row.target

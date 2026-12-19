@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -57,7 +59,7 @@ internal fun Modifier.pocketScrollIndicator(state: LazyListState, sideGutter: Dp
     val orientation = remember(state) { derivedStateOf { state.layoutInfo.orientation } }
     val reverse = remember(state) { derivedStateOf { state.layoutInfo.reverseLayout } }
     return pocketScrollIndicator(
-        state, MaterialTheme.colorScheme.onSurface, MaterialTheme.colorScheme.onSurfaceVariant,
+        state, MaterialTheme.colorScheme.onSurface, pocketColors.secondaryText,
         orientation = { orientation.value }, reversed = { reverse.value }, sideGutter = sideGutter, edgeInset = 0.dp,
         meaningfulScroll = { state.layoutInfo.hasMeaningfulScroll(it) }
     )
@@ -69,7 +71,7 @@ internal fun Modifier.pocketScrollIndicator(
     state: ScrollableState, orientation: Orientation, reverseScrolling: Boolean = false,
     sideGutter: Dp = 0.dp, edgeInset: Dp = 0.dp
 ): Modifier = pocketScrollIndicator(
-    state, MaterialTheme.colorScheme.onSurface, MaterialTheme.colorScheme.onSurfaceVariant,
+    state, MaterialTheme.colorScheme.onSurface, pocketColors.secondaryText,
     orientation = { orientation }, reversed = { reverseScrolling }, sideGutter = sideGutter, edgeInset = edgeInset,
     meaningfulScroll = { minimum -> state !is ScrollState || state.maxValue in minimum until Int.MAX_VALUE }
 )

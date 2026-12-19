@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import com.famicombro.pocketcommander.R.string as Msg
 import com.famicombro.pocketcommander.appText
 
@@ -35,6 +37,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.famicombro.pocketcommander.input.AndroidInputAdapter
 import com.famicombro.pocketcommander.ui.theme.PocketCommanderTheme
+import com.famicombro.pocketcommander.ui.theme.LocalThemeMode
 import kotlinx.coroutines.flow.first
 
 internal class InputNavigation {
@@ -197,7 +200,8 @@ internal fun AdaptiveInputScreen(
         onCancel()
     }
     val content: @Composable () -> Unit = {
-        PocketCommanderTheme(darkTheme = true) {
+        val mode = LocalThemeMode.current
+        PocketCommanderTheme(mode = mode, darkTheme = mode.isDark(systemDark = true)) {
             Surface(
                 modifier = (if (fullscreen) Modifier.fillMaxSize()
                 else Modifier.widthIn(max = if (presentation == InputMode.EXPANDED) 560.dp else 400.dp)
@@ -318,7 +322,7 @@ private fun InputActions(
     val selected = navigation?.takeUnless { it.editing }?.confirm
     val buttons = rememberPocketCursorGroup(selected, listOf(false, true))
     Row(Modifier.fillMaxWidth().graphicsLayer {}.focusRequester(actions).focusable(navigation != null)
-        .pocketCursorGroup(buttons, MaterialTheme.colorScheme.secondaryContainer),
+        .pocketCursorGroup(buttons, pocketColors.cursor),
         horizontalArrangement = Arrangement.End) {
         TextButton(onClick = onCancel, enabled = !submitting,
             modifier = Modifier.pocketCursorTarget(buttons, false), colors = inputButtonColors(selected == false)) {
@@ -334,5 +338,5 @@ private fun InputActions(
 @Composable
 private fun inputButtonColors(highlighted: Boolean): ButtonColors =
     if (highlighted) ButtonDefaults.textButtonColors(
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+        contentColor = pocketColors.onCursor
     ) else ButtonDefaults.textButtonColors()

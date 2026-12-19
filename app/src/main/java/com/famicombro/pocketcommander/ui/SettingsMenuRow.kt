@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -22,7 +24,7 @@ internal fun SettingsMenuRow(
     trailing: String? = null, singleChoice: Boolean = false, onChoose: (() -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
-    val ink = if (focused) colors.onSecondaryContainer else colors.onSurface
+    val ink = if (focused) pocketColors.onCursor else colors.onSurface
     val action = when {
         onChoose == null -> Modifier
         checked != null -> Modifier.toggleable(checked, role = Role.Checkbox) { onChoose() }

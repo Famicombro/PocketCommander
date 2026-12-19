@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -43,12 +45,12 @@ internal fun ZipDestinationScreen(
                 request.selected.size == 1 -> request.selected.single().item.name
                 else -> pluralStringResource(R.plurals.context_selected_count, request.selected.size, request.selected.size)
             }, style = MaterialTheme.typography.bodyMedium)
-            LazyColumn(Modifier.weight(1f).pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(list, sideGutter = 4.dp), state = list) {
+            LazyColumn(Modifier.weight(1f).pocketEdge(navigation, pocketColors.cursor).pocketScrollIndicator(list, sideGutter = 4.dp), state = list) {
                 itemsIndexed(rows, key = { _, row -> row.name }) { index, row ->
                     val enabled = request.enabled(row)
                     val focused = navigation.accepts(index)
                     val scheme = MaterialTheme.colorScheme
-                    val ink = if (focused) scheme.onSecondaryContainer else scheme.onSurface
+                    val ink = if (focused) pocketColors.onCursor else scheme.onSurface
                     Surface(color = androidx.compose.ui.graphics.Color.Transparent) {
                         Column(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp)

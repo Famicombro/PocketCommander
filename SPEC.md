@@ -212,6 +212,23 @@ Pocket Commander поддерживает русский и английский
 
 - Каждая файловая панель публикует согласованный снимок видимых файлов, строк, индекса и группировки. Большие снимки готовятся в фоне. Инвалидация каталога отменяет его подготовку. Изменения накопителей обновляют зависимые виртуальные экраны, а каталог реагирует на отзыв доступа и отключение своего тома.
 
+## Pocket Themes
+
+- 019A использует стандартный Material 3 ColorScheme и `PocketColors` через CompositionLocal для специализированных цветов. Роли: L1/R1, курсор и его текст, акцент панели инструментов, выделение, иконки файлов, расширения, второстепенный текст, разделители и индикатор обнаружения кнопки. Стандартные роли производны от существующей Material 3 палитры; динамические системные цвета Android 12+ сохранены. L1 сохраняет синий, R1 красный цвет. Новые палитры добавляются в разрешение ThemeMode/ColorScheme и PocketColors, без изменений потребителей цветов.
+- Настройки → Оформление → Тема: тема устройства (по умолчанию), светлая и тёмная. Сохраняется строковый идентификатор режима в существующих локальных настройках `browser_startup`, неизвестное значение возвращает системную тему. Состояние темы независимо от BrowserState, применяется через композицию без ручного пересоздания Activity; изменения системного uiMode обрабатываются конфигурацией Activity. Каталоги и состояния панелей не перезагружаются. В системном режиме редактор ввода сохраняет прежнюю тёмную поверхность, при ручном выборе следует теме. Настройки скругления перенесены в Оформление с прежними ключами и диапазоном 0–32 dp.
+- Источники архитектуры: [Android Developers — Material 3](https://developer.android.com/develop/ui/compose/designsystems/material3), [Custom design systems](https://developer.android.com/develop/ui/compose/designsystems/custom). Дополнительные 12 палитр запланированы; код и значения палитр пока не включены.
+
+| Семейство | Светлая / тёмная | Первоисточник и лицензия |
+|---|---|---|
+| Solarized | Light / Dark | [Ethan Schoonover](https://github.com/altercation/solarized), MIT |
+| Gruvbox | Light / Dark | [morhetz/gruvbox](https://github.com/morhetz/gruvbox), MIT/X11 |
+| Catppuccin | Latte / Mocha | [официальная палитра](https://github.com/catppuccin/palette), MIT; [семантика](https://github.com/catppuccin/catppuccin/blob/main/docs/style-guide.md) |
+| Tokyo Night | Day / Storm | [folke/tokyonight.nvim](https://github.com/folke/tokyonight.nvim) с вариантами Day/Storm, Apache-2.0; исходный [Tokyo Night VS Code](https://github.com/tokyo-night/tokyo-night-vscode-theme), MIT |
+| Everforest | Light / Dark | [sainnhe/everforest](https://github.com/sainnhe/everforest), MIT; выбрать контраст при реализации |
+| One | One Light / One Dark | [Atom One Light UI](https://github.com/atom/one-light-ui), [One Dark UI](https://github.com/atom/one-dark-ui), [Light Syntax](https://github.com/atom/one-light-syntax), [Dark Syntax](https://github.com/atom/one-dark-syntax), MIT |
+
+При включении сторонних палитр зафиксировать конкретные версии источников, сохранить авторские уведомления и тексты лицензий MIT/X11; для Apache-2.0 также сохранить применимые NOTICE и отметить изменённые файлы. Проверить контраст текста, курсора, выделения и акцентов на компактных экранах. Иконка оформления основана на Material Icons, Apache-2.0.
+
 ## Правила оформления интерфейса
 
 - Метка L1 или R1 и однострочный заголовок панели используют общий стиль titleSmall, одинаковую высоту строки и вертикальные отступы, выравниваются по общей базовой линии. Длинный текст прокручивается в оставшейся ширине, метка неподвижна. Выделение и его снятие не меняют геометрию панели, положение списка и курсора.

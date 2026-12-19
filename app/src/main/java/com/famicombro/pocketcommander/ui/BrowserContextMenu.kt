@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.combinedClickable
@@ -451,7 +453,7 @@ internal fun BrowserContextMenu(
                 val hint = if (menu.archiveSubmenu) null else if (menu.practice) stringResource(R.string.context_test_menu) else bufferLabel
                 if (hint != null) Text(hint, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodySmall)
                 if (menu.top.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().pocketCursorGroup(icons, MaterialTheme.colorScheme.secondaryContainer)) {
+                    Row(Modifier.fillMaxWidth().pocketCursorGroup(icons, pocketColors.cursor)) {
                         menu.top.forEach { command ->
                             val enabled = menu.available(command)
                             val chosen = current == command
@@ -478,7 +480,7 @@ internal fun BrowserContextMenu(
                     }
                     if (menu.lowerSlots > 0) {
                         HorizontalDivider(color = if (lower.isEmpty()) androidx.compose.ui.graphics.Color.Transparent
-                            else MaterialTheme.colorScheme.outlineVariant)
+                            else pocketColors.divider)
                     }
                 }
                 if (menu.lowerSlots > 0) {
@@ -487,7 +489,7 @@ internal fun BrowserContextMenu(
                     }
                     LazyColumn(state = list, userScrollEnabled = interactive,
                         modifier = Modifier.weight(1f, fill = false).height(rowHeight * menu.lowerSlots)
-                            .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(list, sideGutter = 4.dp)
+                            .pocketEdge(navigation, pocketColors.cursor).pocketScrollIndicator(list, sideGutter = 4.dp)
                             .testTag("file-context-commands")) {
                         itemsIndexed(lower, key = { _, command -> command.name }) { index, command ->
                             val chosen by remember(navigation, index) { derivedStateOf { navigation.accepts(index) } }

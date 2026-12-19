@@ -661,4 +661,9 @@
     <string name="file_operation_service_unavailable">Android не запустил сервис файловых операций. Повторите попытку в открытом приложении.</string>
     <string name="pc_copy_files_retained">Сохранено завершённых файлов из незавершённых папок: %1$d</string>
     <string name="pc_extracting_and_verifying">Распаковка и проверка файлов</string>
+    <string name="appearance_title">Оформление</string>
+    <string name="theme_title">Тема</string>
+    <string name="theme_system">Тема устройства</string>
+    <string name="theme_light">Светлая</string>
+    <string name="theme_dark">Тёмная</string>
 </resources>

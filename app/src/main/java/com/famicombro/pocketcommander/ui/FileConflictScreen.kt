@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import com.famicombro.pocketcommander.R.string as Msg
 import com.famicombro.pocketcommander.appText
 
@@ -80,7 +82,7 @@ internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapt
             .focusable()
     ) {
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)
-            .pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(list, sideGutter = 4.dp), state = list) {
+            .pocketEdge(navigation, pocketColors.cursor).pocketScrollIndicator(list, sideGutter = 4.dp), state = list) {
             item("details") {
             Text(appText(Msg.pc_name_conflict), style = MaterialTheme.typography.titleLarge)
             ConflictDetails(appText(Msg.pc_source), conflict.details.source, conflict.source, conflict.details.sourceFolders)
@@ -104,7 +106,7 @@ internal fun FileConflictScreen(conflict: FileConflict, input: AndroidInputAdapt
                     enabled = choice in conflict.choices,
                     modifier = Modifier.fillMaxWidth(),
                     colors = if (focused) ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        contentColor = pocketColors.onCursor
                     ) else ButtonDefaults.textButtonColors()
                 ) {
                     Text(when (choice) {

@@ -1,5 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
+import com.famicombro.pocketcommander.ui.theme.pocketColors
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -75,7 +77,7 @@ internal fun ControlList(
     Column(modifier.fillMaxSize().padding(horizontal = 8.dp).pocketEnter(PocketMotion.Screen, title)) {
         Text(title, Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.titleLarge)
         if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall)
-        LazyColumn(state = list, modifier = Modifier.pocketEdge(navigation, MaterialTheme.colorScheme.secondaryContainer).pocketScrollIndicator(list, sideGutter = 4.dp)) {
+        LazyColumn(state = list, modifier = Modifier.pocketEdge(navigation, pocketColors.cursor).pocketScrollIndicator(list, sideGutter = 4.dp)) {
             itemsIndexed(options, key = { index, _ -> index }) { index, item ->
                 val focusedRow by remember(index, navigation) { derivedStateOf { navigation.accepts(index) } }
                 val choose = item.choose?.let { command ->

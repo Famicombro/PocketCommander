@@ -2,6 +2,7 @@ package com.famicombro.pocketcommander.ui
 
 import android.content.Context
 import androidx.core.content.edit
+import com.famicombro.pocketcommander.ui.theme.ThemeMode
 
 internal enum class StartupDestination { HOME, LAST_DIRECTORIES }
 
@@ -12,6 +13,9 @@ internal interface BrowserStartup : BrowserLaunchSettings {
         set(_) {}
     var showDates: Boolean
         get() = false
+        set(_) {}
+    var themeMode: ThemeMode
+        get() = ThemeMode.SYSTEM
         set(_) {}
     var panelAppearance: PanelAppearance
         get() = PanelAppearance()
@@ -70,6 +74,12 @@ internal class BrowserStartupPreferences(context: Context) : BrowserStartup {
     override var showDates: Boolean
         get() = preferences.getBoolean("show_dates", true)
         set(value) { preferences.edit { putBoolean("show_dates", value) } }
+
+    override var themeMode: ThemeMode
+        get() = preferences.getString("theme_mode", null).let { saved ->
+            ThemeMode.entries.firstOrNull { it.name == saved } ?: ThemeMode.SYSTEM
+        }
+        set(value) { preferences.edit { putString("theme_mode", value.name) } }
 
     override var panelAppearance: PanelAppearance
         get() = PanelAppearance(
