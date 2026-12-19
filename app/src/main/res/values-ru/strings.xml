@@ -683,7 +683,8 @@
     <string name="family_nord">Nord</string>
     <string name="theme_pzdt_light">PZDT Light</string>
     <string name="theme_pzdt_dark">PZDT Dark</string>
-    <string name="family_pzdt">PZDT Themes</string>
+    <string name="theme_dmg_01">DMG-01</string>
+    <string name="project_themes">PZDT Themes · DMG-01</string>
     <string name="pzdt_credit">Собственные цветовые схемы проекта Pocket Commander</string>
     <string name="theme_light">Светлая</string>
     <string name="theme_solarized_light">Solarized Light</string>

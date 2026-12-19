@@ -23,6 +23,13 @@ internal fun ThemeMode.customPalette(): Pair<ColorScheme, PocketColors>? = when 
         aqua = Color(0xFF8FE6AC), gold = Color(0xFFFFD36D),
         accentStrength = 1f, primaryInk = Color(0xFFFF92BD), cursorFill = Color(0xFF463654)
     )
+    ThemeMode.DMG_01 -> palette(
+        dark = true, background = Color(0xFF20251B), raised = Color(0xFF303A26),
+        text = Color(0xFFC4CF83), detail = Color(0xFFB1BC78),
+        blue = Color(0xFF80B7DC), red = Color(0xFFEF8173),
+        aqua = Color(0xFFB9CD76), gold = Color(0xFFE7D473),
+        accentStrength = 1f, primaryInk = Color(0xFFA4B85A), cursorFill = Color(0xFF3B4629)
+    )
     ThemeMode.DRACULA -> palette(
         dark = true, background = Color(0xFF282A36), raised = Color(0xFF44475A),
         text = Color(0xFFF8F8F2), detail = Color(0xFFF8F8F2),

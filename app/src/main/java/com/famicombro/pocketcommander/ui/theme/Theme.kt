@@ -34,14 +34,15 @@ internal enum class ThemeMode(val title: Int) {
     DRACULA(R.string.family_dracula),
     NORD(R.string.family_nord),
     PZDT_LIGHT(R.string.theme_pzdt_light),
-    PZDT_DARK(R.string.theme_pzdt_dark);
+    PZDT_DARK(R.string.theme_pzdt_dark),
+    DMG_01(R.string.theme_dmg_01);
 
     fun isDark(systemDark: Boolean): Boolean = when (this) {
         SYSTEM -> systemDark
         LIGHT, SOLARIZED_LIGHT, GRUVBOX_LIGHT, CATPPUCCIN_LATTE, TOKYO_NIGHT_DAY,
         EVERFOREST_LIGHT, ONE_LIGHT, PZDT_LIGHT -> false
         DARK, SOLARIZED_DARK, GRUVBOX_DARK, CATPPUCCIN_MOCHA, TOKYO_NIGHT_STORM,
-        EVERFOREST_DARK, ONE_DARK, DRACULA, NORD, PZDT_DARK -> true
+        EVERFOREST_DARK, ONE_DARK, DRACULA, NORD, PZDT_DARK, DMG_01 -> true
     }
 }
 
@@ -52,7 +53,7 @@ internal enum class ThemeCategory(val title: Int, val modes: List<ThemeMode>) {
         ThemeMode.TOKYO_NIGHT_DAY, ThemeMode.EVERFOREST_LIGHT, ThemeMode.ONE_LIGHT
     )),
     DARK(R.string.theme_darks, listOf(
-        ThemeMode.PZDT_DARK, ThemeMode.DRACULA, ThemeMode.NORD, ThemeMode.SOLARIZED_DARK, ThemeMode.GRUVBOX_DARK,
+        ThemeMode.PZDT_DARK, ThemeMode.DMG_01, ThemeMode.DRACULA, ThemeMode.NORD, ThemeMode.SOLARIZED_DARK, ThemeMode.GRUVBOX_DARK,
         ThemeMode.CATPPUCCIN_MOCHA, ThemeMode.TOKYO_NIGHT_STORM, ThemeMode.EVERFOREST_DARK, ThemeMode.ONE_DARK
     ));
 
