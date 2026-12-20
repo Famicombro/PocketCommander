@@ -21,6 +21,7 @@
     <string name="home_startup">On startup</string>
     <string name="home_last_directories">Last open folders</string>
     <string name="favorite_folders">Favorite folders</string>
+    <string name="favorite_empty_hint">Add folders to Favorites via the context menu.</string>
     <string name="favorite_menu">Favorites</string>
     <string name="favorite_device">Device storage</string>
     <string name="favorite_sd">SD card</string>

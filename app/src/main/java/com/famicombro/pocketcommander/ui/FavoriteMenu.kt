@@ -158,13 +158,13 @@ internal fun favoriteUsbRows(volumes: List<SharedVolume>, detected: List<Favorit
 
 @Composable
 internal fun FavoriteMenuContent(
-    state: FavoriteMenuState, rows: List<FavoriteRow>, editable: Boolean, interactive: Boolean,
+    state: FavoriteMenuState, rows: List<FavoriteRow>, showHint: Boolean, editable: Boolean, interactive: Boolean,
     onOpen: (FavoriteRow) -> Unit, onToggle: (FavoriteRow) -> Unit,
     onContext: (FavoriteRow) -> Unit, onCommand: (FavoriteCommand) -> Unit,
     onNavigation: (PocketListCursor?) -> Unit
 ) {
     val commands = state.commands
-    val focused = if (commands.isEmpty()) state.index(rows) else state.commandIndex
+    val focused = if (commands.isEmpty()) state.index(rows).takeIf { rows.isNotEmpty() } else state.commandIndex
     val foldersList = rememberLazyListState()
     val commandsList = rememberLazyListState()
     val list = if (commands.isEmpty()) foldersList else commandsList
@@ -173,6 +173,15 @@ internal fun FavoriteMenuContent(
     Column(Modifier.fillMaxWidth().pocketEnter(PocketMotion.Screen, commands.isNotEmpty())) {
         Text(stringResource(R.string.favorite_menu), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             style = MaterialTheme.typography.titleLarge)
+        if (showHint && commands.isEmpty()) {
+            Text(
+                stringResource(R.string.favorite_empty_hint),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                color = pocketColors.secondaryText,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            if (rows.isEmpty()) return@Column
+        }
         LazyColumn(state = list, userScrollEnabled = interactive, modifier = Modifier.weight(1f, fill = false)
             .pocketEdge(navigation, pocketColors.cursor).pocketScrollIndicator(list, sideGutter = 4.dp)) {
             if (commands.isEmpty()) {

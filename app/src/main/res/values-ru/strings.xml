@@ -21,6 +21,7 @@
     <string name="home_startup">При запуске</string>
     <string name="home_last_directories">Последние открытые каталоги</string>
     <string name="favorite_folders">Избранные папки</string>
+    <string name="favorite_empty_hint">Добавляйте папки в избранное через контекстное меню.</string>
     <string name="favorite_menu">Избранное</string>
     <string name="favorite_device">Память устройства</string>
     <string name="favorite_sd">SD-карта</string>

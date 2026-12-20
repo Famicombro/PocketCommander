@@ -1031,9 +1031,11 @@ private fun FileExplorerContent(
             system(FavoriteSystemRow.DEVICE, R.string.favorite_device, R.drawable.ic_toolbar_sources)
             return@buildList
         }
-        val device = snapshot.volumes.firstOrNull { it.primary }
+        if (favoriteEntries.isNotEmpty()) {
+            system(FavoriteSystemRow.DEVICE, R.string.favorite_device, R.drawable.ic_toolbar_sources,
+                snapshot.volumes.none { it.primary })
+        }
         val card = findFavoriteSdCard(snapshot.volumes)
-        system(FavoriteSystemRow.DEVICE, R.string.favorite_device, R.drawable.ic_toolbar_sources, device == null)
         if (card != null || sdPresent) {
             system(FavoriteSystemRow.SD, R.string.favorite_sd, R.drawable.ic_toolbar_sources, card == null)
         }
@@ -2002,7 +2004,8 @@ private fun FileExplorerContent(
             val page = menu
             if (favoritePanel != null) {
                 FavoriteMenuContent(
-                    favoriteMenu, favoriteRows(), editable = !practice && !choosingFolder,
+                    favoriteMenu, favoriteRows(), showHint = !practice && favoriteEntries.isEmpty(),
+                    editable = !practice && !choosingFolder,
                     interactive = favoriteEdit == null && favoriteRemoval == null && !promptVisible && operationDialog == null,
                     onOpen = ::openFavoriteRow, onToggle = favoriteMenu::toggle,
                     onContext = { openFavoriteCommands(it) }, onCommand = ::runFavoriteCommand,
