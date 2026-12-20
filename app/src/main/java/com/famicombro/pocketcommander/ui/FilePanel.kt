@@ -1,6 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
 import com.famicombro.pocketcommander.ui.theme.pocketColors
+import com.famicombro.pocketcommander.ui.theme.LocalImportedTheme
 
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -515,7 +516,9 @@ internal fun FileNameText(
             iterations = Int.MAX_VALUE, initialDelayMillis = 1_200,
             repeatDelayMillis = 1_800, velocity = 24.dp
         ) else Modifier
+        val custom = LocalImportedTheme.current
         Text(name, Modifier.weight(1f, fill = false).clipToBounds().then(motion),
+            color = custom?.pocket?.fileName ?: Color.Unspecified,
             style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         if (pinned) Text(remember(extension) { ".$extension" }, style = style, color = accent,
             maxLines = 1, softWrap = false)

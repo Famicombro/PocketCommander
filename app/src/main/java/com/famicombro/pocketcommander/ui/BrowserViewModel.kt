@@ -2,6 +2,10 @@ package com.famicombro.pocketcommander.ui
 
 import android.content.Context
 import com.famicombro.pocketcommander.ui.theme.ThemeMode
+import com.famicombro.pocketcommander.ui.theme.ImportedTheme
+import com.famicombro.pocketcommander.ui.theme.SavedTheme
+import com.famicombro.pocketcommander.ui.theme.ThemeStore
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -43,7 +47,8 @@ internal class BrowserViewModel(
     private val startup: BrowserStartup? = null,
     private val listDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val launchSettings: BrowserLaunchSettings? = startup,
-    foregroundContext: Context? = null
+    foregroundContext: Context? = null,
+    private val themeStore: ThemeStore? = null
 ) : ViewModel() {
     private val scope get() = testScope ?: viewModelScope
     private val mutableState = MutableStateFlow(BrowserState(
@@ -89,9 +94,64 @@ internal class BrowserViewModel(
     private val mutableThemeMode = MutableStateFlow(startup?.themeMode ?: ThemeMode.SYSTEM)
     val themeMode = mutableThemeMode.asStateFlow()
 
+    private val mutableImported = MutableStateFlow<SavedTheme?>(null)
+    val importedTheme = mutableImported.asStateFlow()
+    private val mutableThemes = MutableStateFlow<List<SavedTheme>>(emptyList())
+    val savedThemes = mutableThemes.asStateFlow()
+    private val themeLock = kotlinx.coroutines.sync.Mutex()
+    private val loadingThemes = themeStore?.let { store ->
+        scope.launch {
+            val themes = withContext(Dispatchers.IO) { store.load() }
+            mutableThemes.value = themes
+            val selected = startup?.importedThemeId
+            mutableImported.value = themes.firstOrNull { it.id == selected }
+        }
+    }
+
+    suspend fun awaitThemes() { loadingThemes?.join() }
+
     fun setThemeMode(mode: ThemeMode) {
         startup?.themeMode = mode
+        startup?.importedThemeId = null
+        mutableImported.value = null
         mutableThemeMode.value = mode
+    }
+
+    fun selectTheme(theme: SavedTheme) {
+        val stored = savedThemes.value.firstOrNull { it.id == theme.id } ?: return
+        startup?.importedThemeId = stored.id
+        mutableImported.value = stored
+    }
+
+    suspend fun importTheme(palette: ImportedTheme): SavedTheme {
+        awaitThemes()
+        return themeLock.withLock {
+            val existing = savedThemes.value
+            val names = existing.mapTo(mutableSetOf()) { it.palette.name }
+            var name = palette.name
+            var number = 2
+            while (name in names) {
+                val suffix = " (" + number++ + ")"
+                name = palette.name.take(64 - suffix.length).trimEnd().dropLastWhile { it.isHighSurrogate() } + suffix
+            }
+            withContext(kotlinx.coroutines.NonCancellable) {
+                val saved = withContext(Dispatchers.IO) { requireNotNull(themeStore).save(palette.copy(name = name)) }
+                mutableThemes.value = (existing + saved).sortedBy { it.palette.name }
+                saved
+            }
+        }
+    }
+
+    suspend fun deleteTheme(theme: SavedTheme) = themeLock.withLock {
+        require(savedThemes.value.any { it.id == theme.id })
+        withContext(kotlinx.coroutines.NonCancellable) {
+            withContext(Dispatchers.IO) { requireNotNull(themeStore).remove(theme.id) }
+            if (importedTheme.value?.id == theme.id) {
+                startup?.importedThemeId = null
+                mutableImported.value = null
+            }
+            mutableThemes.value = savedThemes.value.filterNot { it.id == theme.id }
+        }
     }
 
     private var savedAppearance = startup?.panelAppearance ?: PanelAppearance()
@@ -172,6 +232,26 @@ internal class BrowserViewModel(
     private val selectionEditors = PanelId.entries.associateWith { SelectionEditor() }
     private var pendingAccess: PanelId? = null
     val operations = BrowserOperations(foregroundContext)
+    var themePicker by mutableStateOf<ThemePicker?>(null)
+        private set
+
+    fun pickThemePath(export: ImportedTheme? = null) {
+        if (themePicker != null || zipDestination != null || operations.dialog != null) return
+        endSelectionHold()
+        themePicker = ThemePicker(export)
+    }
+
+    fun finishThemePicker(request: ThemePicker, storage: OperationStorage, file: OperationSource? = null,
+        folder: BrowserLocation? = null) {
+        if (themePicker !== request) return
+        themePicker = null
+        if (request.export == null && file != null && file.item.isThemeDocument()) {
+            operations.importPalette(scope, storage, this, file)
+        } else if (request.export != null && folder?.zipWritableLocation() != null) {
+            operations.nameTheme(state.value.active, folder, request.export)
+        }
+    }
+
     var zipDestination by mutableStateOf<ZipDestinationRequest?>(null)
         private set
 
@@ -189,12 +269,12 @@ internal class BrowserViewModel(
         if (zipDestination === request) request.browsing = true
     }
 
-    fun createFolderBrowser(pickerScope: CoroutineScope): BrowserViewModel {
+    fun createFolderBrowser(pickerScope: CoroutineScope, includeThemes: Boolean = false): BrowserViewModel {
         val snapshot = state.value
         return BrowserViewModel(
             readDirectory = { location -> readSearchDirectory(location).map { files ->
-                val folders = files.filter { it.isDirectory }
-                if (files is RoutedFiles) RoutedFiles(files.parent, folders) else folders
+                val visible = files.filter { it.isDirectory || (includeThemes && it.isThemeDocument()) }
+                if (files is RoutedFiles) RoutedFiles(files.parent, visible) else visible
             } },
             discoverVolumes = discoverVolumes,
             checkAccess = checkAccess,

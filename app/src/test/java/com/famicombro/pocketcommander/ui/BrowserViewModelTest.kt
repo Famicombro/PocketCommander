@@ -2,6 +2,8 @@ package com.famicombro.pocketcommander.ui
 
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.ui.theme.ThemeMode
+import com.famicombro.pocketcommander.ui.theme.ThemeStore
+import com.famicombro.pocketcommander.ui.theme.ThemeFile
 import com.famicombro.pocketcommander.AppLanguage
 import com.famicombro.pocketcommander.LanguageSelection
 import com.famicombro.pocketcommander.filesystem.SharedVolume
@@ -23,6 +25,53 @@ class BrowserViewModelTest {
     private val second = PanelId.SECOND
     private val volume = SharedVolume(File("primary"), "Shared", false, true)
     private fun item(id: String) = FileItem(LocalResource(id, id, true, null, null, null))
+
+    @Test
+    fun customThemeSurvivesRestartAndDeletionRestoresBuiltIn() = runBlocking {
+        val startup = object : BrowserStartup {
+            override var destination = StartupDestination.HOME
+            override var themeMode = ThemeMode.NORD
+            override var importedThemeId: String? = null
+            override var panelAppearance = PanelAppearance(false, 19)
+            override var showDates = true
+            override fun lastDirectory(panel: PanelId): FavoriteTarget? = null
+            override fun rememberDirectory(panel: PanelId, target: FavoriteTarget) = Unit
+        }
+        val root = java.nio.file.Files.createTempDirectory("themes").toFile()
+        fun browser() = BrowserViewModel(
+            readDirectory = { error("Unexpected read") }, discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED }, hasSafAccess = { true },
+            testScope = this, startup = startup, themeStore = ThemeStore { root }
+        )
+        val model = browser()
+        val before = model.state.value
+        val theme = ThemeFile.read("""{"version":1,"name":"Nord","colors":{"extension":"#112233"}}""".byteInputStream())
+        val first = model.importTheme(theme)
+        assertNull(model.importedTheme.value)
+        model.selectTheme(first)
+        val copy = model.importTheme(ThemeFile.read(ThemeFile.encode(theme).byteInputStream()))
+        assertNotEquals(first.id, copy.id)
+        assertEquals(first, model.importedTheme.value)
+        assertSame(before, model.state.value)
+        val restored = browser()
+        restored.awaitThemes()
+        assertEquals(first.id, restored.importedTheme.value?.id)
+        assertEquals(theme.pocket, restored.importedTheme.value?.palette?.pocket)
+        restored.setThemeMode(ThemeMode.NORD)
+        assertNull(startup.importedThemeId)
+        restored.selectTheme(first)
+        assertEquals(first.id, startup.importedThemeId)
+        restored.deleteTheme(copy)
+        assertEquals(first.id, restored.importedTheme.value?.id)
+        restored.deleteTheme(first)
+        assertNull(restored.importedTheme.value)
+        assertNull(startup.importedThemeId)
+        assertEquals(ThemeMode.NORD, restored.themeMode.value)
+        assertEquals(PanelAppearance(false, 19), restored.appearance.value)
+        assertTrue(restored.state.value.showDates)
+        assertTrue(root.listFiles()!!.isEmpty())
+        assertTrue(root.delete())
+    }
 
     @Test
     fun themeChoicePreservesBothPanelsAndDoesNotReloadDirectories() = runBlocking {

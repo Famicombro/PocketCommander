@@ -7,6 +7,7 @@ import com.famicombro.pocketcommander.appText
 import com.famicombro.pocketcommander.AppLanguage
 import com.famicombro.pocketcommander.AppLanguageSettings
 import com.famicombro.pocketcommander.ui.theme.ThemeMode
+import com.famicombro.pocketcommander.ui.theme.SavedTheme
 import com.famicombro.pocketcommander.ui.theme.ThemeCategory
 import com.famicombro.pocketcommander.ui.theme.themeSources
 import com.famicombro.pocketcommander.ui.theme.licenseBlocks
@@ -47,6 +48,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -135,24 +139,30 @@ internal fun FileManagerScreen(
         }
     }
     val request = browser.zipDestination?.takeIf { it.browsing }
-    if (request == null) {
+    val themeRequest = browser.themePicker
+    if (request == null && themeRequest == null) {
         stateHolder.SaveableStateProvider("files") {
             FileExplorerContent(browser, modifier, input, onExit, practiceMode, launchExternal,
                 onAddFavorite = ::addFavorite)
         }
     } else {
-        key(request) {
-            val scope = rememberCoroutineScope()
-            val context = LocalContext.current.applicationContext
+        key(request, themeRequest) {
+            val pickerScope = rememberCoroutineScope()
             val storage = remember(context) { OperationStorage(context) }
-            val picker = remember(browser) { browser.createFolderBrowser(scope) }
-            LaunchedEffect(picker) { browser.initializeFolderBrowser(picker, request.archive.parent) }
+            val importing = themeRequest != null && themeRequest.export == null
+            val picker = remember(browser) { browser.createFolderBrowser(pickerScope, includeThemes = importing) }
+            LaunchedEffect(picker) { browser.initializeFolderBrowser(picker, request?.archive?.parent) }
             FileExplorerContent(picker, modifier, input, onExit = {
                 input.stopRepeating()
-                browser.backFromZipDestination(request)
+                if (themeRequest != null) browser.finishThemePicker(themeRequest, storage)
+                else browser.backFromZipDestination(requireNotNull(request))
             }, onChooseDestination = { folder ->
                 input.stopRepeating()
-                browser.confirmZipDestination(request, storage, folder, browser.verifyExtractedFiles.value)
+                if (themeRequest != null) browser.finishThemePicker(themeRequest, storage, folder = folder)
+                else browser.confirmZipDestination(requireNotNull(request), storage, folder, browser.verifyExtractedFiles.value)
+            }, themePicker = themeRequest, onChooseTheme = { file ->
+                input.stopRepeating()
+                if (themeRequest != null) browser.finishThemePicker(themeRequest, storage, file = file)
             })
         }
     }
@@ -167,6 +177,8 @@ private fun FileExplorerContent(
     practiceMode: BrowserPracticeMode? = null,
     launchExternal: ((Intent) -> Unit)? = null,
     onChooseDestination: ((BrowserLocation) -> Unit)? = null,
+    themePicker: ThemePicker? = null,
+    onChooseTheme: ((OperationSource) -> Unit)? = null,
     onAddFavorite: ((BrowserLocation) -> Unit)? = null
 ) {
     val activityContext = LocalContext.current
@@ -174,6 +186,7 @@ private fun FileExplorerContent(
     val resources = LocalResources.current
     val practice = practiceMode != null
     val choosingFolder = onChooseDestination != null
+    val importingTheme = themePicker != null && themePicker.export == null
     val access = remember(context) { SharedStorageAccess(context) }
     val operationStorage = remember(context) { OperationStorage(context) }
     val favoriteAccess = remember(context) { FavoriteAccess(context) }
@@ -202,7 +215,7 @@ private fun FileExplorerContent(
         pickerPanel = null
         if (result.resultCode == android.app.Activity.RESULT_OK && panel != null && !practice) {
             operationScope.launch {
-                val location = access.selectedTree(result.data, requireWrite = choosingFolder)
+                val location = access.selectedTree(result.data, requireWrite = choosingFolder && !importingTheme)
                 if (!browser.acceptSafSelection(panel, location)) {
                     sourceError = R.string.browser_saf_error
                 }
@@ -216,6 +229,7 @@ private fun FileExplorerContent(
         }
 
     fun chooseCurrentDestination() {
+        if (importingTheme) return
         writableDestination(BrowserPanelChrome.from(browser.state.value.let { it.panel(it.active) }))?.let { onChooseDestination?.invoke(it) }
     }
     fun chooseZipDestination(request: ZipDestinationRequest, choice: ZipDestinationChoice) {
@@ -447,7 +461,10 @@ private fun FileExplorerContent(
         else emptyList()
         changeMenu(page, when (page) {
             MenuPage.LANGUAGE -> AppLanguageSettings.current.ordinal
-            MenuPage.THEME -> ThemeCategory.entries.indexOfFirst { browser.themeMode.value in it.modes }
+            MenuPage.THEME -> if (browser.importedTheme.value != null) themePages.size
+                else ThemeCategory.entries.indexOfFirst { browser.themeMode.value in it.modes }
+            MenuPage.USER_THEMES -> browser.savedThemes.value.indexOfFirst { it.id == browser.importedTheme.value?.id }
+                .let { if (it < 0) 0 else it + 2 }
             MenuPage.STANDARD, MenuPage.LIGHTS, MenuPage.DARKS ->
                 requireNotNull(page.category).initialCursor(browser.themeMode.value)
             else -> 0
@@ -461,6 +478,9 @@ private fun FileExplorerContent(
             menuTrail = menuTrail.dropLast(2)
         }
     }
+
+    var removingTheme by rememberSaveable { mutableStateOf<String?>(null) }
+    val exportPalette = currentThemeForExport()
 
     fun activatePanel(id: PanelId) {
         if (browser.state.value.active != id) input.stopVerticalRepeating()
@@ -588,6 +608,7 @@ private fun FileExplorerContent(
                 else matches.first().item.let { ContextSubject.Item(it.name, it.fileExtension()) },
             practice = practice,
             canRename = single != null && canOfferContextWrite(single.parent),
+            canShare = contextItems.isNotEmpty() && contextItems.none { it.item.isDirectory },
             canOpenWith = single?.item?.isDirectory == false,
             searchResults = true,
             canGoToFolder = single != null,
@@ -639,6 +660,7 @@ private fun FileExplorerContent(
             canSelectAll = contextDirectory != null && panel.files.isNotEmpty(),
             canCreate = canWriteHere,
             canRename = canWriteHere && contextItems.size == 1,
+            canShare = contextItems.isNotEmpty() && contextItems.none { it.item.isDirectory },
             canOpenWith = contextItems.singleOrNull()?.item?.isDirectory == false,
             canAddFavorite = !practice && FavoriteTarget.from(favoriteContextFolder()) != null,
             canSelectExtension = !practice && panel.canSelectExtensionOf(item),
@@ -684,6 +706,15 @@ private fun FileExplorerContent(
             return
         }
         if (choosingFolder) {
+            if (importingTheme && entry is PanelEntry.File && !entry.item.isDirectory) {
+                val panel = browser.state.value.panel(id)
+                val location = panel.location ?: return
+                if (panel.status == ReadStatus.READY && entry.item.isThemeDocument() &&
+                    panel.files.any { it.resource.id == entry.item.resource.id }) {
+                    onChooseTheme?.invoke(OperationSource(location, entry.item))
+                }
+                return
+            }
             browser.openEntry(id, entry)
             return
         }
@@ -911,6 +942,8 @@ private fun FileExplorerContent(
                     contextMenu = previous
                     performFileCommand(choice.command, contextPanel, contextDirectory, group)
                 }
+                ContextCommand.SHARE -> operations.share(operationScope, context, operationStorage, contextItems,
+                    canLaunch = { input.mode == InputMode.BROWSER }, launch = ::launchFileIntent)
                 ContextCommand.OPEN_WITH -> contextItems.singleOrNull()?.let { openExternal(it, chooser = true) }
                 else -> Unit
             }
@@ -1129,7 +1162,9 @@ private fun FileExplorerContent(
 
     fun choices(page: MenuPage, snapshot: BrowserChrome = BrowserChrome.from(browser.state.value),
         panelAppearance: PanelAppearance = browser.appearance.value,
-        themeMode: ThemeMode = browser.themeMode.value): List<MenuChoice> {
+        themeMode: ThemeMode = browser.themeMode.value,
+        saved: List<SavedTheme> = browser.savedThemes.value,
+        imported: SavedTheme? = browser.importedTheme.value): List<MenuChoice> {
         val active = snapshot.active
         val shizukuRoot = shizukuMode == ReadMode.SHIZUKU_ROOT
         fun writeChoice(mode: ReadMode) = MenuChoice(R.string.allow_write, selected = mode in writing,
@@ -1182,7 +1217,7 @@ private fun FileExplorerContent(
         }
         return when (page) {
             MenuPage.MAIN -> buildList {
-                if (choosingFolder) add(MenuChoice(R.string.zip_extract_choose_current) { chooseCurrentDestination() })
+                if (choosingFolder && !importingTheme) add(MenuChoice(R.string.zip_extract_choose_current) { chooseCurrentDestination() })
                 add(MenuChoice(R.string.favorite_menu, icon = R.drawable.ic_favorite_star) { activateToolbar(ToolbarItem.FAVORITES) })
                 add(MenuChoice(R.string.browser_settings) { show(MenuPage.SETTINGS, nested = true) })
                 add(MenuChoice(R.string.browser_refresh) { show(null); browser.refresh(active) })
@@ -1235,11 +1270,53 @@ private fun FileExplorerContent(
                 }
             }
             MenuPage.MIT, MenuPage.APACHE -> licenseRows
-            MenuPage.THEME -> themePages.map { child ->
+            MenuPage.THEME -> (themePages + MenuPage.USER_THEMES).map { child ->
                 MenuChoice(child.title) { show(child, nested = true) }
             }
+            MenuPage.USER_THEMES -> buildList {
+                add(MenuChoice(R.string.theme_import, icon = R.drawable.ic_home_download) {
+                    input.stopRepeating()
+                    browser.pickThemePath()
+                })
+                add(MenuChoice(R.string.theme_export, icon = R.drawable.ic_favorite_up) {
+                    input.stopRepeating()
+                    browser.pickThemePath(exportPalette)
+                })
+                for (theme in saved) {
+                    add(MenuChoice(R.string.theme_users, label = theme.palette.name,
+                        selected = theme.id == imported?.id) { browser.selectTheme(theme) })
+                }
+                if (saved.isNotEmpty()) add(MenuChoice(R.string.theme_remove, icon = R.drawable.ic_context_delete) {
+                    show(MenuPage.DELETE_THEME, nested = true)
+                })
+            }
+            MenuPage.DELETE_THEME -> saved.map { theme ->
+                MenuChoice(R.string.theme_users, label = theme.palette.name) {
+                    removingTheme = theme.id
+                    show(MenuPage.CONFIRM_THEME, nested = true)
+                }
+            }
+            MenuPage.CONFIRM_THEME -> buildList {
+                add(MenuChoice(R.string.pc_cancel, icon = R.drawable.ic_context_go_to_folder) { closeOrBack() })
+                val theme = saved.firstOrNull { it.id == removingTheme }
+                if (theme != null) add(MenuChoice(R.string.pc_delete, icon = R.drawable.ic_context_delete,
+                    detail = R.string.theme_delete_copy) {
+                    closeOrBack()
+                    closeOrBack()
+                    cursor = 0
+                    operationScope.launch {
+                        try {
+                            browser.deleteTheme(theme)
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            operations.notifyFailure(appText(R.string.theme_remove), appText(R.string.theme_delete_failed))
+                        }
+                    }
+                })
+            }
             MenuPage.STANDARD, MenuPage.LIGHTS, MenuPage.DARKS -> requireNotNull(page.category).modes.map { mode ->
-                MenuChoice(mode.title, selected = themeMode == mode) { browser.setThemeMode(mode) }
+                MenuChoice(mode.title, selected = imported == null && themeMode == mode) { browser.setThemeMode(mode) }
             }
             MenuPage.PANELS -> listOf(
                 DisplayMode.AUTO to R.string.browser_mode_auto,
@@ -1843,20 +1920,47 @@ private fun FileExplorerContent(
             showSearchResults(searchResults)
         } else Column(underlying.fillMaxSize().padding(horizontal = 4.dp)) {
             if (choosingFolder) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                        Text(stringResource(R.string.zip_extract_title),
-                            style = MaterialTheme.typography.titleMedium)
-                        Text(stringResource(R.string.zip_extract_pick_destination),
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                    TextButton(onClick = onExit) { Text(stringResource(android.R.string.cancel)) }
-                }
                 val activeInput = input.activeInput
-                val label = stringResource(R.string.zip_extract_choose_current)
-                TextButton(onClick = ::chooseCurrentDestination, enabled = writableDestination(state.panel(state.active)) != null) {
-                    val binding = activeInput?.let { input.layout.bindingFor(it.profile, it.keyboard, InputAction.SELECT) }
-                    Text(if (binding == null) label else "${binding.friendlyName()} · $label")
+                val fallback = input.devices.firstOrNull { !it.keyboard } ?: input.devices.firstOrNull()
+                fun command(action: InputAction, label: String): String {
+                    val key = input.layout.bindingFor(activeInput?.profile ?: fallback?.profile, activeInput?.keyboard ?: (fallback?.keyboard == true), action)
+                    return if (key == null) label else "${key.friendlyName()} — $label"
+                }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val buttonPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                            Text(stringResource(when {
+                                importingTheme -> R.string.theme_import
+                                themePicker != null -> R.string.theme_export
+                                else -> R.string.zip_extract_title
+                            }), style = MaterialTheme.typography.titleMedium)
+                            Text(stringResource(if (importingTheme) R.string.theme_choose_file else R.string.zip_extract_pick_destination),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton(
+                            modifier = Modifier.widthIn(max = this@BoxWithConstraints.maxWidth * 0.39f),
+                            contentPadding = buttonPadding,
+                            enabled = if (importingTheme) toolbarFocus == null
+                                else writableDestination(state.panel(state.active)) != null,
+                            onClick = {
+                                if (importingTheme) handleInput(InputAction.OPEN) else chooseCurrentDestination()
+                            }
+                        ) {
+                            Text(
+                                if (importingTheme) command(InputAction.OPEN, stringResource(R.string.theme_picker_open))
+                                else command(InputAction.SELECT, stringResource(R.string.zip_extract_choose_current)),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        TextButton(
+                            modifier = Modifier.widthIn(max = this@BoxWithConstraints.maxWidth * 0.26f),
+                            contentPadding = buttonPadding,
+                            onClick = onExit
+                        ) {
+                            Text(command(InputAction.BACK, stringResource(R.string.pc_cancel)), textAlign = TextAlign.Center)
+                        }
+                    }
                 }
             }
             if (favoritePanel == null) BrowserToolbar(
@@ -1879,12 +1983,21 @@ private fun FileExplorerContent(
                 )
             } else if (page != null) {
                 val themeMode by browser.themeMode.collectAsState()
-                val options = choices(page, state, appearance, themeMode)
+                val imported by browser.importedTheme.collectAsState()
+                val saved by browser.savedThemes.collectAsState()
+                val options = choices(page, state, appearance, themeMode, saved, imported)
+                if (page == MenuPage.USER_THEMES || page == MenuPage.DELETE_THEME) {
+                    LaunchedEffect(page, options.size) {
+                        if (menu == page && options.isNotEmpty() && cursor > options.lastIndex) cursor = options.lastIndex
+                    }
+                }
                 val menuList = rememberLazyListState()
                 val navigation = rememberPocketListCursor(menuList,
                     cursor.takeIf { it in options.indices && !promptVisible && operationDialog == null })
                 ReportPocketListCursor(navigation) { reportList(BrowserList.MAIN_MENU, it) }
-                val title = stringResource(page.title)
+                val target = if (page == MenuPage.CONFIRM_THEME) saved.firstOrNull { it.id == removingTheme } else null
+                val title = if (target != null) stringResource(R.string.theme_confirm_remove, target.palette.name)
+                    else stringResource(page.title)
                 if (page == MenuPage.DISPLAY || page == MenuPage.SORT || page == MenuPage.GROUP) {
                     val code = stringResource(state.active.shortName)
                     val heading = stringResource(R.string.panel_menu_title, title, code)
@@ -1918,15 +2031,16 @@ private fun FileExplorerContent(
                             restoreFavoriteFocus = false
                         }
                         SettingsMenuRow(
-                            stringResource(item.title), item.icon, focused = navigation.accepts(index),
+                            item.label ?: stringResource(item.title), item.icon, focused = navigation.accepts(index),
                             modifier = if (favorite) Modifier.focusRequester(favoriteFocus) else Modifier,
                             detail = item.detailText ?: item.detail?.let { stringResource(it) },
                             trailing = when (item.title) {
                                 R.string.language -> stringResource(AppLanguageSettings.current.title)
-                                R.string.theme_title -> stringResource(themeMode.title)
+                                R.string.theme_title -> imported?.palette?.name ?: stringResource(themeMode.title)
                                 else -> null
                             },
-                            singleChoice = page == MenuPage.LANGUAGE || page == MenuPage.GROUP || page.category != null,
+                            singleChoice = page == MenuPage.LANGUAGE || page == MenuPage.GROUP || page.category != null ||
+                                (page == MenuPage.USER_THEMES && item.label != null),
                             checked = item.selected.takeIf { item.toggle }, selected = item.selected,
                             onChoose = if (item.title == R.string.project_themes) null else ({ cursor = index; item.choose() })
                         )
@@ -2226,7 +2340,7 @@ internal data class PanelPageTarget(val request: Long, val cursor: String, val d
 private data class MenuChoice(
     val title: Int, val selected: Boolean = false, val toggle: Boolean = false,
     val icon: Int = browserMenuIcon(title), val detail: Int? = null, val enabled: Boolean = true,
-    val detailText: String? = null, val choose: () -> Unit
+    val detailText: String? = null, val label: String? = null, val choose: () -> Unit
 )
 
 private fun browserMenuIcon(title: Int): Int = when (title) {
@@ -2249,6 +2363,7 @@ private fun browserMenuIcon(title: Int): Int = when (title) {
     R.string.browser_sort_extension -> R.drawable.ic_context_select_extension
     R.string.browser_show_hidden -> R.drawable.ic_toolbar_search
     R.string.browser_show_dates -> R.drawable.ic_settings_date
+    R.string.theme_users -> R.drawable.ic_theme_palette
     R.string.theme_lights -> R.drawable.ic_theme_sun
     R.string.theme_darks -> R.drawable.ic_theme_moon
     R.string.theme_credits, R.string.theme_mit, R.string.theme_apache -> R.drawable.ic_home_document
@@ -2305,6 +2420,9 @@ private enum class MenuPage(val title: Int, val category: ThemeCategory? = null,
     CREDITS(R.string.theme_credits),
     MIT(R.string.theme_mit, licenseAsset = "theme-licenses.txt"),
     APACHE(R.string.theme_apache, licenseAsset = "tokyonight-LICENSE.txt"),
+    USER_THEMES(R.string.theme_users),
+    DELETE_THEME(R.string.theme_remove),
+    CONFIRM_THEME(R.string.theme_remove),
 }
 
 private val themePages = MenuPage.entries.filter { it.category != null }

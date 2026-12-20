@@ -7,12 +7,13 @@ import java.io.*
 import java.security.MessageDigest
 
 // Unlink before writing any private bytes. Closing the last descriptor reclaims the space.
-internal fun verifiedSnapshot(directory: File, source: OperationNode, check: () -> Unit = {}): RandomAccessFile {
+internal fun verifiedSnapshot(directory: File, source: OperationNode, check: () -> Unit = {},
+    onBytes: (Long) -> Unit = {}): RandomAccessFile {
     val path = File.createTempFile("view-", ".tmp", directory)
     val file = RandomAccessFile(path, "rw")
     try {
         if (!path.delete()) throw IOException(appText(Msg.pc_could_not_isolate_copy))
-        fillVerifiedSnapshot(file, source, check)
+        fillVerifiedSnapshot(file, source, check, onBytes)
         return file
     } catch (e: Throwable) {
         file.close()
@@ -20,7 +21,8 @@ internal fun verifiedSnapshot(directory: File, source: OperationNode, check: () 
     }
 }
 
-internal fun fillVerifiedSnapshot(file: RandomAccessFile, source: OperationNode, check: () -> Unit = {}) {
+internal fun fillVerifiedSnapshot(file: RandomAccessFile, source: OperationNode, check: () -> Unit = {},
+    onBytes: (Long) -> Unit = {}) {
         require(file.length() == 0L)
         val size = source.size ?: throw IOException(appText(Msg.pc_file_size_unknown))
         val digest = MessageDigest.getInstance("SHA-256")
@@ -35,6 +37,7 @@ internal fun fillVerifiedSnapshot(file: RandomAccessFile, source: OperationNode,
                 if (count > size) throw IOException(appText(Msg.pc_file_changed))
                 file.write(bytes, 0, n)
                 digest.update(bytes, 0, n)
+                onBytes(n.toLong())
             }
         }
         if (file.length() != size) throw IOException(appText(Msg.pc_incomplete_copy))
@@ -45,6 +48,7 @@ internal fun fillVerifiedSnapshot(file: RandomAccessFile, source: OperationNode,
             val n = file.read(bytes)
             if (n < 0) break
             digest.update(bytes, 0, n)
+            onBytes(n.toLong())
         }
         if (!expected.contentEquals(digest.digest())) throw IOException(appText(Msg.pc_copy_verification_failed))
         file.seek(0)

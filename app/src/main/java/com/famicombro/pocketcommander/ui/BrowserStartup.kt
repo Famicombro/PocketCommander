@@ -14,6 +14,9 @@ internal interface BrowserStartup : BrowserLaunchSettings {
     var showDates: Boolean
         get() = false
         set(_) {}
+    var importedThemeId: String?
+        get() = null
+        set(_) {}
     var themeMode: ThemeMode
         get() = ThemeMode.SYSTEM
         set(_) {}
@@ -74,6 +77,10 @@ internal class BrowserStartupPreferences(context: Context) : BrowserStartup {
     override var showDates: Boolean
         get() = preferences.getBoolean("show_dates", true)
         set(value) { preferences.edit { putBoolean("show_dates", value) } }
+
+    override var importedThemeId: String?
+        get() = preferences.getString("imported_theme_id", null)
+        set(value) { preferences.edit { putString("imported_theme_id", value) } }
 
     override var themeMode: ThemeMode
         get() = preferences.getString("theme_mode", null).let { saved ->

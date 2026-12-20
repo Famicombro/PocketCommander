@@ -2,6 +2,7 @@ package com.famicombro.pocketcommander.ui
 
 import com.famicombro.pocketcommander.R.string as Msg
 import com.famicombro.pocketcommander.appText
+import com.famicombro.pocketcommander.ui.theme.ImportedTheme
 import com.famicombro.pocketcommander.workerError
 
 import android.content.ActivityNotFoundException
@@ -26,6 +27,8 @@ import com.famicombro.pocketcommander.filesystem.FailureEvent
 import com.famicombro.pocketcommander.filesystem.logOperationFailure
 import com.famicombro.pocketcommander.filesystem.OperationFailure
 import com.famicombro.pocketcommander.filesystem.OperationSource
+import com.famicombro.pocketcommander.filesystem.OpenFileProvider
+import com.famicombro.pocketcommander.filesystem.ShareIntentSpec
 import com.famicombro.pocketcommander.filesystem.OperationStorage
 import com.famicombro.pocketcommander.filesystem.ReadMode
 import com.famicombro.pocketcommander.filesystem.SafTransferListings
@@ -134,15 +137,18 @@ internal sealed interface FileOperationDialog {
         val panel: PanelId,
         val directory: BrowserLocation,
         val source: OperationSource?,
-        val archiveItems: List<OperationSource>? = null
+        val archiveItems: List<OperationSource>? = null,
+        val theme: ImportedTheme? = null
     ) : FileOperationDialog {
         val navigation = InputNavigation()
         val title = when {
+            theme != null -> appText(Msg.theme_export)
             archiveItems != null -> appText(Msg.pc_create_zip_archive)
             source == null -> appText(Msg.pc_new_folder)
             else -> appText(Msg.pc_rename)
         }
-        private val initial = source?.item?.name ?: if (archiveItems != null) appText(Msg.pc_archive_zip) else ""
+        private val initial = theme?.name?.replace(Regex("[^\\p{L}\\p{N} _-]"), "_")
+            ?: source?.item?.name ?: if (archiveItems != null) appText(Msg.pc_archive_zip) else ""
         var value by mutableStateOf(TextFieldValue(initial,
             TextRange(0, if (source?.item?.isDirectory == false) extensionStart(initial) else initial.length)))
         var error by mutableStateOf<String?>(null)
@@ -317,6 +323,84 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         notifyFailure(appText(Msg.pc_install_apk), appText(message))
     }
 
+    fun share(
+        scope: CoroutineScope, context: Context, storage: OperationStorage, items: List<OperationSource>,
+        canLaunch: () -> Boolean, launch: (Intent) -> Unit
+    ) {
+        if (dialog != null || items.isEmpty() || items.any { it.item.isDirectory }) return
+        val title = appText(Msg.context_share)
+        val active = FileOperationDialog.Running(title)
+        progress.value = OperationProgress()
+        dialog = active
+        running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val reporter = ProgressReporter(SystemClock::elapsedRealtime, { progress.value = it },
+                onPhase = { active.phase.value = it })
+            val batch = OpenFileProvider.Batch(context, reporter::bytesProcessed)
+            val ticker = reporter.startSampling(scope)
+            var sent = false
+            try {
+                val chooser = withContext(Dispatchers.IO) {
+                    val job = currentCoroutineContext()
+                    fun prepare(resolve: (OperationSource) -> OperationNode): Intent {
+                        // Protected and archived streams are copied and then read back for verification.
+                        val counter = ProgressTotalCounter()
+                        for (source in items) {
+                            job.ensureActive()
+                            val snapshot = source.parent is BrowserLocation.Adb || source.parent is BrowserLocation.Archive
+                            counter.file(if (snapshot) source.item.size?.takeIf { it <= Long.MAX_VALUE / 2 }?.times(2) else 0L)
+                        }
+                        val totals = counter.totals()
+                        reporter.begin(ProgressStage.WORK, totals, countBased = (totals.bytes ?: 0L) == 0L)
+                        val streams = items.map { item ->
+                            job.ensureActive()
+                            reporter.fileStarted(item.item.name)
+                            val stream = storage.shareStream(resolve(item), batch) { job.ensureActive() }
+                            reporter.fileProcessed()
+                            stream
+                        }
+                        return ShareIntentSpec(streams).chooser(title)
+                    }
+                    val archive = items.first().parent as? BrowserLocation.Archive
+                    val intent = if (archive == null) {
+                        val listings = SafTransferListings()
+                        prepare { storage.source(it, safListings = listings) }
+                    } else {
+                        reporter.begin(ProgressStage.ZIP_READ, ProgressTotals(bytes = archive.source.item.size),
+                            archive.source.item.name)
+                        storage.withArchive(archive.source, { reporter.bytesProcessed(it.toLong()) }) { root, node ->
+                            prepare { source ->
+                                require(source.parent == archive)
+                                val entry = root.at(archive.segments + source.item.name)
+                                require(entry.item().resource.id == source.item.resource.id &&
+                                    entry.size == source.item.size && entry.modified == source.item.lastModified)
+                                node(entry, source.item.name)
+                            }
+                        }
+                    }
+                    job.ensureActive()
+                    batch.publish()
+                    intent
+                }
+                currentCoroutineContext().ensureActive()
+                if (canLaunch() && dialog === active) {
+                    launch(chooser)
+                    sent = true
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: ActivityNotFoundException) {
+                notifyFailure(title, appText(Msg.pc_no_compatible_app_found))
+            } catch (_: Exception) {
+                notifyFailure(title, appText(Msg.pc_file_unavailable_or_access_denied_by))
+            } finally {
+                ticker.cancel()
+                reporter.finish(sent)
+                if (!sent) withContext(NonCancellable + Dispatchers.IO) { batch.discard() }
+                if (dialog === active) dialog = null
+            }
+        }
+    }
+
     suspend fun openExternal(
         context: Context, storage: OperationStorage, source: OperationSource, chooser: Boolean,
         checkHandler: Boolean, chooserTitle: String, canLaunch: () -> Boolean, launch: (Intent) -> Unit
@@ -343,15 +427,76 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         }
     }
 
+    fun importPalette(scope: CoroutineScope, storage: OperationStorage, browser: BrowserViewModel, file: OperationSource) {
+        if (dialog != null) return
+        val title = appText(Msg.theme_import)
+        val active = FileOperationDialog.Running(title)
+        progress.value = OperationProgress()
+        dialog = active
+        running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val theme = withContext(Dispatchers.IO) { readThemeDocument(storage.source(file)) }
+                browser.importTheme(theme)
+                notifySuccess(title, appText(Msg.theme_imported))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                notifyFailure(title, appText(Msg.theme_import_failed))
+            } finally {
+                if (dialog === active) dialog = null
+            }
+        }
+    }
+
+    fun nameTheme(panel: PanelId, directory: BrowserLocation, theme: ImportedTheme) {
+        dialog = FileOperationDialog.Name(panel, directory, source = null, theme = theme)
+    }
+
+    private fun exportPalette(
+        scope: CoroutineScope, storage: OperationStorage, browser: BrowserViewModel,
+        edit: FileOperationDialog.Name, theme: ImportedTheme, name: String
+    ) {
+        if (!mutation.tryLock()) {
+            edit.error = appText(Msg.pc_wait_for_the_other_file_operation)
+            return
+        }
+        val active = FileOperationDialog.Running(edit.title)
+        progress.value = OperationProgress()
+        dialog = active
+        running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val written = withContext(Dispatchers.IO) {
+                    if (edit.directory.zipWritableLocation() == null || !storage.canCreateIn(edit.directory))
+                        throw SecurityException()
+                    exportThemeDocument(theme, name, storage.directory(edit.directory), storage.temporaryCache) { details ->
+                        awaitConflict(details, BrowserLocation.Private(), edit.directory).choice
+                    }
+                }
+                if (written) {
+                    browser.refreshAfterOperations()
+                    notifySuccess(edit.title, appText(Msg.theme_exported))
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                notifyFailure(edit.title, appText(Msg.theme_export_failed))
+            } finally {
+                mutation.unlock()
+                if (dialog === active) dialog = null
+            }
+        }
+    }
+
     fun submitName(scope: CoroutineScope, storage: OperationStorage, browser: BrowserViewModel, edit: FileOperationDialog.Name) {
         if (dialog !== edit || edit.submitting) return
         val name = edit.value.text
         try {
-            validateOperationName(name)
+            if (edit.theme != null) themeExportName(name) else validateOperationName(name)
         } catch (error: Exception) {
             edit.error = describe(error)
             return
         }
+        edit.theme?.let { return exportPalette(scope, storage, browser, edit, it, name) }
         edit.archiveItems?.let { items ->
             val archiveName = if (name.endsWith(".zip", ignoreCase = true)) name else "$name.zip"
             val modes = items.mapNotNull { it.parent.operationReadMode() }.toSet()

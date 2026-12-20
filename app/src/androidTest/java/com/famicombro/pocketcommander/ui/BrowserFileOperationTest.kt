@@ -44,6 +44,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.famicombro.pocketcommander.AppLanguage
 import com.famicombro.pocketcommander.AppLanguageSettings
 import com.famicombro.pocketcommander.ui.theme.ThemeMode
+import com.famicombro.pocketcommander.ui.theme.customPalette
+import com.famicombro.pocketcommander.ui.theme.ThemeStore
 import com.famicombro.pocketcommander.ui.theme.PocketCommanderTheme
 import androidx.compose.runtime.Composable
 import com.famicombro.pocketcommander.R
@@ -147,6 +149,45 @@ class BrowserFileOperationTest {
         waitForText(resources.getString(R.string.appearance_title))
         press(KeyEvent.KEYCODE_BUTTON_B)
         assertToolbarFocusAbsent()
+    }
+
+    @Test
+    fun themePathPickerCancelsExportsReplacesAndImports() {
+        showBrowser(theme = ThemeMode.NORD) {
+            File(source.parentFile, "Mint.pctheme").writeText("original")
+        }
+        val target = File(source.parentFile, "Mint.pctheme")
+        val initial = compose.runOnIdle { browser.state.value.first.cursorId }
+        fun tap(text: String) = compose.onNodeWithText(text).performScrollTo().performClick()
+        compose.onNodeWithContentDescription(requireNotNull(AppLanguageSettings.resources).getString(R.string.browser_settings)).performClick()
+        tap("Оформление")
+        tap("Тема")
+        tap("Пользовательские темы")
+        tap("Импорт .pctheme")
+        waitForFile(target.name)
+        compose.onNode(fileName(source.name)).assertDoesNotExist()
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        waitForText("Пользовательские темы")
+        assertEquals("original", target.readText())
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        waitForText("Выберите папку назначения")
+        compose.onNodeWithText("Выбрать эту папку", substring = true).performClick()
+        enterName("Mint")
+        waitForText("Конфликт имён")
+        assertEquals("original", target.readText())
+        tap("Заменить")
+        compose.waitUntil(8_000) { target.readText().startsWith("{") }
+        waitForText("Пользовательские темы")
+        tap("Импорт .pctheme")
+        waitForFile(target.name)
+        compose.onNode(fileName(target.name)).performClick()
+        compose.waitUntil(8_000) { browser.savedThemes.value.size == 1 }
+        waitForText("Пользовательские темы")
+        compose.runOnIdle {
+            assertEquals(initial, browser.state.value.first.cursorId)
+            assertEquals(ThemeMode.NORD.customPalette()!!.first.surface, browser.savedThemes.value.single().palette.scheme.surface)
+        }
     }
 
     @Test
@@ -925,7 +966,8 @@ class BrowserFileOperationTest {
                     discoverVolumes = { emptyList() },
                     checkAccess = { SharedAccessStatus.LEGACY_UNAVAILABLE },
                     hasSafAccess = { false },
-                    testScope = scope
+                    testScope = scope,
+                    themeStore = ThemeStore { File(fixture, "themes") }
                 )
             }
             val input = remember { AndroidInputAdapter(context) }

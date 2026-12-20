@@ -28,10 +28,11 @@ internal data class OpenTarget(val uri: Uri, val mime: String) {
 
 class OpenFileProvider : ContentProvider() {
     private data class Grant(
-        val node: OperationNode,
+        val name: String,
+        val local: LocalOperationNode?,
         val size: Long?,
         val mime: String,
-        val expires: Long,
+        var expires: Long,
         val snapshot: ExternalSnapshot?
     )
 
@@ -70,30 +71,57 @@ class OpenFileProvider : ContentProvider() {
         }
 
         internal fun register(context: Context, node: OperationNode, mime: String): Uri {
-            require(node is LocalOperationNode || node is AdbNode)
-            discardExpiredGrants()
+            val batch = Batch(context)
+            val uri = batch.prepare(node, mime) {}
+            batch.publish()
+            return uri
+        }
+    }
+
+    // Keep ZIP handles out of grants. Only the verified anonymous copy survives extraction.
+    internal class Batch(private val context: Context, private val onBytes: (Long) -> Unit = {}) {
+        private val pending = linkedMapOf<String, Grant>()
+
+        fun prepare(node: OperationNode, mime: String, check: () -> Unit): Uri {
+            require(!node.isDirectory && (node is LocalOperationNode || node is AdbNode || node.hasImmutableZipSnapshot()))
             val token = UUID.randomUUID().toString()
             val size = node.size
-            val snapshot = if (node is AdbNode) {
+            val snapshot = if (node !is LocalOperationNode) {
                 val stage = OperationCache.get(context.cacheDir).create(size, anonymous = true)
                 try {
-                    val descriptor = verifiedSnapshot(stage.directory, node).use { ParcelFileDescriptor.dup(it.fd) }
+                    val descriptor = verifiedSnapshot(stage.directory, node, check, onBytes).use { ParcelFileDescriptor.dup(it.fd) }
                     ExternalSnapshot(descriptor, stage)
                 } catch (error: Throwable) {
                     stage.close()
                     throw error
                 }
             } else null
-            val grant = Grant(node, size, mime, SystemClock.elapsedRealtime() + GRANT_MILLIS, snapshot)
-            synchronized(grants) { grants[token] = grant }
-            cacheScope.launch {
-                delay(GRANT_MILLIS)
-                val expired = synchronized(grants) { grants.remove(token) }
-                runCatching { expired?.snapshot?.close() }
-                    .onFailure { logOperationFailure(FailureEvent.SNAPSHOT_RELEASE, it) }
-            }
+            pending[token] = Grant(node.name, node as? LocalOperationNode, size, mime, 0, snapshot)
             return Uri.Builder().scheme("content").authority("${context.packageName}.open")
                 .appendPath(token).build()
+        }
+
+        // Start one lifetime for the whole selection only after all streams are ready.
+        fun publish() {
+            if (pending.isEmpty()) return
+            discardExpiredGrants()
+            val expiry = SystemClock.elapsedRealtime() + GRANT_MILLIS
+            pending.values.forEach { it.expires = expiry }
+            synchronized(grants) { grants.putAll(pending) }
+            cacheScope.launch {
+                delay(GRANT_MILLIS)
+                discardExpiredGrants()
+            }
+        }
+
+        fun discard() {
+            for ((token, grant) in pending) {
+                if (grant.expires == 0L || synchronized(grants) { grants.remove(token) === grant }) {
+                    runCatching { grant.snapshot?.close() }
+                        .onFailure { logOperationFailure(FailureEvent.SNAPSHOT_RELEASE, it) }
+                }
+            }
+            pending.clear()
         }
     }
 
@@ -125,7 +153,7 @@ class OpenFileProvider : ContentProvider() {
         return MatrixCursor(columns).apply {
             addRow(columns.map {
                 when (it) {
-                    OpenableColumns.DISPLAY_NAME -> file.node.name
+                    OpenableColumns.DISPLAY_NAME -> file.name
                     OpenableColumns.SIZE -> file.size
                     else -> null
                 }
@@ -137,14 +165,10 @@ class OpenFileProvider : ContentProvider() {
         if (mode != "r") throw FileNotFoundException(appText(Msg.grant_read_only))
         return try {
             val grant = grant(uri)
-            when (val node = grant.node) {
-                is LocalOperationNode -> node.openReadDescriptor()
-                is AdbNode -> synchronized(grants) {
-                    if (grants[uri.lastPathSegment] !== grant) throw FileNotFoundException()
-                    val fd = requireNotNull(grant.snapshot).descriptor
-                    ParcelFileDescriptor.open(java.io.File("/proc/self/fd/${fd.fd}"), ParcelFileDescriptor.MODE_READ_ONLY)
-                }
-                else -> throw FileNotFoundException()
+            grant.local?.openReadDescriptor() ?: synchronized(grants) {
+                if (grants[uri.lastPathSegment] !== grant) throw FileNotFoundException()
+                val fd = requireNotNull(grant.snapshot).descriptor
+                ParcelFileDescriptor.open(java.io.File("/proc/self/fd/${fd.fd}"), ParcelFileDescriptor.MODE_READ_ONLY)
             }
         } catch (error: Exception) {
             throw FileNotFoundException(appText(Msg.selected_file_missing)).apply { initCause(error) }

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "Mint Graphite",
+  "dark": true,
+  "colors": {
+    "background": "#FF1D2427",
+    "surface": "#FF1D2427",
+    "onSurface": "#FFEAF3EC",
+    "primary": "#FF8DDEC3",
+    "firstPanel": "#FF7DBBFF",
+    "secondPanel": "#FFFF807B",
+    "cursor": "#CC354D54",
+    "onCursor": "#FFFFFFFF",
+    "fileName": "#EAF3EC",
+    "extension": "#8DDEC3",
+    "secondaryText": "#C2D3CD",
+    "selection": "#FFEDC26A"
+  }
+}

@@ -73,6 +73,7 @@ internal enum class ContextCommand(val label: Int) {
     SELECT_EXTENSION(R.string.hotkey_select_extension),
     CLEAR_SELECTION(R.string.context_clear_selection),
     OPEN_WITH(R.string.context_open_with),
+    SHARE(R.string.context_share),
     ADD_FAVORITE(R.string.favorite_add_context),
     DELETE(R.string.context_delete),
     GO_TO_FOLDER(R.string.context_go_to_folder),
@@ -98,6 +99,7 @@ internal enum class ContextCommand(val label: Int) {
         SELECT_EXTENSION -> R.drawable.ic_context_select_extension
         CLEAR_SELECTION -> R.drawable.ic_context_clear_selection
         OPEN_WITH -> R.drawable.ic_context_open_with
+        SHARE -> R.drawable.ic_context_share
         DELETE -> R.drawable.ic_context_delete
         ADD_FAVORITE -> R.drawable.ic_favorite_star
         GO_TO_FOLDER -> R.drawable.ic_context_go_to_folder
@@ -151,6 +153,7 @@ internal data class ContextMenuState(
     val canCreate: Boolean = true,
     val canRename: Boolean = true,
     val canOpenWith: Boolean = true,
+    val canShare: Boolean = false,
     val searchResults: Boolean = false,
     val canGoToFolder: Boolean = false,
     val insideArchive: Boolean = false,
@@ -181,7 +184,7 @@ internal data class ContextMenuState(
 
     private fun applicable(command: ContextCommand): Boolean {
         if (archiveSubmenu) return command in archiveActions && (command != ContextCommand.ZIP_CREATE || canCreate)
-        if (insideArchive && command !in listOf(ContextCommand.ARCHIVER, ContextCommand.PROPERTIES,
+        if (insideArchive && command !in listOf(ContextCommand.SHARE, ContextCommand.ARCHIVER, ContextCommand.PROPERTIES,
                 ContextCommand.SELECT_ALL, ContextCommand.CLEAR_SELECTION)) return false
         val hasItems = subject is ContextSubject.Item || subject is ContextSubject.Selection
         return when (command) {
@@ -197,6 +200,7 @@ internal data class ContextMenuState(
             ContextCommand.ADD_FAVORITE -> canAddFavorite && !searchResults
             ContextCommand.RENAME -> hasItems && canRename
             ContextCommand.OPEN_WITH -> hasItems && canOpenWith
+            ContextCommand.SHARE -> hasItems && !practice && canShare
             ContextCommand.ARCHIVER -> archiveActions.any { it != ContextCommand.ZIP_CREATE || canCreate }
             else -> false
         }

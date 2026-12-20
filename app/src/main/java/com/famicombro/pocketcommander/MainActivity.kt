@@ -96,6 +96,9 @@ class MainActivity : ComponentActivity() {
                     hasSafAccess = { files.hasSafAccess(it.treeUri.toUri()) },
                     sortPreferences = PanelSortPreferences(context),
                     startup = BrowserStartupPreferences(context),
+                    themeStore = com.famicombro.pocketcommander.ui.theme.ThemeStore {
+                        java.io.File(context.noBackupFilesDir, "themes")
+                    },
                     foregroundContext = context
                 ) as T
             }
@@ -133,14 +136,15 @@ class MainActivity : ComponentActivity() {
                 LocalPocketCursorAction provides input::cursorActionVersion
             ) {
                 val themeMode = browser.themeMode.collectAsState().value
-                val darkTheme = themeMode.isDark(isSystemInDarkTheme())
+                val imported = browser.importedTheme.collectAsState().value?.palette
+                val darkTheme = imported?.dark ?: themeMode.isDark(isSystemInDarkTheme())
                 SideEffect {
                     WindowCompat.getInsetsController(window, window.decorView).apply {
                         isAppearanceLightStatusBars = !darkTheme
                         isAppearanceLightNavigationBars = !darkTheme
                     }
                 }
-                PocketCommanderTheme(mode = themeMode) {
+                PocketCommanderTheme(mode = themeMode, imported = imported) {
                     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                         val modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
                         val screenState = rememberSaveableStateHolder()

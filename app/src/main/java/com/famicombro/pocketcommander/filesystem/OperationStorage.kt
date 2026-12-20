@@ -109,7 +109,7 @@ internal class SafChildIndex(initial: Map<String, String>) {
 internal class OperationStorage(private val context: Context) {
     private val shared = SharedStorageAccess(context)
     private val resolver = context.contentResolver
-    private val temporaryCache by lazy { OperationCache.get(context.cacheDir) }
+    internal val temporaryCache by lazy { OperationCache.get(context.cacheDir) }
     private val archiveIndexes = linkedMapOf<OperationSource, ArchiveEntry>()
 
     suspend fun listArchive(location: BrowserLocation.Archive): Result<List<FileItem>> = withContext(Dispatchers.IO) {
@@ -284,6 +284,17 @@ internal class OperationStorage(private val context: Context) {
             }
             else -> null
         }
+    }
+
+    fun shareStream(node: OperationNode, batch: OpenFileProvider.Batch, check: () -> Unit): ShareStream {
+        require(!node.isDirectory)
+        if (node is SafNode) {
+            val uri = node.readUri()
+            return ShareStream(uri.toString(), externalFileMimeType(node.name, resolver.getType(uri)))
+        }
+        if (node is LocalOperationNode) node.openReadDescriptor().close()
+        val mime = externalFileMimeType(node.name, providerMime = null)
+        return ShareStream(batch.prepare(node, mime, check).toString(), mime)
     }
 
     fun openTarget(source: OperationSource, forInstallation: Boolean = false): OpenTarget {

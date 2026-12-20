@@ -251,6 +251,7 @@
     <string name="context_delete">Delete</string>
     <string name="context_select_all">Select all</string>
     <string name="context_clear_selection">Clear selection</string>
+    <string name="context_share">Share</string>
     <string name="context_open_with">Open with</string>
     <string name="context_directory">Current folder</string>
     <string name="context_test_menu">Test menu. File operations are disabled.</string>
@@ -662,6 +663,19 @@
     <string name="pc_copy_files_retained">Completed files retained from incomplete folders: %1$d</string>
     <string name="pc_extracting_and_verifying">Extracting and verifying files</string>
     <string name="appearance_title">Appearance</string>
+    <string name="theme_users">Custom themes</string>
+    <string name="theme_picker_open">Open</string>
+    <string name="theme_choose_file">Open a .pctheme file</string>
+    <string name="theme_import">Import .pctheme</string>
+    <string name="theme_export">Export current theme</string>
+    <string name="theme_remove">Delete a theme</string>
+    <string name="theme_confirm_remove">Delete “%1$s”?</string>
+    <string name="theme_delete_copy">Only the imported copy will be removed.</string>
+    <string name="theme_imported">Theme imported. Select it to apply.</string>
+    <string name="theme_exported">Theme exported</string>
+    <string name="theme_import_failed">Could not import theme. Check the .pctheme file and access.</string>
+    <string name="theme_export_failed">Could not save the .pctheme file</string>
+    <string name="theme_delete_failed">Could not delete the theme</string>
     <string name="theme_title">Theme</string>
     <string name="theme_system">Auto</string>
     <string name="theme_standard">Standard</string>

@@ -46,7 +46,9 @@ internal fun SettingsMenuRow(
             if (detail != null) Text(detail, color = ink, style = MaterialTheme.typography.bodySmall)
         }
         if (trailing != null) {
-            Text(trailing, color = ink, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 8.dp))
+            Text(trailing, color = ink, style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(start = 8.dp).widthIn(max = 180.dp),
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
         if (checked != null || selected) {
             Box(Modifier.padding(start = 8.dp).size(28.dp), contentAlignment = Alignment.Center) {

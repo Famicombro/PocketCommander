@@ -72,6 +72,7 @@ internal data class PocketColors(
     val toolbarCursor: Color,
     val selection: Color,
     val fileIcon: Color,
+    val fileName: Color,
     val extension: Color,
     val secondaryText: Color,
     val divider: Color,
@@ -85,6 +86,7 @@ internal data class PocketColors(
             toolbarCursor = scheme.primary,
             selection = scheme.primary,
             fileIcon = scheme.onSurfaceVariant,
+            fileName = scheme.onSurface,
             extension = scheme.primary,
             secondaryText = scheme.onSurfaceVariant,
             divider = scheme.outlineVariant
@@ -93,18 +95,19 @@ internal data class PocketColors(
 }
 
 private val LocalPocketColors = compositionLocalOf<PocketColors?> { null }
+internal val LocalImportedTheme = compositionLocalOf<ImportedTheme?> { null }
 internal val LocalThemeMode = compositionLocalOf { ThemeMode.SYSTEM }
 
 internal val pocketColors: PocketColors
     @Composable get() = LocalPocketColors.current ?: PocketColors.from(MaterialTheme.colorScheme)
 
-private val DarkColorScheme = darkColorScheme(
+internal val DarkColorScheme = darkColorScheme(
     primary = Purple80,
     secondary = PurpleGrey80,
     tertiary = Pink80
 )
 
-private val LightColorScheme = lightColorScheme(
+internal val LightColorScheme = lightColorScheme(
     primary = Purple40,
     secondary = PurpleGrey40,
     tertiary = Pink40
@@ -126,10 +129,11 @@ internal fun PocketCommanderTheme(
     darkTheme: Boolean = mode.isDark(isSystemInDarkTheme()),
     // Dynamic color is available on Android 12+
     dynamicColor: Boolean = true,
+    imported: ImportedTheme? = LocalImportedTheme.current,
     content: @Composable () -> Unit
 ) {
     val palette = remember(mode) { mode.customPalette() }
-    val colorScheme = palette?.first ?: when {
+    val colorScheme = imported?.scheme ?: palette?.first ?: when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -139,8 +143,9 @@ internal fun PocketCommanderTheme(
         else -> LightColorScheme
     }
 
-    val colors = palette?.second ?: remember(colorScheme) { PocketColors.from(colorScheme) }
-    CompositionLocalProvider(LocalPocketColors provides colors, LocalThemeMode provides mode) {
+    val colors = imported?.pocket ?: palette?.second ?: remember(colorScheme) { PocketColors.from(colorScheme) }
+    CompositionLocalProvider(LocalPocketColors provides colors, LocalThemeMode provides mode,
+        LocalImportedTheme provides imported) {
         MaterialTheme(colorScheme = colorScheme, typography = Typography, content = content)
     }
 }

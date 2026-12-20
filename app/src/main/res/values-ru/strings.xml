@@ -251,6 +251,7 @@
     <string name="context_delete">Удалить</string>
     <string name="context_select_all">Выделить всё</string>
     <string name="context_clear_selection">Снять выделение</string>
+    <string name="context_share">Поделиться</string>
     <string name="context_open_with">Открыть с помощью</string>
     <string name="context_directory">Текущий каталог</string>
     <string name="context_test_menu">Тестовое меню. Файловые операции отключены.</string>
@@ -662,6 +663,19 @@
     <string name="pc_copy_files_retained">Сохранено завершённых файлов из незавершённых папок: %1$d</string>
     <string name="pc_extracting_and_verifying">Распаковка и проверка файлов</string>
     <string name="appearance_title">Оформление</string>
+    <string name="theme_users">Пользовательские темы</string>
+    <string name="theme_picker_open">Открыть</string>
+    <string name="theme_choose_file">Откройте файл .pctheme</string>
+    <string name="theme_import">Импорт .pctheme</string>
+    <string name="theme_export">Экспорт текущей темы</string>
+    <string name="theme_remove">Удалить тему</string>
+    <string name="theme_confirm_remove">Удалить «%1$s»?</string>
+    <string name="theme_delete_copy">Удалится только импортированная копия.</string>
+    <string name="theme_imported">Тема импортирована. Выберите её для применения.</string>
+    <string name="theme_exported">Тема экспортирована</string>
+    <string name="theme_import_failed">Не удалось импортировать тему. Проверьте файл .pctheme и доступ к нему.</string>
+    <string name="theme_export_failed">Не удалось сохранить файл .pctheme</string>
+    <string name="theme_delete_failed">Не удалось удалить тему</string>
     <string name="theme_title">Тема</string>
     <string name="theme_system">Авто</string>
     <string name="theme_standard">Стандартная</string>
