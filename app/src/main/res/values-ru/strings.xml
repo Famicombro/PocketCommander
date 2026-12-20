@@ -693,6 +693,8 @@
     <string name="theme_standard">Стандартная</string>
     <string name="theme_lights">Светлые темы</string>
     <string name="theme_darks">Тёмные темы</string>
+    <string name="about">О программе</string>
+    <string name="about_details">Версия %1$s\nСборка %2$d\nДата сборки %3$s</string>
     <string name="theme_credits">Лицензии и авторство</string>
     <string name="theme_mit">Авторские уведомления и лицензия MIT</string>
     <string name="theme_apache">Лицензия Apache 2.0</string>

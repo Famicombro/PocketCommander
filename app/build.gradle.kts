@@ -1,7 +1,19 @@
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
+
+// Gradle rechecks the day when reusing the configuration cache.
+abstract class ApkBuildDate : ValueSource<String, ValueSourceParameters.None> {
+    override fun obtain(): String =
+        LocalDate.now().format(DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.ROOT))
+}
+
+val apkBuildDate = providers.of(ApkBuildDate::class) {}.get()
 
 android {
     namespace = "com.famicombro.pocketcommander"
@@ -13,8 +25,9 @@ android {
         applicationId = "com.famicombro.pocketcommander"
         minSdk = 26
         targetSdk = 37
-        versionCode = 202
-        versionName = "0.20.2"
+        versionCode = 203
+        versionName = "0.20.3"
+        buildConfigField("String", "BUILD_DATE", "\"$apkBuildDate\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -39,6 +52,7 @@ android {
     }
     buildFeatures {
         aidl = true
+        buildConfig = true
         compose = true
     }
 }

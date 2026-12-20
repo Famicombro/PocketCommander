@@ -693,6 +693,8 @@
     <string name="theme_standard">Standard</string>
     <string name="theme_lights">Light themes</string>
     <string name="theme_darks">Dark themes</string>
+    <string name="about">About</string>
+    <string name="about_details">Version %1$s\nBuild %2$d\nBuild date %3$s</string>
     <string name="theme_credits">Licenses &amp; credits</string>
     <string name="theme_mit">Credits and MIT license</string>
     <string name="theme_apache">Apache License 2.0</string>

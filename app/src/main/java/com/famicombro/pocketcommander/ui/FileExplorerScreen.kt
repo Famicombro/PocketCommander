@@ -88,6 +88,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.famicombro.pocketcommander.BuildConfig
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.ConflictChoice
 import com.famicombro.pocketcommander.filesystem.isZip
@@ -1385,9 +1386,19 @@ private fun FileExplorerContent(
                     if (!choosingFolder || snapshot.access == SharedAccessStatus.PERMISSION_REQUIRED ||
                         access.legacyWriteMissing(snapshot.access))
                         add(MenuChoice(R.string.browser_other) { show(MenuPage.OTHER, nested = true) })
-                    if (!choosingFolder) add(MenuChoice(R.string.theme_credits) { show(MenuPage.CREDITS, nested = true) })
+                    if (!choosingFolder) {
+                        add(MenuChoice(R.string.theme_credits) { show(MenuPage.CREDITS, nested = true) })
+                        add(MenuChoice(R.string.about, icon = R.drawable.ic_context_info) {
+                            show(MenuPage.ABOUT, nested = true)
+                        })
+                    }
                 }
             }
+            MenuPage.ABOUT -> listOf(
+                MenuChoice(R.string.app_name, detailText = appText(
+                    R.string.about_details, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, BuildConfig.BUILD_DATE
+                )) {}
+            )
             MenuPage.LANGUAGE -> AppLanguage.entries.map { language ->
                 MenuChoice(language.title, selected = AppLanguageSettings.current == language) {
                     AppLanguageSettings.select(context, language)
@@ -2051,7 +2062,6 @@ private fun FileExplorerContent(
                             modifier = if (favorite) Modifier.focusRequester(favoriteFocus) else Modifier,
                             detail = item.detailText ?: item.detail?.let { stringResource(it) },
                             trailing = when (item.title) {
-                                R.string.language -> stringResource(AppLanguageSettings.current.title)
                                 R.string.motion_single -> stringResource(motion.single.title)
                                 R.string.motion_dual -> stringResource(motion.dual.title)
                                 R.string.theme_title -> imported?.palette?.name ?: stringResource(themeMode.title)
@@ -2061,7 +2071,7 @@ private fun FileExplorerContent(
                                 page == MenuPage.LANGUAGE || page == MenuPage.GROUP || page.category != null ||
                                 (page == MenuPage.USER_THEMES && item.label != null),
                             checked = item.selected.takeIf { item.toggle }, selected = item.selected,
-                            onChoose = if (item.title == R.string.project_themes) null else ({ cursor = index; item.choose() })
+                            onChoose = if (page == MenuPage.ABOUT || item.title == R.string.project_themes) null else ({ cursor = index; item.choose() })
                         )
                     }
                 }
@@ -2437,6 +2447,7 @@ private enum class MenuPage(val title: Int, val category: ThemeCategory? = null,
     LIGHTS(ThemeCategory.LIGHT.title, ThemeCategory.LIGHT),
     DARKS(ThemeCategory.DARK.title, ThemeCategory.DARK),
     CREDITS(R.string.theme_credits),
+    ABOUT(R.string.about),
     MIT(R.string.theme_mit, licenseAsset = "theme-licenses.txt"),
     APACHE(R.string.theme_apache, licenseAsset = "tokyonight-LICENSE.txt"),
     USER_THEMES(R.string.theme_users),
