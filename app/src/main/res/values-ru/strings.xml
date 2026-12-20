@@ -735,4 +735,12 @@
     <string name="theme_one_light">One Light</string>
     <string name="theme_one_dark">One Dark</string>
     <string name="theme_dark">Тёмная</string>
+    <string name="checksums">Контрольные суммы</string>
+    <string name="checksum_calculating">Вычисление контрольных сумм…</string>
+    <string name="checksum_hint">Выберите сумму, чтобы скопировать её.</string>
+    <string name="checksum_copy_all">Копировать всё</string>
+    <string name="checksum_copied">Скопировано в буфер обмена</string>
+    <string name="checksum_copy_failed">Не удалось скопировать в буфер обмена.</string>
+    <string name="checksum_failed">Не удалось прочитать файл. Проверьте права доступа и подключение накопителя.</string>
+    <string name="checksum_progress">%1$s из %2$s · %3$d%%</string>
 </resources>

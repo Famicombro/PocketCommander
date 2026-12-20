@@ -735,4 +735,18 @@
     <string name="theme_one_light">One Light</string>
     <string name="theme_one_dark">One Dark</string>
     <string name="theme_dark">Dark</string>
+    <string name="checksums">Checksums</string>
+    <string name="checksum_calculating">Calculating checksums…</string>
+    <string name="checksum_hint">Select a checksum to copy it.</string>
+    <string name="checksum_copy_all">Copy all</string>
+    <string name="checksum_copied">Copied to clipboard</string>
+    <string name="checksum_copy_failed">Could not copy to clipboard.</string>
+    <string name="checksum_failed">Could not read the file. Check access and storage availability.</string>
+    <string name="checksum_progress">%1$s of %2$s · %3$d%%</string>
+    <string-array name="checksum_names" translatable="false">
+        <item>CRC32</item>
+        <item>MD5</item>
+        <item>SHA-1</item>
+        <item>SHA-256</item>
+    </string-array>
 </resources>

@@ -112,7 +112,9 @@ internal sealed interface FileOperationDialog {
             return true
         }
     }
-    data class Message(val title: String, val lines: List<String>) : FileOperationDialog
+    data class Message(
+        val title: String, val lines: List<String>, val propertyFile: OperationSource? = null
+    ) : FileOperationDialog
     class InstallApk(val source: OperationSource, allowed: Boolean) : FileOperationDialog {
         var stage by mutableStateOf(if (allowed) ApkInstallStage.PREPARING else ApkInstallStage.PERMISSION)
             private set
@@ -199,7 +201,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         private set
     val progress = MutableStateFlow(OperationProgress())
     val keepScreenOn: Boolean
-        get() = dialog is FileOperationDialog.Running || (dialog as? FileOperationDialog.Name)?.submitting == true
+        get() = (dialog as? ChecksumDialog)?.busy == true || dialog is FileOperationDialog.Running || (dialog as? FileOperationDialog.Name)?.submitting == true
     var confirmFocused by mutableStateOf(true)
     private var focusDialog: FileOperationDialog? = null
     private var focusConflict: FileConflict? = null
@@ -240,6 +242,10 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
 
     fun close() {
         when (val active = dialog) {
+            is ChecksumDialog -> {
+                active.job?.cancel()
+                dialog = active.parent
+            }
             is FileOperationDialog.Name -> if (!active.submitting) dialog = null
             is FileOperationDialog.Running -> if (active.asking) active.continueWork() else active.ask()
             else -> dialog = null
@@ -593,12 +599,38 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         if (notice === shown) notice = null
     }
 
-    fun properties(scope: CoroutineScope, storage: OperationStorage, items: List<OperationSource>) {
+    fun checksums(scope: CoroutineScope, storage: OperationStorage, parent: FileOperationDialog.Message) {
+        val source = parent.propertyFile ?: return
+        if (dialog !== parent || source.item.isDirectory) return
+        val window = ChecksumDialog(parent)
+        dialog = window
+        window.job = scope.launch {
+            try {
+                window.result = withContext(Dispatchers.IO) { window.read(storage, source) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                window.failure = appText(when (error) {
+                    is VolumeUnavailableException -> Msg.pc_storage_unavailable
+                    is AccessDeniedException, is SecurityException -> Msg.pc_item_access_denied
+                    is java.io.EOFException -> Msg.pc_file_changed
+                    is java.util.zip.ZipException -> Msg.pc_zip_checksum_error
+                    else -> Msg.checksum_failed
+                })
+            }
+        }
+    }
+
+    fun properties(
+        scope: CoroutineScope, storage: OperationStorage, items: List<OperationSource>, allowChecksums: Boolean = true
+    ) {
         if (items.isEmpty()) return
         val title = appText(Msg.pc_properties)
         dialog = FileOperationDialog.Running(title, counting = true)
         running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             var result: List<String>? = null
+            var propertyFile: OperationSource? = null
             try {
                 result = withContext(Dispatchers.IO) {
                     val archive = (items.first().parent as? BrowserLocation.Archive)?.source
@@ -632,13 +664,14 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                         if (properties.incomplete) add(appText(Msg.pc_partial_result_only_available_information_is))
                     }
                 }
+                if (allowChecksums) propertyFile = items.singleOrNull()?.takeUnless { it.item.isDirectory }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 logOperationFailure(FailureEvent.PROPERTIES, error)
                 result = listOf(appText(Msg.pc_could_not_load_properties, describe(error)))
             } finally {
-                dialog = result?.let { FileOperationDialog.Message(title, it) }
+                dialog = result?.let { FileOperationDialog.Message(title, it, propertyFile) }
             }
         }
     }

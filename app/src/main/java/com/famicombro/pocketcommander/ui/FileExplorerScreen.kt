@@ -794,7 +794,8 @@ private fun FileExplorerContent(
             }
             ContextCommand.PROPERTIES -> {
                 if (items.isEmpty()) operations.message(label, appText(Msg.pc_select_a_file_or_folder))
-                else browser.properties(operationStorage, items)
+                else browser.properties(operationStorage, items,
+                    allowChecksums = browser.search.session != null || browser.state.value.panel(id).selectedIds.size <= 1)
             }
             else -> Unit
         }
@@ -1569,6 +1570,17 @@ private fun FileExplorerContent(
                     { browser.submitName(operationStorage, dialog) }, operations::close)
                 return@handler true
             }
+            if (dialog is ChecksumDialog) {
+                when (action) {
+                    InputAction.MOVE_UP, InputAction.PAGE_UP -> dialog.move(-1)
+                    InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> dialog.move(1)
+                    InputAction.OPEN -> if (dialog.cursor == dialog.lastIndex) operations.close()
+                        else dialog.copy(context, dialog.cursor)
+                    InputAction.BACK -> operations.close()
+                    else -> Unit
+                }
+                return@handler true
+            }
             if (dialog is FileOperationDialog.Confirm) {
                 handleConfirmationAction(action, operations.confirmFocused, { operations.confirmFocused = it },
                     { confirmDelete(dialog.items) }, operations::close, input::stopRepeating)
@@ -1580,7 +1592,10 @@ private fun FileExplorerContent(
                 InputAction.OPEN -> when (dialog) {
                     is FileOperationDialog.Name, is FileOperationDialog.Confirm -> Unit // Handled above.
                     is FileOperationDialog.InstallApk -> if (operations.confirmFocused) advanceApkInstall(dialog) else operations.close()
-                    is FileOperationDialog.Message, is FileOperationDialog.Running -> operations.close()
+                    is FileOperationDialog.Message -> if (dialog.propertyFile != null && operations.confirmFocused)
+                        browser.checksums(operationStorage, dialog) else operations.close()
+                    is FileOperationDialog.Running -> operations.close()
+                    is ChecksumDialog -> Unit
                 }
                 InputAction.BACK -> operations.close()
                 else -> Unit
@@ -2285,7 +2300,8 @@ private fun FileExplorerContent(
             (conflict != null && (it as? FileOperationDialog.Running)?.let { running -> running.asking || running.cancelling } != true)
         }, PocketMotion.Dialog) { displayed, _ ->
             FileOperationOverlay(displayed, operations, operations.confirmFocused, ::confirmDelete, ::advanceApkInstall,
-                input.cancelLabel(), input.cancelLabel(appText(Msg.pc_continue)), input::stopRepeating)
+                input.cancelLabel(), input.cancelLabel(appText(Msg.pc_continue)), input::stopRepeating,
+                onChecksums = { browser.checksums(operationStorage, it) })
         }
         if (zipDestination != null && operationDialog == null) {
             ZipDestinationScreen(zipDestination,

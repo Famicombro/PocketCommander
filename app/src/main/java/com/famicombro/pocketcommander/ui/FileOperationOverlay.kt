@@ -2,7 +2,11 @@ package com.famicombro.pocketcommander.ui
 
 import com.famicombro.pocketcommander.ui.theme.pocketColors
 
+import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.R.string as Msg
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.ui.res.stringResource
 import com.famicombro.pocketcommander.appText
 
 import androidx.compose.foundation.background
@@ -81,7 +85,8 @@ internal fun FileOperationOverlay(
     onInstallAction: (FileOperationDialog.InstallApk) -> Unit,
     cancelLabel: String = appText(Msg.pc_cancel),
     continueLabel: String = appText(Msg.pc_continue),
-    stopInputRepeat: () -> Unit = {}
+    stopInputRepeat: () -> Unit = {},
+    onChecksums: (FileOperationDialog.Message) -> Unit
 ) {
     ConfirmationOverlayFrame {
         when (dialog) {
@@ -161,7 +166,16 @@ internal fun FileOperationOverlay(
             is FileOperationDialog.Message -> {
                 Text(dialog.title, style = MaterialTheme.typography.titleLarge)
                 dialog.lines.forEach { Text(it, Modifier.padding(top = 4.dp)) }
-                OperationButton(appText(Msg.pc_close), true, action = operations::close)
+                if (dialog.propertyFile == null) OperationButton(appText(Msg.pc_close), true, action = operations::close)
+                else ChecksumActions(
+                    listOf(ChecksumAction(Msg.checksums, R.drawable.ic_access_shield), ChecksumAction(Msg.pc_close)),
+                    if (confirmFocused) 0 else 1
+                ) { index ->
+                    if (index == 0) onChecksums(dialog) else operations.close()
+                }
+            }
+            is ChecksumDialog -> {
+                ChecksumContent(dialog, operations::close)
             }
         }
     }
@@ -329,6 +343,76 @@ private fun OperationButton(label: String, focused: Boolean, modifier: Modifier 
         Box(button.heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
             Text(label, color = if (focused) pocketColors.onCursor else scheme.primary,
                 style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+private data class ChecksumAction(
+    val title: Int, val icon: Int? = null, val detail: String? = null, val algorithm: String? = null
+)
+
+@Composable
+private fun ChecksumActions(actions: List<ChecksumAction>, cursor: Int, choose: (Int) -> Unit) {
+    val interactive = LocalPocketInteractive.current
+    val indicators = rememberPocketCursorGroup(cursor, actions.indices.toList())
+    Column(Modifier.pocketCursorGroup(indicators, pocketColors.cursor)) {
+        actions.forEachIndexed { index, action ->
+            val reveal = remember { BringIntoViewRequester() }
+            val focused = cursor == index
+            LaunchedEffect(interactive, focused) {
+                if (interactive && focused) reveal.bringIntoView()
+            }
+            SettingsMenuRow(
+                action.algorithm ?: stringResource(action.title), action.icon, focused,
+                modifier = Modifier.pocketCursorTarget(indicators, index).bringIntoViewRequester(reveal),
+                detail = action.detail, onChoose = if (interactive) ({ choose(index) }) else null
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChecksumContent(dialog: ChecksumDialog, close: () -> Unit) {
+    val context = LocalContext.current
+    val sums = dialog.result
+    val failure = dialog.failure
+    Text(stringResource(Msg.checksums), style = MaterialTheme.typography.titleLarge)
+    Text(requireNotNull(dialog.parent.propertyFile).item.name, style = MaterialTheme.typography.bodyMedium)
+    when {
+        sums != null -> {
+            val names = stringArrayResource(R.array.checksum_names)
+            val values = listOf(sums.crc32, sums.md5, sums.sha1, sums.sha256)
+            Text(stringResource(Msg.checksum_hint), style = MaterialTheme.typography.bodySmall,
+                color = pocketColors.secondaryText, modifier = Modifier.padding(vertical = 6.dp))
+            val actions = values.mapIndexed { index, value ->
+                ChecksumAction(Msg.checksums, R.drawable.ic_context_copy, value, names[index])
+            } + listOf(ChecksumAction(Msg.checksum_copy_all, R.drawable.ic_context_copy), ChecksumAction(Msg.pc_close))
+            ChecksumActions(actions, dialog.cursor) { index ->
+                if (index == actions.lastIndex) close() else {
+                    dialog.cursor = index
+                    dialog.copy(context, index)
+                }
+            }
+        }
+        failure != null -> {
+            Text(failure, color = MaterialTheme.colorScheme.error)
+            OperationButton(stringResource(Msg.pc_close), true, action = close)
+        }
+        else -> {
+            val progress by dialog.progress.collectAsState()
+            val total = progress.total
+            Text(stringResource(if (progress.preparing) Msg.pc_preparing_archive else Msg.checksum_calculating))
+            val bar = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+            if (total != null && total > 0) {
+                val ratio = (progress.bytes.toDouble() / total).coerceIn(0.0, 1.0)
+                LinearProgressIndicator(progress = { ratio.toFloat() }, modifier = bar)
+                Text(stringResource(Msg.checksum_progress, formatFileSize(progress.bytes), formatFileSize(total),
+                    (ratio * 100).toInt()))
+            } else {
+                LinearProgressIndicator(bar)
+                Text(formatFileSize(progress.bytes))
+            }
+            OperationButton(stringResource(Msg.pc_cancel), true, action = close)
         }
     }
 }
