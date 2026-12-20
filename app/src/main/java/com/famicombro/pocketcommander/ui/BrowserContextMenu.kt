@@ -14,6 +14,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -450,7 +451,7 @@ internal fun BrowserContextMenu(
                 if (menu.archiveSubmenu) {
                     val back = stringResource(R.string.browser_menu_back)
                     if (interactive) TextButton(onClick = onDismiss) { Text(back) }
-                    else Box(Modifier.height(48.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                    else Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
                         Text(back, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
                     }
                 }
@@ -500,7 +501,7 @@ internal fun BrowserContextMenu(
                             val enabled = menu.available(command)
                             val color = MaterialTheme.colorScheme.onSurface.let { if (enabled) it else it.copy(alpha = 0.35f) }
                             Row(
-                                Modifier.fillMaxWidth().height(rowHeight)
+                                Modifier.fillMaxWidth().heightIn(min = rowHeight)
                                     .testTag("context-row-${command.name}")
                                     .semantics { selected = chosen }
                                     .then(if (interactive) Modifier.clickable(enabled = enabled) { onChoose(command, false) } else Modifier)

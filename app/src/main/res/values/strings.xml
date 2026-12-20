@@ -679,6 +679,12 @@
     <string name="theme_delete_failed">Could not delete the theme</string>
     <string name="theme_title">Theme</string>
     <string name="theme_system">Auto</string>
+    <string name="font_size">Font size</string>
+    <string name="font_extra_small">Extra small — 80%</string>
+    <string name="font_small">Small — 90%</string>
+    <string name="font_default">Default — 100%</string>
+    <string name="font_large">Large — 110%</string>
+    <string name="font_extra_large">Extra large — 120%</string>
     <string name="motion_title">Animations</string>
     <string name="motion_single">Single panel</string>
     <string name="motion_dual">Dual panel</string>

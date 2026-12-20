@@ -91,6 +91,14 @@ internal class BrowserViewModel(
         return true
     }
 
+    private val mutableFontSize = MutableStateFlow(startup?.fontSizeOption ?: FontSizeOption.DEFAULT)
+    val fontSizeOption = mutableFontSize.asStateFlow()
+
+    fun setFontSize(option: FontSizeOption) {
+        startup?.fontSizeOption = option
+        mutableFontSize.value = option
+    }
+
     private val mutablePanelMotion = MutableStateFlow(startup?.panelMotion ?: PanelMotion())
     val panelMotion = mutablePanelMotion.asStateFlow()
 

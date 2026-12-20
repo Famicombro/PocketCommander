@@ -1,6 +1,8 @@
 package com.famicombro.pocketcommander.ui.theme
 
 import androidx.compose.material3.ColorScheme
+import com.famicombro.pocketcommander.ui.LocalFontSize
+import com.famicombro.pocketcommander.ui.forFontSize
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -146,6 +148,8 @@ internal fun PocketCommanderTheme(
     val colors = imported?.pocket ?: palette?.second ?: remember(colorScheme) { PocketColors.from(colorScheme) }
     CompositionLocalProvider(LocalPocketColors provides colors, LocalThemeMode provides mode,
         LocalImportedTheme provides imported) {
-        MaterialTheme(colorScheme = colorScheme, typography = Typography, content = content)
+        val size = LocalFontSize.current
+        val typography = remember(size) { Typography.forFontSize(size) }
+        MaterialTheme(colorScheme = colorScheme, typography = typography, content = content)
     }
 }

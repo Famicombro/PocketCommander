@@ -50,6 +50,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.core.view.WindowCompat
+import com.famicombro.pocketcommander.ui.LocalFontSize
 import com.famicombro.pocketcommander.ui.LocalPanelAppearance
 import com.famicombro.pocketcommander.ui.PanelSortPreferences
 import com.famicombro.pocketcommander.model.FileItem
@@ -129,6 +130,7 @@ class MainActivity : ComponentActivity() {
             val appearance = browser.appearance.collectAsState()
             CompositionLocalProvider(
                 LocalPanelAppearance provides appearance,
+                LocalFontSize provides browser.fontSizeOption.collectAsState().value,
                 LocalContext provides localized,
                 LocalConfiguration provides localized.resources.configuration,
                 LocalPocketRepeatDirection provides input::verticalRepeatDirection,

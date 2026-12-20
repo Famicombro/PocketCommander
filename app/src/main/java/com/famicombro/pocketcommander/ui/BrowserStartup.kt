@@ -17,6 +17,9 @@ internal interface BrowserStartup : BrowserLaunchSettings {
     var importedThemeId: String?
         get() = null
         set(_) {}
+    var fontSizeOption: FontSizeOption
+        get() = FontSizeOption.DEFAULT
+        set(_) {}
     var panelMotion: PanelMotion
         get() = PanelMotion()
         set(_) {}
@@ -84,6 +87,10 @@ internal class BrowserStartupPreferences(context: Context) : BrowserStartup {
     override var importedThemeId: String?
         get() = preferences.getString("imported_theme_id", null)
         set(value) { preferences.edit { putString("imported_theme_id", value) } }
+
+    override var fontSizeOption: FontSizeOption
+        get() = FontSizeOption.restore(preferences.getInt("font_percent", FontSizeOption.DEFAULT.percent))
+        set(value) { preferences.edit { putInt("font_percent", value.percent) } }
 
     override var panelMotion: PanelMotion
         get() = PanelMotion.restore(

@@ -53,7 +53,7 @@ internal fun BrowserToolbar(
     val indicators = rememberPocketCursorGroup(focused, if (folderPicker) folderToolbarItems else toolbarNavigationItems)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = maxWidth
-        val targetWidth = if (showLabels) (64 * LocalDensity.current.fontScale).coerceAtLeast(64f).dp else 48.dp
+        val targetWidth = if (showLabels) (64 * LocalDensity.current.fontScale * LocalFontSize.current.factor).coerceAtLeast(64f).dp else 48.dp
         val actions: @Composable (List<ToolbarAction>, Modifier) -> Unit = { group, modifier ->
             Row(modifier, verticalAlignment = Alignment.CenterVertically) {
                 group.forEach { action ->
@@ -130,6 +130,6 @@ private fun ToolbarIcon(action: ToolbarAction, modifier: Modifier, showLabel: Bo
         val ink = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f)
         Icon(painterResource(action.icon), contentDescription = null, modifier = Modifier.size(24.dp), tint = ink)
         if (showLabel) Text(label, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+            maxLines = LocalFontSize.current.detailLines, overflow = TextOverflow.Ellipsis)
     }
 }

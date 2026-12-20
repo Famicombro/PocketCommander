@@ -488,7 +488,7 @@ private fun BrowserRow(
             if (details != null) {
                 Text(details, style = MaterialTheme.typography.bodySmall,
                     color = pocketColors.secondaryText,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    maxLines = LocalFontSize.current.detailLines, overflow = TextOverflow.Ellipsis)
             }
         }
     }

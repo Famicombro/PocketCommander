@@ -188,7 +188,7 @@ internal fun ControllerSetupScreen(
             if (action != null) {
                 Text(
                     stringResource(action.label),
-                    style = MaterialTheme.typography.headlineLarge.copy(fontSize = if (compact) 28.sp else 32.sp),
+                    style = MaterialTheme.typography.headlineLarge.copy(fontSize = (if (compact) 28.sp else 32.sp) * LocalFontSize.current.factor),
                     textAlign = TextAlign.Center
                 )
             }
@@ -284,7 +284,7 @@ private fun SetupLayout(
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)
         .pocketEnter(PocketMotion.Screen)
         .pocketCursorGroup(indicators, pocketColors.cursor)) {
-        val fontScale = LocalDensity.current.fontScale
+        val fontScale = LocalDensity.current.fontScale * LocalFontSize.current.factor
         val compact = maxHeight < (350 * fontScale).dp || maxWidth < 360.dp
         val scrollWholeScreen = maxHeight < (275 * fontScale).dp
         val height = maxHeight

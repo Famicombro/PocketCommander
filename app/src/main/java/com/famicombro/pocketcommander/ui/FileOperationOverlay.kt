@@ -302,7 +302,8 @@ private fun RunningProgress(progress: OperationProgress, status: String?, elapse
 
 @Composable
 private fun ProgressLine(text: String) {
-    Text(text, Modifier.fillMaxWidth().heightIn(min = 16.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+    Text(text, Modifier.fillMaxWidth().heightIn(min = 16.dp),
+        maxLines = LocalFontSize.current.detailLines, overflow = TextOverflow.Ellipsis,
         style = MaterialTheme.typography.bodyMedium)
 }
 

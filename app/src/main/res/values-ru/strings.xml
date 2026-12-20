@@ -679,6 +679,12 @@
     <string name="theme_delete_failed">Не удалось удалить тему</string>
     <string name="theme_title">Тема</string>
     <string name="theme_system">Авто</string>
+    <string name="font_size">Размер шрифта</string>
+    <string name="font_extra_small">Очень мелкий — 80%</string>
+    <string name="font_small">Мелкий — 90%</string>
+    <string name="font_default">Стандартный — 100%</string>
+    <string name="font_large">Крупный — 110%</string>
+    <string name="font_extra_large">Очень крупный — 120%</string>
     <string name="motion_title">Анимации</string>
     <string name="motion_single">Одна панель</string>
     <string name="motion_dual">Две панели</string>

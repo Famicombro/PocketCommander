@@ -198,6 +198,7 @@ private fun FileExplorerContent(
         derivedStateOf(structuralEqualityPolicy()) { BrowserChrome.from(browserSnapshot.value) }
     }
     val appearance by browser.appearance.collectAsState()
+    val fontSize = LocalFontSize.current
     val motion by browser.panelMotion.collectAsState()
     val startupDestination by browser.startupDestination.collectAsState()
     var pickerPanel by rememberSaveable { mutableStateOf<String?>(null) }
@@ -461,6 +462,7 @@ private fun FileExplorerContent(
         menuTrail = if (nested && parent != null) menuTrail + listOf(parent.ordinal, cursor)
         else emptyList()
         changeMenu(page, when (page) {
+            MenuPage.FONT_SIZE -> browser.fontSizeOption.value.ordinal
             MenuPage.SINGLE_MOTION -> browser.panelMotion.value.single.ordinal
             MenuPage.DUAL_MOTION -> browser.panelMotion.value.dual.ordinal
             MenuPage.LANGUAGE -> AppLanguageSettings.current.ordinal
@@ -1244,6 +1246,11 @@ private fun FileExplorerContent(
                     browser.setShowDates(!browser.state.value.showDates)
                 }
             )
+            MenuPage.FONT_SIZE -> FontSizeOption.entries.map { option ->
+                MenuChoice(option.title, selected = fontSize == option, icon = R.drawable.ic_font_size) {
+                    browser.setFontSize(option)
+                }
+            }
             MenuPage.MOTION -> listOf(MenuPage.SINGLE_MOTION, MenuPage.DUAL_MOTION).map { child ->
                 MenuChoice(child.title) { show(child, nested = true) }
             }
@@ -1260,6 +1267,7 @@ private fun FileExplorerContent(
             MenuPage.APPEARANCE -> listOf(
                 MenuChoice(R.string.theme_title) { show(MenuPage.THEME, nested = true) },
                 MenuChoice(R.string.motion_title) { show(MenuPage.MOTION, nested = true) },
+                MenuChoice(R.string.font_size, icon = R.drawable.ic_font_size) { show(MenuPage.FONT_SIZE, nested = true) },
                 MenuChoice(R.string.panel_rounding, selected = panelAppearance.rounded, toggle = true) {
                     browser.togglePanelRounding()
                 },
@@ -2066,7 +2074,7 @@ private fun FileExplorerContent(
                                 R.string.theme_title -> imported?.palette?.name ?: stringResource(themeMode.title)
                                 else -> null
                             },
-                            singleChoice = page == MenuPage.SINGLE_MOTION || page == MenuPage.DUAL_MOTION ||
+                            singleChoice = page == MenuPage.FONT_SIZE || page == MenuPage.SINGLE_MOTION || page == MenuPage.DUAL_MOTION ||
                                 page == MenuPage.LANGUAGE || page == MenuPage.GROUP || page.category != null ||
                                 (page == MenuPage.USER_THEMES && item.label != null),
                             checked = item.selected.takeIf { item.toggle }, selected = item.selected,
@@ -2437,6 +2445,7 @@ private enum class MenuPage(val title: Int, val category: ThemeCategory? = null,
     SHIZUKU(R.string.shizuku_title),
     ROOT(R.string.root_title),
     LANGUAGE(R.string.language),
+    FONT_SIZE(R.string.font_size),
     MOTION(R.string.motion_title),
     SINGLE_MOTION(R.string.motion_single),
     DUAL_MOTION(R.string.motion_dual),

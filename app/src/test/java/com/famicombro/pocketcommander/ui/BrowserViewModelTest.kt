@@ -74,6 +74,52 @@ class BrowserViewModelTest {
     }
 
     @Test
+    fun fontSizeScalesTypographyAndRestoresWithoutPanelReload() = runBlocking {
+        var stored = 100
+        val startup = object : BrowserStartup {
+            override var destination = StartupDestination.HOME
+            override var fontSizeOption: FontSizeOption
+                get() = FontSizeOption.restore(stored)
+                set(value) { stored = value.percent }
+            override var themeMode = ThemeMode.PZDT_DARK
+            override fun lastDirectory(panel: PanelId): FavoriteTarget? = null
+            override fun rememberDirectory(panel: PanelId, target: FavoriteTarget) = Unit
+        }
+        var reads = 0
+        fun browser() = BrowserViewModel(
+            readDirectory = { reads++; Result.success(listOf(item("a"))) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true }, testScope = this, startup = startup
+        )
+        val model = browser()
+        val base = com.famicombro.pocketcommander.ui.theme.Typography
+        assertEquals(FontSizeOption.DEFAULT, model.fontSizeOption.value)
+        assertEquals(FontSizeOption.DEFAULT, FontSizeOption.restore(0))
+        assertSame(base, base.forFontSize(FontSizeOption.DEFAULT))
+        assertEquals(listOf(80, 90, 100, 110, 120), FontSizeOption.entries.map { it.percent })
+        for (id in PanelId.entries) model.navigate(id, BrowserLocation.Private())
+        yield()
+        model.setCursor(first, "file:a")
+        model.toggleSelection(second, PanelEntry.File(item("a")))
+        val before = model.state.value
+        val initialReads = reads
+        for (option in FontSizeOption.entries) {
+            val scaled = base.forFontSize(option)
+            assertEquals(base.bodyMedium.fontSize * option.factor, scaled.bodyMedium.fontSize)
+            assertEquals(base.bodySmall.fontSize * option.factor, scaled.bodySmall.fontSize)
+            assertEquals(base.titleLarge.lineHeight * option.factor, scaled.titleLarge.lineHeight)
+            model.setFontSize(option)
+            model.setThemeMode(ThemeMode.NORD)
+            assertEquals(option, model.fontSizeOption.value)
+            assertEquals(option, browser().fontSizeOption.value)
+            assertSame(before, model.state.value)
+        }
+        yield()
+        assertEquals(initialReads, reads)
+    }
+
+    @Test
     fun panelMotionRestoresEachModeWithoutReloadingPanels() = runBlocking {
         val startup = object : BrowserStartup {
             override var destination = StartupDestination.HOME
