@@ -17,6 +17,9 @@ internal interface BrowserStartup : BrowserLaunchSettings {
     var importedThemeId: String?
         get() = null
         set(_) {}
+    var panelMotion: PanelMotion
+        get() = PanelMotion()
+        set(_) {}
     var themeMode: ThemeMode
         get() = ThemeMode.SYSTEM
         set(_) {}
@@ -81,6 +84,15 @@ internal class BrowserStartupPreferences(context: Context) : BrowserStartup {
     override var importedThemeId: String?
         get() = preferences.getString("imported_theme_id", null)
         set(value) { preferences.edit { putString("imported_theme_id", value) } }
+
+    override var panelMotion: PanelMotion
+        get() = PanelMotion.restore(preferences.getString("single_motion", null), preferences.getString("dual_motion", null))
+        set(value) {
+            preferences.edit {
+                putString("single_motion", value.single.name)
+                putString("dual_motion", value.dual.name)
+            }
+        }
 
     override var themeMode: ThemeMode
         get() = preferences.getString("theme_mode", null).let { saved ->

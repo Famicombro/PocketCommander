@@ -74,6 +74,47 @@ class BrowserViewModelTest {
     }
 
     @Test
+    fun panelMotionRestoresEachModeWithoutReloadingPanels() = runBlocking {
+        val startup = object : BrowserStartup {
+            override var destination = StartupDestination.HOME
+            override var panelMotion = PanelMotion()
+            override fun lastDirectory(panel: PanelId): FavoriteTarget? = null
+            override fun rememberDirectory(panel: PanelId, target: FavoriteTarget) = Unit
+        }
+        var reads = 0
+        fun browser() = BrowserViewModel(
+            readDirectory = { reads++; Result.success(listOf(item("a"))) },
+            discoverVolumes = { emptyList() },
+            checkAccess = { SharedAccessStatus.PERMISSION_REQUIRED },
+            hasSafAccess = { true }, testScope = this, startup = startup
+        )
+        val model = browser()
+        assertEquals(PanelMotion(), model.panelMotion.value)
+        assertEquals(PanelMotion(), PanelMotion.restore(null, "unknown"))
+        assertEquals(PanelMotion(dual = DualMotion.NEON), PanelMotion.restore("invalid", "NEON"))
+        val local = BrowserLocation.Private()
+        model.navigate(first, local)
+        model.navigate(second, local)
+        yield()
+        val before = model.state.value
+        val initialReads = reads
+        for (one in SingleMotion.entries) {
+            model.setPanelMotion(model.panelMotion.value.copy(single = one))
+            for (two in DualMotion.entries) {
+                model.setPanelMotion(model.panelMotion.value.copy(dual = two))
+                val saved = startup.panelMotion
+                assertEquals(PanelMotion(one, two), PanelMotion.restore(saved.single.name, saved.dual.name))
+                assertEquals(saved, browser().panelMotion.value)
+                assertSame(before, model.state.value)
+            }
+        }
+        repeat(6) { model.activate(if (it % 2 == 0) second else first) }
+        yield()
+        assertEquals(first, model.state.value.active)
+        assertEquals(initialReads, reads)
+    }
+
+    @Test
     fun themeChoicePreservesBothPanelsAndDoesNotReloadDirectories() = runBlocking {
         val startup = object : BrowserStartup {
             override var destination = StartupDestination.HOME

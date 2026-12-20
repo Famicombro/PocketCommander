@@ -13,8 +13,8 @@ android {
         applicationId = "com.famicombro.pocketcommander"
         minSdk = 26
         targetSdk = 37
-        versionCode = 199
-        versionName = "0.19.14"
+        versionCode = 202
+        versionName = "0.20.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

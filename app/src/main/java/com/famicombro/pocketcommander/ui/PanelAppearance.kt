@@ -53,12 +53,16 @@ internal fun Modifier.filePanelOutline(
     val appearance = LocalPanelAppearance.current
     val accent = panelColor(id)
     val quiet = lerp(accent, pocketColors.divider, 0.2f).copy(alpha = 0.65f)
+    val effect = LocalDualMotion.current
+    if (dual && effect != DualMotion.STANDARD && effect != DualMotion.NONE) {
+        return animatedPanelBorder(effect, active, appearance, accent, quiet, id, transition)
+    }
     return drawWithContent {
         drawContent()
         val emphasis = if (dual) transition.panelEmphasis(id) else if (active) 1f else 0f
         val color = if (dual) lerp(quiet, accent, emphasis) else accent
-        val radius = appearance.value.outlineRadius
-        val outlineRadius = if (dual) radius else radius * emphasis
+        // The outgoing panel loses focus before it leaves the viewport.
+        val outlineRadius = appearance.value.outlineRadius
         drawPocketCursor(Rect(Offset.Zero, size), color,
             outlineRadius, (1f + emphasis).dp)
     }

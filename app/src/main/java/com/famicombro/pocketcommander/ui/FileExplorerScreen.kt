@@ -42,7 +42,6 @@ import com.famicombro.pocketcommander.filesystem.writePermits
 import com.famicombro.pocketcommander.filesystem.TREE_MODES
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -198,6 +197,7 @@ private fun FileExplorerContent(
         derivedStateOf(structuralEqualityPolicy()) { BrowserChrome.from(browserSnapshot.value) }
     }
     val appearance by browser.appearance.collectAsState()
+    val motion by browser.panelMotion.collectAsState()
     val startupDestination by browser.startupDestination.collectAsState()
     var pickerPanel by rememberSaveable { mutableStateOf<String?>(null) }
     var requestedLegacyPermission by rememberSaveable { mutableStateOf(false) }
@@ -460,6 +460,8 @@ private fun FileExplorerContent(
         menuTrail = if (nested && parent != null) menuTrail + listOf(parent.ordinal, cursor)
         else emptyList()
         changeMenu(page, when (page) {
+            MenuPage.SINGLE_MOTION -> browser.panelMotion.value.single.ordinal
+            MenuPage.DUAL_MOTION -> browser.panelMotion.value.dual.ordinal
             MenuPage.LANGUAGE -> AppLanguageSettings.current.ordinal
             MenuPage.THEME -> if (browser.importedTheme.value != null) themePages.size
                 else ThemeCategory.entries.indexOfFirst { browser.themeMode.value in it.modes }
@@ -1243,8 +1245,22 @@ private fun FileExplorerContent(
                     browser.setShowDates(!browser.state.value.showDates)
                 }
             )
+            MenuPage.MOTION -> listOf(MenuPage.SINGLE_MOTION, MenuPage.DUAL_MOTION).map { child ->
+                MenuChoice(child.title) { show(child, nested = true) }
+            }
+            MenuPage.SINGLE_MOTION -> SingleMotion.entries.map { effect ->
+                MenuChoice(effect.title, selected = motion.single == effect, icon = R.drawable.ic_toolbar_display) {
+                    browser.setPanelMotion(browser.panelMotion.value.copy(single = effect))
+                }
+            }
+            MenuPage.DUAL_MOTION -> DualMotion.entries.map { effect ->
+                MenuChoice(effect.title, selected = motion.dual == effect, icon = R.drawable.ic_toolbar_display) {
+                    browser.setPanelMotion(browser.panelMotion.value.copy(dual = effect))
+                }
+            }
             MenuPage.APPEARANCE -> listOf(
                 MenuChoice(R.string.theme_title) { show(MenuPage.THEME, nested = true) },
+                MenuChoice(R.string.motion_title) { show(MenuPage.MOTION, nested = true) },
                 MenuChoice(R.string.panel_rounding, selected = panelAppearance.rounded, toggle = true) {
                     browser.togglePanelRounding()
                 },
@@ -2036,10 +2052,13 @@ private fun FileExplorerContent(
                             detail = item.detailText ?: item.detail?.let { stringResource(it) },
                             trailing = when (item.title) {
                                 R.string.language -> stringResource(AppLanguageSettings.current.title)
+                                R.string.motion_single -> stringResource(motion.single.title)
+                                R.string.motion_dual -> stringResource(motion.dual.title)
                                 R.string.theme_title -> imported?.palette?.name ?: stringResource(themeMode.title)
                                 else -> null
                             },
-                            singleChoice = page == MenuPage.LANGUAGE || page == MenuPage.GROUP || page.category != null ||
+                            singleChoice = page == MenuPage.SINGLE_MOTION || page == MenuPage.DUAL_MOTION ||
+                                page == MenuPage.LANGUAGE || page == MenuPage.GROUP || page.category != null ||
                                 (page == MenuPage.USER_THEMES && item.label != null),
                             checked = item.selected.takeIf { item.toggle }, selected = item.selected,
                             onChoose = if (item.title == R.string.project_themes) null else ({ cursor = index; item.choose() })
@@ -2053,6 +2072,7 @@ private fun FileExplorerContent(
                     mode = state.mode,
                     active = state.active,
                     singlePanel = paneResults?.panel ?: state.active,
+                    motion = motion,
                     volumeStatus = state.volumeStatus,
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = 4.dp)
                         .focusRequester(browserFocus).focusable(),
@@ -2302,19 +2322,14 @@ private fun FileExplorerContent(
 
 @Composable
 private fun ExplorerPanels(
-    mode: DisplayMode, active: PanelId, singlePanel: PanelId, volumeStatus: ReadStatus,
+    mode: DisplayMode, active: PanelId, singlePanel: PanelId, volumeStatus: ReadStatus, motion: PanelMotion,
     modifier: Modifier, onLayout: (Boolean) -> Unit,
     content: @Composable RowScope.(PanelId, Boolean, State<Float>) -> Unit
 ) {
     BoxWithConstraints(modifier) {
         val dual = showTwoPanels(mode, maxWidth.value, maxHeight.value)
-        val panelSwitch = rememberPocketPanelSwitch(active)
         LaunchedEffect(dual, volumeStatus) { onLayout(dual) }
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (id in if (dual) PanelId.entries else listOf(singlePanel)) {
-                key(id) { content(id, dual, panelSwitch) }
-            }
-        }
+        PocketPanelLayout(active, singlePanel, dual, motion, content)
     }
 }
 
@@ -2350,6 +2365,7 @@ private fun browserMenuIcon(title: Int): Int = when (title) {
     R.string.root_title -> R.drawable.ic_access_lock
     R.string.browser_settings, R.string.browser_other -> R.drawable.ic_toolbar_settings
     R.string.input_settings, R.string.browser_mode_auto -> R.drawable.ic_context_open_with
+    R.string.motion_title, R.string.motion_single, R.string.motion_dual,
     R.string.browser_display, R.string.browser_display_panels, R.string.browser_mode_dual -> R.drawable.ic_toolbar_display
     R.string.browser_mode_single, R.string.browser_toolbar_labels, R.string.browser_sort_name -> R.drawable.ic_home_document
     R.string.browser_display_sort -> R.drawable.ic_sort
@@ -2412,6 +2428,9 @@ private enum class MenuPage(val title: Int, val category: ThemeCategory? = null,
     SHIZUKU(R.string.shizuku_title),
     ROOT(R.string.root_title),
     LANGUAGE(R.string.language),
+    MOTION(R.string.motion_title),
+    SINGLE_MOTION(R.string.motion_single),
+    DUAL_MOTION(R.string.motion_dual),
     APPEARANCE(R.string.appearance_title),
     THEME(R.string.theme_title),
     STANDARD(ThemeCategory.STANDARD.title, ThemeCategory.STANDARD),

@@ -91,6 +91,14 @@ internal class BrowserViewModel(
         return true
     }
 
+    private val mutablePanelMotion = MutableStateFlow(startup?.panelMotion ?: PanelMotion())
+    val panelMotion = mutablePanelMotion.asStateFlow()
+
+    fun setPanelMotion(value: PanelMotion) {
+        startup?.panelMotion = value
+        mutablePanelMotion.value = value
+    }
+
     private val mutableThemeMode = MutableStateFlow(startup?.themeMode ?: ThemeMode.SYSTEM)
     val themeMode = mutableThemeMode.asStateFlow()
 

@@ -1,6 +1,8 @@
 package com.famicombro.pocketcommander.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -31,6 +33,7 @@ internal enum class PocketMotion(val enter: Int, val exit: Int, val startScale: 
     companion object {
         const val CursorMillis = 75
         const val PanelSwitchMillis = 150
+        val PanelDepthEasing = CubicBezierEasing(.24f, .08f, .76f, .92f)
         val PanelSlide = 8.dp
         const val ScrollDpPerSecond = 1_050
         const val PageScrollMillis = 150
@@ -38,10 +41,13 @@ internal enum class PocketMotion(val enter: Int, val exit: Int, val startScale: 
 }
 
 @Composable
-internal fun rememberPocketPanelSwitch(active: PanelId): State<Float> {
+internal fun rememberPocketPanelSwitch(
+    active: PanelId, duration: Int = PocketMotion.PanelSwitchMillis,
+    easing: Easing = LinearOutSlowInEasing
+): State<Float> {
     val target = if (active == PanelId.FIRST) 0f else 1f
-    if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return rememberUpdatedState(target)
-    return animateFloatAsState(target, tween(PocketMotion.PanelSwitchMillis, easing = LinearOutSlowInEasing),
+    if (duration == 0 || !android.animation.ValueAnimator.areAnimatorsEnabled()) return rememberUpdatedState(target)
+    return animateFloatAsState(target, tween(duration, easing = easing),
         label = "Active panel")
 }
 
