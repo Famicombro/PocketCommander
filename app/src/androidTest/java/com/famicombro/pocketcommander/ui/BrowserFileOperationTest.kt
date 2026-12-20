@@ -591,7 +591,7 @@ class BrowserFileOperationTest {
         press(KeyEvent.KEYCODE_BUTTON_R1)
         assertEquals(PanelId.SECOND, browser.state.value.active)
         compose.onNodeWithContentDescription(requireNotNull(AppLanguageSettings.resources).getString(R.string.favorite_menu)).performClick()
-        compose.onNodeWithText(requireNotNull(AppLanguageSettings.resources).getString(R.string.favorite_device)).assertExists()
+        compose.onNodeWithText(requireNotNull(AppLanguageSettings.resources).getString(R.string.favorite_menu)).assertExists()
         compose.waitUntil(4_000) { browser.operations.notice == null }
     }
 

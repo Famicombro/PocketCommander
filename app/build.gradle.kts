@@ -25,8 +25,8 @@ android {
         applicationId = "com.famicombro.pocketcommander"
         minSdk = 26
         targetSdk = 37
-        versionCode = 204
-        versionName = "0.20.4"
+        versionCode = 205
+        versionName = "0.20.5"
         buildConfigField("String", "BUILD_DATE", "\"$apkBuildDate\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

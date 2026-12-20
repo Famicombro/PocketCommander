@@ -1031,10 +1031,6 @@ private fun FileExplorerContent(
             system(FavoriteSystemRow.DEVICE, R.string.favorite_device, R.drawable.ic_toolbar_sources)
             return@buildList
         }
-        if (favoriteEntries.isNotEmpty()) {
-            system(FavoriteSystemRow.DEVICE, R.string.favorite_device, R.drawable.ic_toolbar_sources,
-                snapshot.volumes.none { it.primary })
-        }
         val card = findFavoriteSdCard(snapshot.volumes)
         if (card != null || sdPresent) {
             system(FavoriteSystemRow.SD, R.string.favorite_sd, R.drawable.ic_toolbar_sources, card == null)

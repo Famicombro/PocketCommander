@@ -86,7 +86,10 @@ internal class BrowserStartupPreferences(context: Context) : BrowserStartup {
         set(value) { preferences.edit { putString("imported_theme_id", value) } }
 
     override var panelMotion: PanelMotion
-        get() = PanelMotion.restore(preferences.getString("single_motion", null), preferences.getString("dual_motion", null))
+        get() = PanelMotion.restore(
+            preferences.getString("single_motion", SingleMotion.PUSH.name),
+            preferences.getString("dual_motion", DualMotion.BREATHING.name)
+        )
         set(value) {
             preferences.edit {
                 putString("single_motion", value.single.name)
@@ -95,7 +98,7 @@ internal class BrowserStartupPreferences(context: Context) : BrowserStartup {
         }
 
     override var themeMode: ThemeMode
-        get() = preferences.getString("theme_mode", null).let { saved ->
+        get() = preferences.getString("theme_mode", ThemeMode.PZDT_DARK.name).let { saved ->
             ThemeMode.entries.firstOrNull { it.name == saved } ?: ThemeMode.SYSTEM
         }
         set(value) { preferences.edit { putString("theme_mode", value.name) } }

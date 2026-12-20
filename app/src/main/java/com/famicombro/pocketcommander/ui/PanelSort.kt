@@ -58,7 +58,8 @@ internal class PanelSortPreferences(context: Context) {
     private val preferences = context.getSharedPreferences("browser_sort", Context.MODE_PRIVATE)
 
     fun read(id: PanelId): PanelSort =
-        PanelSort.decode(preferences.getString("panel_${id.number}", null))
+        preferences.getString("panel_${id.number}", null)?.let { PanelSort.decode(it) }
+            ?: PanelSort(grouping = FileGrouping.TYPE)
 
     fun write(id: PanelId, sort: PanelSort) {
         preferences.edit { putString("panel_${id.number}", sort.encode()) }
