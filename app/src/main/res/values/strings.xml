@@ -340,6 +340,7 @@
     <string name="pc_could_not_fully_remove_the_incomplete">%1$s Could not fully remove the incomplete copy.</string>
     <string name="pc_copy_saved_source_removal_incomplete">Copy saved. Source removal incomplete: %1$s</string>
     <string name="pc_source_folder_changed_and_is_not">Source folder changed and is not empty</string>
+    <string name="pc_archive_source_size_mismatch">Archive creation stopped. The number of bytes read differs from the source file size.</string>
     <string name="pc_copy_size_mismatch">Copy size mismatch</string>
     <string name="pc_could_not_find_an_available_name">Could not find an available name for the copy</string>
     <string name="pc_folder_contents_changed">Folder contents changed</string>

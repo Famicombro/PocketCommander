@@ -231,8 +231,9 @@ internal object ZipArchive : ArchiveFormat {
             begin(node, name)
             if (!node.isDirectory) {
                 observer?.fileStarted(node.name)
+                val expected = node.size
                 node.openRead().use { input ->
-                    copyArchiveBytes(input, output, buffer) { count ->
+                    copyArchiveBytes(input, output, buffer, expected) { count ->
                         onBytes(count)
                         observer?.bytesProcessed(count.toLong())
                     }
@@ -336,14 +337,21 @@ internal fun checkedZipPath(raw: String): List<String> {
 }
 
 internal suspend fun copyArchiveBytes(
-    input: InputStream, output: OutputStream, buffer: ByteArray = ByteArray(64 * 1024), onBytes: (Int) -> Unit = {}
+    input: InputStream, output: OutputStream, buffer: ByteArray = ByteArray(64 * 1024),
+    expected: Long? = null, onBytes: (Int) -> Unit = {}
 ) {
     val context = currentCoroutineContext()
+    var copied = 0L
     while (true) {
         context.ensureActive()
         val count = input.read(buffer)
         context.ensureActive()
-        if (count < 0) return
+        if (count < 0) {
+            if (expected != null && copied != expected) throw IOException(appText(Msg.pc_archive_source_size_mismatch))
+            return
+        }
+        copied += count
+        if (expected != null && copied > expected) throw IOException(appText(Msg.pc_archive_source_size_mismatch))
         output.write(buffer, 0, count)
         onBytes(count)
     }

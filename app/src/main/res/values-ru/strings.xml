@@ -340,6 +340,7 @@
     <string name="pc_could_not_fully_remove_the_incomplete">%1$s Не удалось полностью убрать незавершённую копию.</string>
     <string name="pc_copy_saved_source_removal_incomplete">Копия сохранена. Исходный объект удалён не полностью: %1$s</string>
     <string name="pc_source_folder_changed_and_is_not">Исходный каталог изменился и не пуст</string>
+    <string name="pc_archive_source_size_mismatch">Создание архива прервано. Число прочитанных байтов не совпадает с размером исходного файла.</string>
     <string name="pc_copy_size_mismatch">Размер копии не совпадает</string>
     <string name="pc_could_not_find_an_available_name">Не удалось подобрать свободное имя для копии</string>
     <string name="pc_folder_contents_changed">Содержимое каталога изменилось</string>

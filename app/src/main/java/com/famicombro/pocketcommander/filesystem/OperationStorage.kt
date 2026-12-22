@@ -156,33 +156,7 @@ internal class OperationStorage(private val context: Context) {
     suspend fun <T> withNewArchive(level: Compression,
         name: String, sources: List<OperationNode>, observer: OperationObserver, onVerify: () -> Unit,
         use: suspend (OperationNode) -> T
-    ): T {
-        validateOperationName(name)
-        checkedZipPath(name)
-        return temporaryCache.create().use { stage ->
-            val root = stage.directory.toPath().toRealPath()
-            val file = root.resolve(name)
-            var failed: Exception? = null
-            try {
-                val format = requireNotNull(archiveFormat(name))
-                format.create(file.toFile(), sources, observer, level)
-                onVerify()
-                ZipArchive.verify(file.toFile(), observer, format)
-                use(LocalOperationNode(root, file, stagedArchive = true))
-            } catch (error: Exception) {
-                failed = error
-                throw error
-            } finally {
-                observer.cleanupStarted()
-                try {
-                    Files.deleteIfExists(file)
-                } catch (cleanup: IOException) {
-                    if (failed == null) throw cleanup
-                    failed.addSuppressed(cleanup)
-                }
-            }
-        }
-    }
+    ): T = temporaryCache.withNewArchive(level, name, sources, observer, onVerify, use)
 
 
     fun createFolder(location: BrowserLocation, name: String): NameChange {
@@ -1256,5 +1230,36 @@ internal class LocalOperationNode(
     override fun deleteEmpty(): Unit = mutateNamespace {
         checkDeletion()
         Files.delete(path)
+    }
+}
+
+internal suspend fun <T> OperationCache.withNewArchive(level: Compression,
+    name: String, sources: List<OperationNode>, observer: OperationObserver, onVerify: () -> Unit,
+    use: suspend (OperationNode) -> T
+): T {
+    validateOperationName(name)
+    checkedZipPath(name)
+    return create().use { stage ->
+        val root = stage.directory.toPath().toRealPath()
+        val file = root.resolve(name)
+        var failed: Exception? = null
+        try {
+            val format = requireNotNull(archiveFormat(name))
+            format.create(file.toFile(), sources, observer, level)
+            onVerify()
+            ZipArchive.verify(file.toFile(), observer, format)
+            use(LocalOperationNode(root, file, stagedArchive = true))
+        } catch (error: Exception) {
+            failed = error
+            throw error
+        } finally {
+            observer.cleanupStarted()
+            try {
+                Files.deleteIfExists(file)
+            } catch (cleanup: IOException) {
+                if (failed == null) throw cleanup
+                failed.addSuppressed(cleanup)
+            }
+        }
     }
 }
