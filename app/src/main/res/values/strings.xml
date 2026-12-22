@@ -147,7 +147,7 @@
     <string name="browser_search_results">Search results</string>
     <string name="context_go_to_folder">Go to folder</string>
     <string name="context_archiver">Archives</string>
-    <string name="context_zip_create">Create ZIP archive</string>
+    <string name="context_zip_create">Create archive</string>
     <string name="context_zip_open">Open archive</string>
     <string name="context_zip_here">Extract here</string>
     <string name="context_zip_folder">Extract to new folder</string>
@@ -162,7 +162,16 @@
     <string name="zip_extract_choose_current">Use this folder</string>
     <string name="zip_extract_pick_destination">Select destination folder</string>
     <string name="zip_extract_unavailable">Folder is not writable</string>
-    <string name="browser_archive_read_error">The ZIP archive is damaged, unavailable or unsupported.</string>
+    <string name="unrar_license">UnRAR 7.30</string>
+    <string name="rar_error">RAR data is damaged or unsupported. Passwords, volumes, links and dictionaries over 64 MiB are not supported.</string>
+    <string name="archive_licenses">7z libraries</string>
+    <string name="archive_format">Format: %1$s</string>
+    <string name="archive_level">Compression: %1$s</string>
+    <string name="compress_none">No compression</string>
+    <string name="compress_fast">Fast</string>
+    <string name="compress_normal">Normal</string>
+    <string name="compress_max">Maximum</string>
+    <string name="browser_archive_read_error">Archive is damaged, unavailable, encrypted or unsupported.</string>
     <string name="browser_search_progress">Folders scanned: %1$d · Found: %2$d</string>
     <string name="browser_search_unreadable">Unavailable folders: %1$d</string>
     <string name="browser_search_scope">Search in</string>
@@ -433,20 +442,20 @@
     <string name="pc_different_volume">different volume</string>
     <string name="pc_incorrect_item_type">incorrect item type</string>
     <string name="pc_item_already_exists">Item already exists</string>
-    <string name="pc_too_many_zip_entries">Too many ZIP entries</string>
+    <string name="pc_too_many_zip_entries">Too many archive entries</string>
     <string name="pc_unsupported_zip_compression_method">Unsupported ZIP compression method</string>
-    <string name="pc_too_many_zip_paths">Too many ZIP paths</string>
-    <string name="pc_duplicate_or_conflicting_zip_path">Duplicate or conflicting ZIP path</string>
+    <string name="pc_too_many_zip_paths">Too many archive paths</string>
+    <string name="pc_duplicate_or_conflicting_zip_path">Duplicate or conflicting archive path</string>
     <string name="pc_cycle_or_excessive_folder_depth">Cycle or excessive folder depth</string>
-    <string name="pc_zip_entry_not_found">ZIP entry not found</string>
-    <string name="pc_zip_file_unavailable">ZIP file unavailable</string>
-    <string name="pc_zip_archive_is_read_only">ZIP archive is read-only</string>
-    <string name="pc_invalid_zip_entry_size">Invalid ZIP entry size</string>
-    <string name="pc_zip_checksum_error">ZIP checksum error</string>
-    <string name="pc_unsafe_zip_path">Unsafe ZIP path</string>
+    <string name="pc_zip_entry_not_found">Archive entry not found</string>
+    <string name="pc_zip_file_unavailable">Archived file unavailable</string>
+    <string name="pc_zip_archive_is_read_only">Archive is read-only</string>
+    <string name="pc_invalid_zip_entry_size">Invalid archive entry size</string>
+    <string name="pc_zip_checksum_error">Archive checksum error</string>
+    <string name="pc_unsafe_zip_path">Unsafe archive path</string>
     <string name="pc_cancel">Cancel</string>
     <string name="pc_back">Back</string>
-    <string name="pc_create_zip_archive">Create ZIP archive</string>
+    <string name="pc_create_zip_archive">Create archive</string>
     <string name="pc_new_folder">New folder</string>
     <string name="pc_rename">Rename</string>
     <string name="pc_archive_zip">Archive.zip</string>
@@ -479,7 +488,7 @@
     <string name="pc_skipped">Skipped: %1$s</string>
     <string name="pc_items_processed_during_merge">Items processed during merge: %1$s</string>
     <string name="pc_operation_canceled_check_the_source_and">Operation canceled. Check the source and destination of the current item.</string>
-    <string name="pc_extract_zip">Extract ZIP</string>
+    <string name="pc_extract_zip">Extract archive</string>
     <string name="pc_archive">Archive</string>
     <string name="pc_operation_canceled_detail">Operation canceled.</string>
     <string name="pc_operation_canceled_could_not_remove_the">Operation canceled. Could not remove the incomplete copy.</string>
@@ -749,4 +758,30 @@
         <item>SHA-1</item>
         <item>SHA-256</item>
     </string-array>
+    <string name="fat32_size_limit">This file exceeds the FAT32 limit of 4,294,967,295 bytes. Choose another storage volume.</string>
+    <string name="fat_name_length">A FAT or exFAT name cannot exceed 255 UTF-16 units.</string>
+    <string name="fat_name_end">A name ending in a space or period cannot be saved unchanged on this volume.</string>
+    <string name="fat_name_character">FAT and exFAT names cannot contain control characters or any of these characters: \" * / : &lt; &gt; ? \\ |</string>
+    <string name="batch_title">Batch rename</string>
+    <string name="batch_mask">Name mask</string>
+    <string name="batch_start">Counter start</string>
+    <string name="batch_step">Step</string>
+    <string name="batch_find">Find</string>
+    <string name="batch_replace">Replace with</string>
+    <string name="batch_original">Keep original</string>
+    <string name="batch_lower">Lowercase</string>
+    <string name="batch_upper">Uppercase</string>
+    <string name="batch_case">Case: %1$s</string>
+    <string name="batch_keep">Keep extensions</string>
+    <string name="batch_preview">Preview</string>
+    <string name="batch_bad_mask">Check the name mask and its tokens.</string>
+    <string name="batch_bad_count">Start at 0 or higher and use a positive step. Check the counter range.</string>
+    <string name="batch_case_only">Cannot safely change case only.</string>
+    <string name="batch_occupied">Name already in use. Chained renames and swaps are unavailable.</string>
+    <string name="batch_duplicate">Multiple items would have the same name.</string>
+    <string name="batch_unchanged">No names have changed.</string>
+    <string name="batch_changed">Folder contents or names changed. Check the results.</string>
+    <string name="batch_help_title">Help</string>
+    <string name="batch_hint">Select ⓘ in the title for mask examples.</string>
+    <string name="batch_help">1. Enter a mask. Select a token below the field to insert it.\n2. Set the counter, replacement and case.\n3. Check the old and new names, then select Rename.\n\n[N] — name without its last extension. Folders and names like .profile keep their full name.\n[E] — extension without the dot.\n[C] — number in panel order when opened. Start sets the first number and step sets the increment.\n[C:3] — at least three digits padded with leading zeros. Width can be 1 to 18.\n\nscreenshot [C] → screenshot 1.png\nscreenshot_[C:3] → screenshot_001.png\nNES_[N] → NES_Mario.nes\n[N]_backup → Mario_backup.nes\n[C:3]_[N] → 001_Mario.nes\n\nExact text replacement follows the mask, then case conversion. Kept extensions are appended last. To set the full name yourself, disable Keep extensions and use a mask like [N].[E].\n\nCorrect highlighted invalid, occupied or duplicate names. Swaps and unsafe case changes are blocked. Changes already made remain after cancellation or failure.</string>
 </resources>

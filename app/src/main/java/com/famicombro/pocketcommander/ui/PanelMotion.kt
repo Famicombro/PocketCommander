@@ -190,8 +190,10 @@ internal fun Modifier.animatedPanelBorder(
                 else -> 0f
             }
             if (glow > 0f) {
+                // Shape only the halo. The contour follows the original animation.
+                val halo = if (effect == DualMotion.BREATHING) glow * (.72f + .46f * glow) else glow
                 for (width in 6 downTo 3) {
-                    drawPocketCursor(bounds, accent.copy(alpha = accent.alpha * glow * .32f / (width - 1)), radius, width.dp)
+                    drawPocketCursor(bounds, accent.copy(alpha = accent.alpha * halo * .32f / (width - 1)), radius, width.dp)
                 }
             }
             val base = lerp(quiet, accent, amount)

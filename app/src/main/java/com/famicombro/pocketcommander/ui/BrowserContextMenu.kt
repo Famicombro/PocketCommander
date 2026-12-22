@@ -325,8 +325,8 @@ internal suspend fun probeContextAccess(
     val available = withContext(Dispatchers.IO) {
         val delete = items.isNotEmpty() && !initial.insideArchive &&
             contextProbe { storage.canRemoveSources(items) }
-        val rename = initial.canRename && items.singleOrNull()?.let { source ->
-            if (source.parent is BrowserLocation.Saf) contextProbe { storage.canRenameSafSource(source) }
+        val rename = initial.canRename && items.firstOrNull()?.let { source ->
+            if (source.parent is BrowserLocation.Saf) contextProbe { storage.canRenameSafSources(items) }
             else delete && if (source.parent == target) create else directories.canWrite(source.parent)
         } == true
         val hasSafSource = items.any { it.parent is BrowserLocation.Saf }
@@ -353,8 +353,8 @@ internal suspend fun canDispatchContext(
                     storage.canPasteIn(destination)
                 choice.command == ContextCommand.CREATE_FOLDER || choice.command == ContextCommand.ZIP_CREATE ->
                     destination != null && storage.canCreateIn(destination)
-                choice.command == ContextCommand.RENAME -> items.singleOrNull()?.let {
-                    if (it.parent is BrowserLocation.Saf) storage.canRenameSafSource(it)
+                choice.command == ContextCommand.RENAME -> items.firstOrNull()?.let {
+                    if (it.parent is BrowserLocation.Saf) storage.canRenameSafSources(items)
                     else storage.canCreateIn(it.parent) && storage.canRemoveSources(items)
                 } == true
                 choice.command == ContextCommand.MOVE -> storage.canStageMoveSources(items)

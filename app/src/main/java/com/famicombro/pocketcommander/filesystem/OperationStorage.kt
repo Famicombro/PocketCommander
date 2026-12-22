@@ -61,6 +61,11 @@ internal fun validateOperationName(name: String) {
 }
 
 internal class SafTransferListings {
+    // Shared only by the nodes of one transfer, never across mounts or operations.
+    private val probes = mutableMapOf<String, Lazy<DestinationFs>>()
+    fun probe(key: String, load: () -> DestinationFs): Lazy<DestinationFs> =
+        probes.getOrPut(key) { lazy(load) }
+
     private val entries = mutableMapOf<Pair<Uri, String>, SafChildIndex>()
 
     fun children(tree: Uri, parent: String, load: () -> Map<String, String>): SafChildIndex =
@@ -83,8 +88,10 @@ internal class SafChildIndex(initial: Map<String, String>) {
     private val foldedNames = initial.values
         .groupingBy { it.lowercase(Locale.ROOT) }.eachCount().toMutableMap()
 
+    fun names(): List<String> = ids.values.toList()
     fun containsId(id: String): Boolean = id in ids
-    fun containsName(name: String): Boolean = name in nameCounts
+    fun containsName(name: String, fs: DestinationFs = DestinationFs.UNKNOWN): Boolean =
+        name in nameCounts || (fs != DestinationFs.UNKNOWN && hasNameIgnoringCase(name))
     fun hasNameIgnoringCase(name: String): Boolean = name.lowercase(Locale.ROOT) in foldedNames
 
     fun add(id: String, name: String) {
@@ -139,14 +146,14 @@ internal class OperationStorage(private val context: Context) {
         val source = source(archive)
         try {
             return temporaryCache.create(expectedBytes = source.size).use { stage ->
-                ZipArchive.withPrivateSnapshot(stage.directory, source::openRead, onBytes, onCleanup, use)
+                ZipArchive.withPrivateSnapshot(stage.directory, source::openRead, onBytes, onCleanup, archiveFormat(source.name) ?: ZipArchive, use)
             }
         } catch (error: ZipException) {
             throw IOException(appText(Msg.pc_zip_archive_is_damaged_or_uses), error)
         }
     }
 
-    suspend fun <T> withNewZip(
+    suspend fun <T> withNewArchive(level: Compression,
         name: String, sources: List<OperationNode>, observer: OperationObserver, onVerify: () -> Unit,
         use: suspend (OperationNode) -> T
     ): T {
@@ -157,9 +164,10 @@ internal class OperationStorage(private val context: Context) {
             val file = root.resolve(name)
             var failed: Exception? = null
             try {
-                ZipArchive.write(Files.newOutputStream(file), sources, observer) {}
+                val format = requireNotNull(archiveFormat(name))
+                format.create(file.toFile(), sources, observer, level)
                 onVerify()
-                ZipArchive.verify(file.toFile(), observer)
+                ZipArchive.verify(file.toFile(), observer, format)
                 use(LocalOperationNode(root, file, stagedArchive = true))
             } catch (error: Exception) {
                 failed = error
@@ -203,6 +211,7 @@ internal class OperationStorage(private val context: Context) {
     }
 
     internal suspend fun renameInDirectory(node: OperationNode, parent: OperationNode, name: String): NameChange {
+        parent.destinationFs.checkName(name)
         if (node is SafNode && parent is SafNode) {
             node.tryRename(parent, name)?.let { return it.asNameChange() }
         }
@@ -392,8 +401,18 @@ internal class OperationStorage(private val context: Context) {
         }
     }
 
-    internal fun canRenameSafSource(item: OperationSource): Boolean {
-        val node = source(item) as? SafNode ?: return false
+    internal suspend fun canRenameSafSources(
+        items: List<OperationSource>, listings: SafTransferListings = SafTransferListings()
+    ): Boolean {
+        val context = currentCoroutineContext()
+        return items.all { item ->
+            context.ensureActive()
+            canRenameSafSource(item, listings)
+        }
+    }
+
+    private fun canRenameSafSource(item: OperationSource, listings: SafTransferListings): Boolean {
+        val node = source(item, safListings = listings) as? SafNode ?: return false
         if (node.capabilities().allows(Ability.RENAME)) return true
         return canCreateIn(item.parent) && node.capabilities().allows(Ability.DELETE)
     }
@@ -414,6 +433,20 @@ internal class OperationStorage(private val context: Context) {
         }
     }
 
+    private fun safFileSystem(tree: Uri, rootId: String): DestinationFs {
+        val volume = externalDocumentAddress(tree.authority, rootId)?.volume ?: return DestinationFs.UNKNOWN
+        return try {
+            val mounted = shared.mountedVolumes().singleOrNull {
+                if (volume == "primary") it.primary else it.uuid.equals(volume, ignoreCase = true)
+            } ?: return DestinationFs.UNKNOWN
+            detectDestination(mounted)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            DestinationFs.UNKNOWN
+        }
+    }
+
     fun directory(location: BrowserLocation, safListings: SafTransferListings? = null): OperationNode {
         return when (location) {
             BrowserLocation.Home, BrowserLocation.Volumes -> throw IOException(appText(Msg.pc_select_a_destination_folder))
@@ -423,7 +456,9 @@ internal class OperationStorage(private val context: Context) {
             is BrowserLocation.Shared -> localDirectory(
                 location.volume.root.toPath(), location.segments,
                 if (location.volume.primary) "primary" else location.volume.uuid,
-                sharedVolume = true
+                sharedVolume = true,
+                probe = safListings?.probe(location.volume.root.path) { detectDestination(location.volume) }
+                    ?: lazy { detectDestination(location.volume) }
             ) { write ->
                 shared.requireReadable(location.volume)
                 if (write && (Environment.getExternalStorageState(location.volume.root) != Environment.MEDIA_MOUNTED ||
@@ -435,7 +470,9 @@ internal class OperationStorage(private val context: Context) {
                 if (tree.scheme != "content" || !DocumentsContract.isTreeUri(tree) ||
                     DocumentsContract.getTreeDocumentId(tree) != location.rootId
                 ) throw SecurityException(appText(Msg.pc_invalid_saf_tree))
-                var node = SafNode(tree, location.rootId, listings = safListings)
+                val probe = safListings?.probe(location.treeUri) { safFileSystem(tree, location.rootId) }
+                    ?: lazy { safFileSystem(tree, location.rootId) }
+                var node = SafNode(tree, location.rootId, listings = safListings, probe = probe)
                 for (folder in location.folders) {
                     node = node.listedChild(folder.id)?.takeIf { it.isDirectory }
                         ?: throw IOException(appText(Msg.pc_saf_folder_unavailable))
@@ -506,6 +543,7 @@ internal class OperationStorage(private val context: Context) {
         volumeId: String? = null,
         appPrivate: Boolean = false,
         sharedVolume: Boolean = false,
+        probe: Lazy<DestinationFs>? = null,
         check: (Boolean) -> Unit
     ): LocalOperationNode {
         check(false)
@@ -514,7 +552,7 @@ internal class OperationStorage(private val context: Context) {
             validateOperationName(segment)
             parent.resolve(segment)
         }
-        return LocalOperationNode(base, path, check, volumeId, appPrivate = appPrivate, sharedVolume = sharedVolume).also {
+        return LocalOperationNode(base, path, check, volumeId, appPrivate = appPrivate, sharedVolume = sharedVolume, probe = probe).also {
             if (!it.isDirectory) throw IOException(appText(Msg.pc_folder_unavailable))
         }
     }
@@ -527,14 +565,18 @@ internal class OperationStorage(private val context: Context) {
         private val listings: SafTransferListings? = null,
         private val ancestors: List<String> = emptyList(),
         private val createdHere: Boolean = false,
+        private val probe: Lazy<DestinationFs>? = null,
         val uri: Uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
     ) : OperationNode {
+        override val destinationFs get() = probe?.value ?: DestinationFs.UNKNOWN
         private fun child(childId: String, created: Boolean = false, returnedUri: Uri? = null) =
             SafNode(tree, childId, id, listings = listings, ancestors = ancestors + id,
-                createdHere = created, uri = returnedUri ?: DocumentsContract.buildDocumentUriUsingTree(tree, childId))
+                createdHere = created, probe = probe, uri = returnedUri ?: DocumentsContract.buildDocumentUriUsingTree(tree, childId))
 
         private fun listedChildrenIndex(): SafChildIndex =
             listings?.children(tree, id) { childEntries(id) } ?: SafChildIndex(childEntries(id))
+
+        fun listedNames(): List<String> = listedChildrenIndex().names()
 
         fun listedChild(childId: String): SafNode? =
             if (listedChildrenIndex().containsId(childId)) child(childId) else null
@@ -741,13 +783,14 @@ internal class OperationStorage(private val context: Context) {
 
         override fun create(name: String, directory: Boolean): OperationNode {
             validateOperationName(name)
+            destinationFs.checkName(name)
             permission(true)
             if (!createdHere) checkParent()
             if (!capabilities().allows(Ability.CREATE_DIRECTORY)) {
                 throw IOException(appText(Msg.pc_saf_provider_does_not_allow_creation))
             }
             val before = listedChildrenIndex()
-            if (before.containsName(name)) throw FileAlreadyExistsException(name)
+            if (before.containsName(name, destinationFs)) throw FileAlreadyExistsException(name)
             val mime = if (directory) DocumentsContract.Document.MIME_TYPE_DIR
             else MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
                 ?: "application/octet-stream"
@@ -824,6 +867,12 @@ internal class OperationStorage(private val context: Context) {
                 return null
             val current = metadata()
             if (current.flags and Document.FLAG_SUPPORTS_MOVE == 0 || current.name != name) return null
+            // Cross-volume provider moves bypass capture and its per-file checks.
+            // Keep the fast path for renames within a single confirmed volume.
+            if (destination.destinationFs != DestinationFs.UNKNOWN) {
+                val volume = destination.address.external?.volume ?: return null
+                if (address.external?.volume != volume) return null
+            }
             if (id == DocumentsContract.getTreeDocumentId(tree) || id == destination.id || id in destination.ancestors)
                 throw IOException(appText(Msg.pc_destination_is_inside_the_source_folder))
             permission(true)
@@ -895,8 +944,10 @@ internal class LocalOperationNode(
     private val stagedArchive: Boolean = false,
     private val appPrivate: Boolean = false,
     private val sharedVolume: Boolean = volumeId != null,
-    initialAttributes: BasicFileAttributes? = null
+    initialAttributes: BasicFileAttributes? = null,
+    private val probe: Lazy<DestinationFs>? = null
 ) : OperationNode {
+    override val destinationFs get() = probe?.value ?: DestinationFs.UNKNOWN
     private companion object {
         val privateNamespace = Any()
     }
@@ -959,7 +1010,7 @@ internal class LocalOperationNode(
 
     private fun at(candidate: Path, attributes: BasicFileAttributes? = null) =
         LocalOperationNode(root, candidate, access, volumeId, appPrivate = appPrivate,
-            sharedVolume = sharedVolume, initialAttributes = attributes)
+            sharedVolume = sharedVolume, initialAttributes = attributes, probe = probe)
     val segments: List<String> get() = if (path == root) emptyList() else root.relativize(path).map { it.toString() }
     override val name: String get() = path.fileName.toString()
     private val key = (initialAttributes ?: attributes(false)).fileKey()
@@ -1186,6 +1237,7 @@ internal class LocalOperationNode(
 
     override fun create(name: String, directory: Boolean): OperationNode = mutateNamespace {
         validateOperationName(name)
+        destinationFs.checkName(name)
         checked(true)
         val child = path.resolve(name)
         if (directory) Files.createDirectory(child) else Files.createFile(child)

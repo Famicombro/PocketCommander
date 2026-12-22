@@ -1,6 +1,7 @@
 package com.famicombro.pocketcommander.ui
 
 import com.famicombro.pocketcommander.R.string as Msg
+import com.famicombro.pocketcommander.filesystem.Compression
 import com.famicombro.pocketcommander.appText
 import com.famicombro.pocketcommander.ui.theme.ImportedTheme
 import com.famicombro.pocketcommander.workerError
@@ -142,7 +143,28 @@ internal sealed interface FileOperationDialog {
         val archiveItems: List<OperationSource>? = null,
         val theme: ImportedTheme? = null
     ) : FileOperationDialog {
-        val navigation = InputNavigation()
+        var seven by mutableStateOf(false)
+        var level by mutableStateOf(Compression.NORMAL)
+        val navigation = InputNavigation(if (archiveItems != null) 2 else 0, ::cycle)
+
+        fun archiveName(text: String): String {
+            val suffix = if (seven) ".7z" else ".zip"
+            if (text.endsWith(suffix, true)) return text
+            return (if (text.endsWith(".zip", true) || text.endsWith(".7z", true)) text.substringBeforeLast('.') else text) + suffix
+        }
+
+        fun cycle(row: Int, delta: Int) {
+            if (row == 1) {
+                seven = !seven
+                val name = archiveName(value.text)
+                value = TextFieldValue(name, TextRange(name.lastIndexOf('.')))
+                error = null
+            } else {
+                val levels = Compression.entries
+                level = levels[(level.ordinal + delta + levels.size) % levels.size]
+            }
+        }
+
         val title = when {
             theme != null -> appText(Msg.theme_export)
             archiveItems != null -> appText(Msg.pc_create_zip_archive)
@@ -152,7 +174,7 @@ internal sealed interface FileOperationDialog {
         private val initial = theme?.name?.replace(Regex("[^\\p{L}\\p{N} _-]"), "_")
             ?: source?.item?.name ?: if (archiveItems != null) appText(Msg.pc_archive_zip) else ""
         var value by mutableStateOf(TextFieldValue(initial,
-            TextRange(0, if (source?.item?.isDirectory == false) extensionStart(initial) else initial.length)))
+            TextRange(0, if (archiveItems != null || source?.item?.isDirectory == false) extensionStart(initial) else initial.length)))
         var error by mutableStateOf<String?>(null)
         var confirmedExtension by mutableStateOf<String?>(null)
         var pendingExtension by mutableStateOf<String?>(null)
@@ -254,6 +276,48 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
 
     fun interrupt() {
         if ((dialog as? FileOperationDialog.Running)?.interrupt() == true) running?.cancel()
+    }
+
+    fun editBatch(items: List<OperationSource>) {
+        if (items.any { it.parent != items.first().parent } || !canOfferContextWrite(items.first().parent)) {
+            notifyFailure(appText(Msg.batch_title), appText(Msg.pc_folder_is_not_writable))
+        } else dialog = BatchEdit(items.toList())
+    }
+
+    fun submitBatch(scope: CoroutineScope, storage: OperationStorage, browser: BrowserViewModel, edit: BatchEdit) {
+        val plan = edit.currentPlan?.takeIf { it.valid && dialog === edit } ?: return
+        val parent = edit.items.first().parent
+        val ids = mutableMapOf<String, String>()
+        val relocated = mutableMapOf<BrowserLocation, BrowserLocation>()
+        val snapshot = browser.state.value
+        val locations = (PanelId.entries.flatMap { id ->
+            val panel = snapshot.panel(id)
+            listOfNotNull(panel.location) + (panel.history + panel.forwardHistory).map { it.location }
+        } + browser.search.anchoredLocations()).distinct()
+        runTrackedWork(scope, storage, appText(Msg.batch_title), parent, parent, emptySet(),
+            { browser.itemsRenamed(parent, ids, relocated) }, batch = true) {
+            val checked = storage.renameDirectory(edit.items).plan(edit.inputs, plan.rules)
+            if (checked != plan) throw java.io.IOException(appText(Msg.batch_changed))
+            val total = checked.rows.count { it.old != it.new }
+            reporter.begin(ProgressStage.WORK, ProgressTotals(total.toLong()), countBased = true)
+            checked.execute { index, name ->
+                val item = edit.items[index]
+                reporter.fileStarted(item.item.name)
+                // Cancellation is safe between renames, including provider copy/delete fallbacks.
+                withContext(NonCancellable) {
+                    val result = storage.rename(item, name)
+                    ids[item.item.resource.id] = result.id
+                    completed++
+                    reporter.fileProcessed()
+                    if (item.item.isDirectory) for (location in locations) {
+                        val updated = try { storage.relocatedDirectory(location, item, result) }
+                            catch (_: java.io.IOException) { null } catch (_: SecurityException) { null }
+                        if (updated != null && updated != location) relocated[location] = updated
+                    }
+                    if (result.name != name) throw java.io.IOException(appText(Msg.batch_changed))
+                }
+            }
+        }
     }
 
     fun editName(panel: PanelId, directory: BrowserLocation, source: OperationSource? = null) {
@@ -504,13 +568,13 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         }
         edit.theme?.let { return exportPalette(scope, storage, browser, edit, it, name) }
         edit.archiveItems?.let { items ->
-            val archiveName = if (name.endsWith(".zip", ignoreCase = true)) name else "$name.zip"
+            val archiveName = edit.archiveName(name)
             val modes = items.mapNotNull { it.parent.operationReadMode() }.toSet()
-            runArchive(scope, storage, edit.title, edit.directory, edit.directory, modes, browser::refreshAfterOperations) {
+            runTrackedWork(scope, storage, edit.title, edit.directory, edit.directory, modes, browser::refreshAfterOperations) {
                 val nodes = items.map(storage::source)
                 val protected = nodes.map { it.address }
                 reporter.begin(ProgressStage.ZIP_WRITE, totalsFor(items))
-                storage.withNewZip(archiveName, nodes, reporter, { reporter.begin(ProgressStage.ZIP_VERIFY, item = archiveName) }) { staged ->
+                storage.withNewArchive(edit.level, archiveName, nodes, reporter, { reporter.begin(ProgressStage.ZIP_VERIFY, item = archiveName) }) { staged ->
                     reporter.begin(ProgressStage.ZIP_SAVE, ProgressTotals(1, staged.size), archiveName)
                     transfer(staged, protected)
                 }
@@ -871,17 +935,22 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         }
         val source = selected?.firstOrNull()?.parent ?: BrowserLocation.Archive(archive)
         val modes = setOfNotNull(archive.parent.operationReadMode())
-        runArchive(scope, storage, appText(Msg.pc_extract_zip), source, destination, modes, refresh) {
+        runTrackedWork(scope, storage, appText(Msg.pc_extract_zip), source, destination, modes, refresh) {
             val protected = listOf(storage.source(archive).address)
             reporter.begin(ProgressStage.ZIP_READ, ProgressTotals(bytes = archive.item.resource.size), archive.item.name)
             storage.withArchive(archive, { reporter.bytesProcessed(it.toLong()) }, reporter::cleanupStarted) { root, node ->
                 val totals = ProgressTotalCounter()
                 val entries = when {
-                    separateFolder -> listOf(node(root, archive.item.name.dropLast(4).ifBlank { appText(Msg.pc_archive) }))
+                    separateFolder -> listOf(node(root, archive.item.name.substringBeforeLast('.').ifBlank { appText(Msg.pc_archive) }))
                     selected != null -> selected.map { entry ->
                         val indexed = root.at(entry.item.resource.id.split('/'))
                         totals.add(indexed.fileCount, indexed.totalBytes)
-                        node(indexed, entry.item.name)
+                        indexed
+                    }.let { selection ->
+                        if (!archive.item.name.endsWith(".zip", true)) selection.sortedBy { it.firstStream }
+                        else selection
+                    }.map { indexed ->
+                        node(indexed, indexed.path.last())
                     }
                     else -> root.children.map { (name, entry) -> node(entry, name) }
                 }
@@ -937,10 +1006,10 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         }
     }
 
-    private fun runArchive(
+    private fun runTrackedWork(
         scope: CoroutineScope, storage: OperationStorage, title: String, source: BrowserLocation,
         destination: BrowserLocation, sourceModes: Set<ReadMode>, refresh: () -> Unit,
-        run: suspend ArchiveWork.() -> Unit
+        batch: Boolean = false, run: suspend ArchiveWork.() -> Unit
     ) {
         if (!mutation.tryLock()) {
             notifyFailure(title, appText(Msg.pc_wait_for_the_other_file_operation))
@@ -948,12 +1017,12 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         }
         notice = null
         progress.value = OperationProgress()
-        val runningDialog = FileOperationDialog.Running(title, archive = true)
+        val runningDialog = FileOperationDialog.Running(title, archive = !batch)
         dialog = runningDialog
         running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val reporter = ProgressReporter(SystemClock::elapsedRealtime, { progress.value = it },
                 onPhase = { runningDialog.phase.value = it }) { stage ->
-                if (conflict == null) Log.w("PocketFileOps", "ZIP: no observed progress for 15 s, stage=${stage.name}")
+                if (conflict == null) Log.w("PocketFileOps", "No observed progress for 15 s, stage=${stage.name}")
             }
             val ticker = reporter.startSampling(scope)
             var work: ArchiveWork? = null
@@ -972,11 +1041,11 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                 errorMessage = appText(Msg.file_operation_service_unavailable)
             } catch (error: CancellationException) {
                 val cleanup = error.suppressed.filterNot { it is CancellationException }
-                cleanup.firstOrNull()?.let { logOperationFailure(FailureEvent.ARCHIVE_CLEANUP, it, cleanup.size) }
+                cleanup.firstOrNull()?.let { logOperationFailure(if (batch) FailureEvent.RENAME else FailureEvent.ARCHIVE_CLEANUP, it, cleanup.size) }
                 errorMessage = if (error.suppressed.isEmpty()) appText(Msg.pc_operation_canceled_detail)
                     else appText(Msg.pc_operation_canceled_could_not_remove_the)
             } catch (error: Exception) {
-                logOperationFailure(FailureEvent.ARCHIVE, error)
+                logOperationFailure(if (batch) FailureEvent.RENAME else FailureEvent.ARCHIVE, error)
                 errorMessage = describe(error)
             } finally {
                 ticker.cancel()

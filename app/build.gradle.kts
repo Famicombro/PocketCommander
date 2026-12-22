@@ -21,12 +21,22 @@ android {
         version = release(37)
     }
 
+    // Keep the universal APK small. Android extracts only the installed ABI.
+    packaging.jniLibs.useLegacyPackaging = true
+    ndkVersion = "28.2.13676358"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.famicombro.pocketcommander"
         minSdk = 26
         targetSdk = 37
-        versionCode = 207
-        versionName = "0.20.7"
+        versionCode = 214
+        versionName = "0.20.14"
         buildConfigField("String", "BUILD_DATE", "\"$apkBuildDate\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -58,6 +68,8 @@ android {
 }
 
 dependencies {
+    implementation("org.apache.commons:commons-compress:1.28.0")
+    implementation("org.tukaani:xz:1.13")
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.aidl)
     implementation(libs.shizuku.provider)
@@ -76,4 +88,10 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+}
+
+// Optional desktop JNI build for archive tests (same UnRAR sources as Android).
+val rarHost = layout.buildDirectory.dir("rar-host-jni")
+tasks.withType<Test>().configureEach {
+    systemProperty("java.library.path", rarHost.get().asFile.absolutePath + File.pathSeparator + System.getProperty("java.library.path"))
 }

@@ -91,7 +91,7 @@ import androidx.core.content.ContextCompat
 import com.famicombro.pocketcommander.BuildConfig
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.ConflictChoice
-import com.famicombro.pocketcommander.filesystem.isZip
+import com.famicombro.pocketcommander.filesystem.isSupportedArchive
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.filesystem.SharedStorageAccess
 import com.famicombro.pocketcommander.filesystem.OperationSource
@@ -612,12 +612,12 @@ private fun FileExplorerContent(
             subject = if (results.selectedIds.isNotEmpty()) ContextSubject.Selection(matches.size)
                 else matches.first().item.let { ContextSubject.Item(it.name, it.fileExtension()) },
             practice = practice,
-            canRename = single != null && canOfferContextWrite(single.parent),
+            canRename = contextItems.all { it.parent == contextItems.first().parent } && canOfferContextWrite(contextItems.first().parent),
             canShare = contextItems.isNotEmpty() && contextItems.none { it.item.isDirectory },
             canOpenWith = single?.item?.isDirectory == false,
             searchResults = true,
             canGoToFolder = single != null,
-            archiveActions = if (!practice && single?.item?.isZip() == true) zipFileActions else emptyList()
+            archiveActions = if (!practice && single?.item?.isSupportedArchive() == true) zipFileActions else emptyList()
         )
     }
 
@@ -656,7 +656,7 @@ private fun FileExplorerContent(
             listOfNotNull(ContextCommand.ZIP_SELECTED.takeIf { contextItems.isNotEmpty() }, ContextCommand.ZIP_ALL)
         } else if (contextItems.isNotEmpty()) {
             listOfNotNull(ContextCommand.ZIP_CREATE.takeIf { canWriteHere }) +
-                if (contextItems.singleOrNull()?.item?.isZip() == true) zipFileActions else emptyList()
+                if (contextItems.singleOrNull()?.item?.isSupportedArchive() == true) zipFileActions else emptyList()
         } else emptyList()
         contextMenu = ContextMenuState(
             ContextSubject.from(panel, contextItems),
@@ -664,7 +664,7 @@ private fun FileExplorerContent(
             practice = practice,
             canSelectAll = contextDirectory != null && panel.files.isNotEmpty(),
             canCreate = canWriteHere,
-            canRename = canWriteHere && contextItems.size == 1,
+            canRename = canWriteHere && (contextItems.size == 1 || !practice && contextItems.isNotEmpty()),
             canShare = contextItems.isNotEmpty() && contextItems.none { it.item.isDirectory },
             canOpenWith = contextItems.singleOrNull()?.item?.isDirectory == false,
             canAddFavorite = !practice && FavoriteTarget.from(favoriteContextFolder()) != null,
@@ -737,7 +737,7 @@ private fun FileExplorerContent(
             val source = OperationSource(parent, entry.item)
             when {
                 parent is BrowserLocation.Archive -> browser.properties(operationStorage, listOf(source))
-                entry.item.isZip() -> browser.navigate(id, BrowserLocation.Archive(source))
+                entry.item.isSupportedArchive() -> browser.navigate(id, BrowserLocation.Archive(source))
                 else -> openExternal(source, chooser = false)
             }
         } else browser.openEntry(id, entry)
@@ -752,7 +752,7 @@ private fun FileExplorerContent(
             browser.openSearchDirectory(results, match)
             focusToolbar(null)
             restoreBrowserFocus = true
-        } else if (!practice && match.item.isZip()) {
+        } else if (!practice && match.item.isSupportedArchive()) {
             closeSearch()
             focusToolbar(null)
             browser.navigate(results.panel, BrowserLocation.Archive(match.source()))
@@ -785,7 +785,8 @@ private fun FileExplorerContent(
             }
             ContextCommand.RENAME -> {
                 val source = items.singleOrNull()
-                if (source == null) operations.notifyFailure(label, appText(Msg.pc_select_one_file_or_folder))
+                if (items.size > 1 && !practice) operations.editBatch(items)
+                else if (source == null) operations.notifyFailure(label, appText(Msg.pc_select_one_file_or_folder))
                 else operations.editName(id, source.parent, source)
             }
             ContextCommand.DELETE -> {
@@ -896,7 +897,7 @@ private fun FileExplorerContent(
                     return
                 }
                 ContextCommand.ZIP_OPEN, ContextCommand.ZIP_HERE, ContextCommand.ZIP_FOLDER, ContextCommand.ZIP_OTHER -> {
-                    val zip = contextItems.singleOrNull()?.takeIf { it.item.isZip() } ?: return
+                    val zip = contextItems.singleOrNull()?.takeIf { it.item.isSupportedArchive() } ?: return
                     if (choice.command == ContextCommand.ZIP_OPEN) {
                         if (search != null) closeSearch()
                         browser.navigate(contextPanel, BrowserLocation.Archive(zip))
@@ -1277,6 +1278,8 @@ private fun FileExplorerContent(
             MenuPage.CREDITS -> buildList {
                 add(MenuChoice(R.string.theme_mit) { show(MenuPage.MIT, nested = true) })
                 add(MenuChoice(R.string.theme_apache) { show(MenuPage.APACHE, nested = true) })
+                add(MenuChoice(R.string.unrar_license) { show(MenuPage.UNRAR, nested = true) })
+                add(MenuChoice(R.string.archive_licenses) { show(MenuPage.ARCHIVE_LICENSES, nested = true) })
                 add(MenuChoice(R.string.project_themes, icon = R.drawable.ic_theme_palette, detail = R.string.pzdt_credit) {})
                 for (source in themeSources) {
                     val hostPath = "github.com/" + source.repository
@@ -1293,7 +1296,7 @@ private fun FileExplorerContent(
                     })
                 }
             }
-            MenuPage.MIT, MenuPage.APACHE -> licenseRows
+            MenuPage.MIT, MenuPage.APACHE, MenuPage.ARCHIVE_LICENSES, MenuPage.UNRAR -> licenseRows
             MenuPage.THEME -> (themePages + MenuPage.USER_THEMES).map { child ->
                 MenuChoice(child.title) { show(child, nested = true) }
             }
@@ -1553,6 +1556,10 @@ private fun FileExplorerContent(
             return@handler true
         }
         operations.dialog?.let { dialog ->
+            if (dialog is BatchEdit) {
+                dialog.handle(action, operations::close) { browser.submitBatch(operationStorage, dialog) }
+                return@handler true
+            }
             if (dialog is FileOperationDialog.Name && dialog.pendingExtension != null) {
                 handleConfirmationAction(action, operations.confirmFocused, { operations.confirmFocused = it },
                     { finishExtensionChange(dialog, true) }, { finishExtensionChange(dialog, false) })
@@ -1590,7 +1597,7 @@ private fun FileExplorerContent(
                 InputAction.MOVE_UP, InputAction.PAGE_UP -> operations.confirmFocused = true
                 InputAction.MOVE_DOWN, InputAction.PAGE_DOWN -> operations.confirmFocused = false
                 InputAction.OPEN -> when (dialog) {
-                    is FileOperationDialog.Name, is FileOperationDialog.Confirm -> Unit // Handled above.
+                    is BatchEdit, is FileOperationDialog.Name, is FileOperationDialog.Confirm -> Unit // Handled above.
                     is FileOperationDialog.InstallApk -> if (operations.confirmFocused) advanceApkInstall(dialog) else operations.close()
                     is FileOperationDialog.Message -> if (dialog.propertyFile != null && operations.confirmFocused)
                         browser.checksums(operationStorage, dialog) else operations.close()
@@ -1854,7 +1861,7 @@ private fun FileExplorerContent(
     DisposableEffect(input) {
         input.browserHandler = { handleInput(it) }
         input.browserHotkeyHandler = { handleHotkey(it) }
-        input.browserTextEntry = { favoriteEdit != null ||
+        input.browserTextEntry = { favoriteEdit != null || (operations.dialog as? BatchEdit)?.editing == true ||
             (operations.dialog as? FileOperationDialog.Name)?.let { it.pendingExtension == null } == true ||
             browser.search.session is SearchSession.Draft }
         input.onPageDirectionReleased = browser::savePanelAppearance
@@ -1897,6 +1904,7 @@ private fun FileExplorerContent(
             favoriteEdit != null -> favoriteEdit = null
             favoritePanel != null -> backFromFavorites()
             promptVisible -> finishPermissionPrompt(false)
+            operations.dialog is BatchEdit -> (operations.dialog as BatchEdit).back(operations::close)
             operations.dialog != null -> {
                 val name = operations.dialog as? FileOperationDialog.Name
                 if (name?.pendingExtension != null) finishExtensionChange(name, false) else operations.close()
@@ -2264,6 +2272,10 @@ private fun FileExplorerContent(
             }
         } else if (conflict != null && (operationDialog as? FileOperationDialog.Running)?.let { it.asking || it.cancelling } != true) {
             FileConflictScreen(conflict, input, operations::close) { reportList(BrowserList.CONFLICT, it) }
+        } else if (operationDialog is BatchEdit) {
+            BatchRenameScreen(operationDialog, operationStorage, input.cancelLabel(), operations::close) {
+                browser.submitBatch(operationStorage, operationDialog)
+            }
         } else if (operationDialog is FileOperationDialog.Name && operationDialog.pendingExtension != null) {
             ConfirmationOverlayFrame {
                 ConfirmationContent(appText(Msg.pc_change_extension), appText(Msg.pc_rename), input.cancelLabel(),
@@ -2291,11 +2303,27 @@ private fun FileExplorerContent(
                 onCancel = operations::close,
                 submitting = operationDialog.submitting,
                 navigation = operationDialog.navigation,
+                options = if (operationDialog.archiveItems == null) null else ({
+                    val selected = operationDialog.navigation.option
+                    val cursor = rememberPocketCursorGroup(selected, listOf(1, 2))
+                    val levels = listOf(Msg.compress_none, Msg.compress_fast, Msg.compress_normal, Msg.compress_max)
+                    Column(Modifier.fillMaxWidth().pocketCursorGroup(cursor, pocketColors.cursor)) {
+                        for (row in 1..2) {
+                            TextButton(onClick = { operationDialog.cycle(row, 1) },
+                                modifier = Modifier.fillMaxWidth().pocketCursorTarget(cursor, row)) {
+                                val label = if (row == 1) stringResource(Msg.archive_format,
+                                    if (operationDialog.seven) "7z" else "ZIP")
+                                else stringResource(Msg.archive_level, stringResource(levels[operationDialog.level.ordinal]))
+                                Text(label, color = if (selected == row) pocketColors.onCursor else MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                }),
                 fieldLabel = appText(Msg.pc_name_detail),
                 input = input
             )
         }
-        PocketOverlay(operationDialog?.takeUnless { it is FileOperationDialog.Name ||
+        PocketOverlay(operationDialog?.takeUnless { it is BatchEdit || it is FileOperationDialog.Name ||
             edit != null || searchSession is SearchSession.Draft ||
             (conflict != null && (it as? FileOperationDialog.Running)?.let { running -> running.asking || running.cancelling } != true)
         }, PocketMotion.Dialog) { displayed, _ ->
@@ -2415,7 +2443,7 @@ private fun browserMenuIcon(title: Int): Int = when (title) {
     R.string.theme_users -> R.drawable.ic_theme_palette
     R.string.theme_lights -> R.drawable.ic_theme_sun
     R.string.theme_darks -> R.drawable.ic_theme_moon
-    R.string.theme_credits, R.string.theme_mit, R.string.theme_apache -> R.drawable.ic_home_document
+    R.string.theme_credits, R.string.theme_mit, R.string.theme_apache, R.string.archive_licenses, R.string.unrar_license -> R.drawable.ic_home_document
     R.string.theme_standard, R.string.appearance_title, R.string.theme_title, R.string.theme_system, R.string.theme_light, R.string.theme_dark -> R.drawable.ic_theme_palette
     R.string.panel_rounding, R.string.panel_corner_radius -> R.drawable.ic_panel_rounded
     R.string.browser_sort_size, R.string.browser_private -> R.drawable.ic_toolbar_sources
@@ -2473,6 +2501,8 @@ private enum class MenuPage(val title: Int, val category: ThemeCategory? = null,
     CREDITS(R.string.theme_credits),
     ABOUT(R.string.about),
     MIT(R.string.theme_mit, licenseAsset = "theme-licenses.txt"),
+    UNRAR(R.string.unrar_license, licenseAsset = "unrar-license.txt"),
+    ARCHIVE_LICENSES(R.string.archive_licenses, licenseAsset = "archive-licenses.txt"),
     APACHE(R.string.theme_apache, licenseAsset = "tokyonight-LICENSE.txt"),
     USER_THEMES(R.string.theme_users),
     DELETE_THEME(R.string.theme_remove),

@@ -21,6 +21,7 @@ import java.security.MessageDigest
 import java.util.UUID
 
 internal interface OperationNode {
+    val destinationFs: DestinationFs get() = DestinationFs.UNKNOWN
     val address: ObjectAddress
     fun capabilities(): ProviderAccess? = null // Virtual archive entries are read-only.
     fun prepareReplacement(source: OperationNode): SafeReplacement? = null
@@ -179,6 +180,12 @@ internal class FileOperations {
             destination.checkLive()
         }
         if (move && options.sameParent) throw IOException(appText(Msg.pc_item_is_already_in_the_destination))
+        val fs = destination.destinationFs
+        if (fs != DestinationFs.UNKNOWN) {
+            fs.checkName(targetName ?: source.name)
+            // A provider move may bypass the regular copy snapshot.
+            if (move && fs == DestinationFs.FAT32 && !source.isDirectory) fs.checkSize(source.size)
+        }
         if (move && source is LocalOperationNode && destination is LocalOperationNode) {
             val moved = source.tryDirectMove(destination, targetName ?: source.name)
             if (moved != null) {
@@ -193,7 +200,7 @@ internal class FileOperations {
             }
         }
         observer?.preparing()
-        val snapshot = captureForOperation(source, observer.takeIf { options.reportTreeTotals })
+        val snapshot = captureForOperation(source, observer.takeIf { options.reportTreeTotals }, fs)
         val destinationDocument = destination.address.document
         if (snapshot.directory && destinationDocument != null &&
             destinationDocument in directoryIdentities(snapshot) { it.address.document ?: it.identity }
@@ -214,15 +221,17 @@ internal class FileOperations {
         val zip = options.parallelZip && sources.all { it.hasImmutableZipSnapshot() }
         if (!zip && sources.any { it !is LocalOperationNode }) return@withContext false
         observer.preparing()
+        val fs = destination.destinationFs
         val names = HashSet<String>()
         for (source in sources) {
             currentCoroutineContext().ensureActive()
+            if (fs != DestinationFs.UNKNOWN) fs.checkName(source.name)
             if ((!zip && !source.address.isOrdinaryFileStorage()) || source.isDirectory ||
                 !names.add(source.name.lowercase()) || destination.namedChild(source.name) != null)
                 return@withContext false
             source.requireSeparate(destination)
         }
-        val snapshots = sources.map { captureForOperation(it, null) }
+        val snapshots = sources.map { captureForOperation(it, null, fs) }
         if (snapshots.any { it.directory }) return@withContext false
         val bytes = snapshots.fold(0L as Long?) { sum, entry ->
             sum?.let { total -> entry.bytes?.takeIf { it <= Long.MAX_VALUE - total }?.plus(total) }
@@ -580,28 +589,32 @@ internal class FileOperations {
         val bytes: Long? = null
     )
 
-    private suspend fun captureForOperation(node: OperationNode, observer: OperationObserver?): Tree {
-        val tree = capture(node, 0, emptySet())
+    private suspend fun captureForOperation(node: OperationNode, observer: OperationObserver?, fs: DestinationFs): Tree {
+        val tree = capture(node, 0, emptySet(), fs)
         observer?.discoveredTotals(tree.fileCount, tree.bytes)
         return tree
     }
 
     private suspend fun capture(
-        node: OperationNode, depth: Int, parents: Set<Any>, listed: PropertyInfo? = null
+        node: OperationNode, depth: Int, parents: Set<Any>, fs: DestinationFs, listed: PropertyInfo? = null
     ): Tree {
         checkTree(node, depth, parents)
         val info = listed ?: when (node) {
             is LocalOperationNode, is OperationStorage.SafNode -> node.propertyInfo()
             else -> if (node.isDirectory) PropertyInfo(true) else PropertyInfo(false, node.size)
         }
-        if (!info.directory) return Tree(node, emptyList(), bytes = info.size)
+        if (!info.directory) {
+            fs.checkSize(info.size)
+            return Tree(node, emptyList(), bytes = info.size)
+        }
 
         val ancestors = parents + node.identity
         val children = mutableListOf<Tree>()
         var files = 0L
         var bytes: Long? = 0L
         suspend fun add(child: OperationNode, metadata: PropertyInfo? = null) {
-            val entry = capture(child, depth + 1, ancestors, metadata)
+            if (fs != DestinationFs.UNKNOWN) fs.checkName(child.name)
+            val entry = capture(child, depth + 1, ancestors, fs, metadata)
             children.add(entry)
             files += entry.fileCount
             bytes = bytes?.let { sum ->
@@ -721,7 +734,7 @@ internal class FileOperations {
         val copied = stream.use { input ->
             synchronized(transfer.callbackLock) { transfer.observer?.sourceReadStarted() }
             target.openWrite().use { output ->
-                transferBytes(input, output, hash) { count ->
+                transferBytes(input, output, hash, target.destinationFs) { count ->
                     synchronized(transfer.callbackLock) {
                         transfer.onBytes(count)
                         transfer.observer?.bytesProcessed(count.toLong())
@@ -729,11 +742,13 @@ internal class FileOperations {
                 }
             }
         }
+        // Repeated early EOF can yield matching digests for the same incomplete prefix.
+        if (tree.bytes?.let { it != copied } == true || attributes?.size?.let { it != copied } == true)
+            throw IOException(appText(Msg.pc_copy_size_mismatch))
         if (standardCopy) {
             val after = source.propertyInfo()
             val destinationInfo = target.propertyInfo()
             if (after.directory || destinationInfo.directory ||
-                tree.bytes?.let { it != copied } == true || attributes?.size?.let { it != copied } == true ||
                 after.size?.let { it != copied } == true || destinationInfo.size?.let { it != copied } == true
             ) throw IOException(appText(Msg.pc_copy_size_mismatch))
             if (modified != null && after.modified != modified)
@@ -864,7 +879,7 @@ internal class FileOperations {
         onBytes: (Int) -> Unit = {}
     ): ByteArray {
         val digest = MessageDigest.getInstance("SHA-256")
-        transferBytes(input, output, digest, onBytes)
+        transferBytes(input, output, digest, DestinationFs.UNKNOWN, onBytes)
         return digest.digest()
     }
 
@@ -872,6 +887,7 @@ internal class FileOperations {
         input: InputStream,
         output: OutputStream?,
         digest: MessageDigest?,
+        fs: DestinationFs,
         onBytes: (Int) -> Unit
     ): Long {
         val buffer = ByteArray(64 * 1024)
@@ -882,9 +898,10 @@ internal class FileOperations {
             val read = input.read(buffer)
             context.ensureActive()
             if (read < 0) return bytes
+            bytes = Math.addExact(bytes, read.toLong())
+            if (fs == DestinationFs.FAT32) fs.checkSize(bytes)
             output?.write(buffer, 0, read)
             digest?.update(buffer, 0, read)
-            bytes = Math.addExact(bytes, read.toLong())
             onBytes(read)
         }
     }

@@ -253,7 +253,13 @@ internal data class PanelState(
         newId: String,
         locations: Map<BrowserLocation, BrowserLocation>
     ): PanelState {
-        fun key(value: String?) = if (value == "file:$oldId") "file:$newId" else value
+        return remapRenames(parent, mapOf(oldId to newId), locations)
+    }
+
+    fun remapRenames(parent: BrowserLocation, ids: Map<String, String>, locations: Map<BrowserLocation, BrowserLocation>): PanelState {
+        fun key(value: String?) = value?.let { key ->
+            if (key.startsWith("file:")) ids[key.removePrefix("file:")]?.let { "file:$it" } ?: key else key
+        }
         fun transform(value: BrowserVisit): BrowserVisit {
             val relocated = locations[value.location] ?: value.location
             if (value.location != parent) return value.copy(location = relocated)
@@ -269,7 +275,7 @@ internal data class PanelState(
             forwardHistory = forwardHistory.map(::transform),
             lastVisits = lastVisits.values.map(::transform).associateBy { it.location },
             cursorId = if (location == parent) key(cursorId) else cursorId,
-            selectedIds = if (location == parent && oldId in selectedIds) selectedIds - oldId + newId else selectedIds
+            selectedIds = if (location == parent) selectedIds.mapTo(linkedSetOf()) { ids[it] ?: it } else selectedIds
         )
     }
 }

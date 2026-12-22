@@ -113,7 +113,7 @@ internal class SharedStorageAccess(private val context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun mountedVolumes(): List<SharedVolume> {
+    internal fun mountedVolumes(): List<SharedVolume> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val manager = context.getSystemService(StorageManager::class.java) ?: return emptyList()
             return manager.storageVolumes.mapNotNull { volume ->

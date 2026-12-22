@@ -40,8 +40,13 @@ import com.famicombro.pocketcommander.ui.theme.PocketCommanderTheme
 import com.famicombro.pocketcommander.ui.theme.LocalThemeMode
 import kotlinx.coroutines.flow.first
 
-internal class InputNavigation {
-    var editing by mutableStateOf(true)
+internal class InputNavigation(private val optionCount: Int = 0, private val cycle: (Int, Int) -> Unit = { _, _ -> }) {
+    var row by mutableStateOf(0)
+        private set
+    val option get() = row.takeIf { it in 1..optionCount }
+    var editing: Boolean
+        get() = row == 0
+        set(value) { row = if (value) 0 else optionCount + 1 }
     var confirm by mutableStateOf(true)
         private set
     var showKeyboard: () -> Unit = {}
@@ -52,10 +57,11 @@ internal class InputNavigation {
         accept: () -> Unit, cancel: () -> Unit
     ) {
         when (action) {
-            InputAction.MOVE_UP -> editing = true
-            InputAction.MOVE_DOWN -> editing = false
+            InputAction.MOVE_UP -> row = (row - 1).coerceAtLeast(0)
+            InputAction.MOVE_DOWN -> row = (row + 1).coerceAtMost(optionCount + 1)
             InputAction.PAGE_UP, InputAction.PAGE_DOWN -> {
                 val right = action == InputAction.PAGE_DOWN
+                option?.let { cycle(it, if (right) 1 else -1); return }
                 if (!editing) {
                     confirm = right
                     return
@@ -71,7 +77,7 @@ internal class InputNavigation {
                 }
                 update(current.copy(selection = TextRange(next)))
             }
-            InputAction.OPEN -> if (editing) showKeyboard() else if (confirm) accept() else cancel()
+            InputAction.OPEN -> if (editing) showKeyboard() else if (option != null) cycle(row, 1) else if (confirm) accept() else cancel()
             InputAction.BACK -> if (!editing || !hideKeyboard()) cancel()
             else -> Unit
         }
@@ -319,10 +325,18 @@ private fun InputActions(
     cancelLabel: String, confirmLabel: String, onCancel: () -> Unit, onConfirm: () -> Unit
 ) {
     // Keep gamepad selection reads and cursor animation outside the editable text's scope.
-    val selected = navigation?.takeUnless { it.editing }?.confirm
+    val selected = navigation?.takeUnless { it.editing || it.option != null }?.confirm
+    InputActionButtons(selected, submitting, canEdit, cancelLabel, confirmLabel, onCancel, onConfirm,
+        Modifier.focusRequester(actions).focusable(navigation != null))
+}
+
+@Composable
+internal fun InputActionButtons(
+    selected: Boolean?, submitting: Boolean, canEdit: Boolean, cancelLabel: String, confirmLabel: String,
+    onCancel: () -> Unit, onConfirm: () -> Unit, modifier: Modifier = Modifier
+) {
     val buttons = rememberPocketCursorGroup(selected, listOf(false, true))
-    Row(Modifier.fillMaxWidth().graphicsLayer {}.focusRequester(actions).focusable(navigation != null)
-        .pocketCursorGroup(buttons, pocketColors.cursor),
+    Row(Modifier.fillMaxWidth().graphicsLayer {}.then(modifier).pocketCursorGroup(buttons, pocketColors.cursor),
         horizontalArrangement = Arrangement.End) {
         TextButton(onClick = onCancel, enabled = !submitting,
             modifier = Modifier.pocketCursorTarget(buttons, false), colors = inputButtonColors(selected == false)) {

@@ -24,10 +24,19 @@ import java.util.zip.ZipOutputStream
 internal interface ArchiveFormat {
     val extension: String
     suspend fun <T> read(file: File, use: suspend (ArchiveEntry, (ArchiveEntry, String) -> OperationNode) -> T): T
-    suspend fun write(output: OutputStream, sources: List<OperationNode>, observer: OperationObserver? = null, onBytes: (Int) -> Unit)
+    suspend fun create(file: File, sources: List<OperationNode>, observer: OperationObserver?, level: Compression)
 }
 
-internal fun FileItem.isZip(): Boolean = !isDirectory && name.endsWith(".${ZipArchive.extension}", ignoreCase = true)
+internal enum class Compression(val zipLevel: Int) { NONE(0), FAST(1), NORMAL(-1), MAXIMUM(9) }
+
+internal fun archiveFormat(name: String): ArchiveFormat? = when (name.substringAfterLast('.', "").lowercase()) {
+    "zip" -> ZipArchive
+    "7z" -> SevenZipArchive
+    "rar" -> RarArchive
+    else -> null
+}
+
+internal fun FileItem.isSupportedArchive(): Boolean = !isDirectory && archiveFormat(name) != null
 
 internal object ZipArchive : ArchiveFormat {
     override val extension = "zip"
@@ -36,10 +45,10 @@ internal object ZipArchive : ArchiveFormat {
         readSnapshot(file, false, use)
 
     suspend fun <T> withPrivateSnapshot(
-        cache: File, openSource: () -> InputStream, onBytes: (Int) -> Unit = {}, onCleanup: () -> Unit = {},
+        cache: File, openSource: () -> InputStream, onBytes: (Int) -> Unit = {}, onCleanup: () -> Unit = {}, format: ArchiveFormat = ZipArchive,
         use: suspend (ArchiveEntry, (ArchiveEntry, String) -> OperationNode) -> T
     ): T {
-        val staged = Files.createTempFile(cache.toPath(), "archive-", ".zip").toFile()
+        val staged = Files.createTempFile(cache.toPath(), "archive-", ".${format.extension}").toFile()
         var readOnly = false
         var failed: Exception? = null
         try {
@@ -48,7 +57,7 @@ internal object ZipArchive : ArchiveFormat {
             }
             // The fresh file is owned by this scope. No path or writable handle is exposed to its readers.
             readOnly = staged.setReadOnly()
-            return readSnapshot(staged, readOnly, use)
+            return if (format === ZipArchive) readSnapshot(staged, readOnly, use) else format.read(staged, use)
         } catch (error: Exception) {
             failed = error
             throw error
@@ -75,7 +84,10 @@ internal object ZipArchive : ArchiveFormat {
             openIndex(file, Charset.forName("IBM866"))
         }
         return indexed.zip.use { zip ->
-            use(indexed.root) { entry, name -> ArchiveReadNode(zip, entry, name, indexed.records, immutableSnapshot) }
+            use(indexed.root) { entry, name -> ArchiveReadNode(entry, name, immutableSnapshot) { record ->
+                val item = indexed.records[record] ?: throw IOException(appText(Msg.pc_zip_file_unavailable))
+                CheckedZipInput(zip.getInputStream(item) ?: throw IOException(appText(Msg.pc_zip_file_unavailable)), item)
+            } }
         }
     }
 
@@ -111,11 +123,8 @@ internal object ZipArchive : ArchiveFormat {
     }
 
     private suspend fun index(file: ZipFile, records: MutableMap<ArchiveEntry, ZipEntry>): ArchiveEntry {
-        val root = ArchiveEntry(emptyList(), true)
+        val index = ArchiveIndex(records)
         val entries = file.entries()
-        var count = 0
-        var nodes = 0
-        var pathCharacters = 0L
         while (entries.hasMoreElements()) {
             currentCoroutineContext().ensureActive()
             val entry = try {
@@ -128,18 +137,33 @@ internal object ZipArchive : ArchiveFormat {
                 ) throw ZipNameDecodingException(error)
                 throw error
             }
-            pathCharacters += entry.name.length
-            if (++count > 100_000 || pathCharacters > 8_000_000L) throw IOException(appText(Msg.pc_too_many_zip_entries))
-            val path = checkedZipPath(entry.name)
             if (entry.method != ZipEntry.STORED && entry.method != ZipEntry.DEFLATED) {
                 throw IOException(appText(Msg.pc_unsupported_zip_compression_method))
             }
-            val size = entry.size.takeIf { it >= 0 }
+            index.add(entry.name, entry.isDirectory, entry.size.takeIf { it >= 0 }, entry.time, entry)
+        }
+        return index.root
+    }
+
+    class ArchiveIndex<T>(private val records: MutableMap<ArchiveEntry, T>) {
+        val root = ArchiveEntry(emptyList(), true)
+        private var count = 0
+        private var nodes = 0
+        private var pathCharacters = 0L
+
+        fun add(raw: String, isDirectory: Boolean, size: Long?, modified: Long, entry: T) {
+            pathCharacters += raw.length
+            if (++count > 100_000 || pathCharacters > 8_000_000L) throw IOException(appText(Msg.pc_too_many_zip_entries))
+            val path = checkedZipPath(raw)
+
             var parent = root
             for ((index, name) in path.withIndex()) {
-                if (!entry.isDirectory) parent.countFile(size)
+                if (!isDirectory) {
+                    parent.countFile(size)
+                    parent.firstStream = minOf(parent.firstStream, count)
+                }
                 val leaf = index == path.lastIndex
-                val directory = !leaf || entry.isDirectory
+                val directory = !leaf || isDirectory
                 val child = parent.children.getOrPut(name) {
                     if (++nodes > 100_000) throw IOException(appText(Msg.pc_too_many_zip_paths))
                     ArchiveEntry(path.take(index + 1), directory)
@@ -148,17 +172,17 @@ internal object ZipArchive : ArchiveFormat {
                     throw IOException(appText(Msg.pc_duplicate_or_conflicting_zip_path))
                 }
                 if (leaf) {
+                    if (!directory) child.firstStream = count
                     records[child] = entry
                     child.size = size.takeUnless { directory }
-                    child.modified = entry.time.takeIf { it > 0 }
+                    child.modified = modified.takeIf { it > 0 }
                 }
                 parent = child
             }
         }
-        return root
     }
 
-    suspend fun verify(file: File, observer: OperationObserver? = null) = read(file) { root, node ->
+    suspend fun verify(file: File, observer: OperationObserver? = null, format: ArchiveFormat = ZipArchive) = format.read(file) { root, node ->
         observer?.discoveredTotals(root.fileCount, root.totalBytes)
         val buffer = ByteArray(64 * 1024)
         suspend fun verifyEntry(entry: ArchiveEntry) {
@@ -178,33 +202,47 @@ internal object ZipArchive : ArchiveFormat {
         verifyEntry(root)
     }
 
-    override suspend fun write(output: OutputStream, sources: List<OperationNode>, observer: OperationObserver?, onBytes: (Int) -> Unit) {
+    override suspend fun create(file: File, sources: List<OperationNode>, observer: OperationObserver?, level: Compression) =
+        write(file.outputStream(), sources, observer, level) {}
+
+    suspend fun write(output: OutputStream, sources: List<OperationNode>, observer: OperationObserver? = null,
+                      level: Compression = Compression.NORMAL, onBytes: (Int) -> Unit) {
         ZipOutputStream(output.buffered(), Charsets.UTF_8).use { zip ->
-            val buffer = ByteArray(64 * 1024)
-            suspend fun add(node: OperationNode, prefix: String, parents: Set<Any>) {
-                currentCoroutineContext().ensureActive()
-                if (node.identity in parents || parents.size >= 128) throw IOException(appText(Msg.pc_cycle_or_excessive_folder_depth))
-                validateOperationName(node.name)
-                val name = prefix + node.name + if (node.isDirectory) "/" else ""
-                checkedZipPath(name)
+            zip.setLevel(level.zipLevel)
+            writeEntries(sources, observer, zip, onBytes, { node, name ->
                 val entry = ZipEntry(name)
                 node.lastModified?.let { entry.time = it }
                 zip.putNextEntry(entry)
-                if (!node.isDirectory) {
-                    observer?.fileStarted(node.name)
-                    node.openRead().use { input ->
-                        copyArchiveBytes(input, zip, buffer) { count ->
-                            onBytes(count)
-                            observer?.bytesProcessed(count.toLong())
-                        }
+            }, zip::closeEntry)
+        }
+    }
+
+    suspend fun writeEntries(
+        sources: List<OperationNode>, observer: OperationObserver?, output: OutputStream, onBytes: (Int) -> Unit,
+        begin: (OperationNode, String) -> Unit, end: () -> Unit
+    ) {
+        val buffer = ByteArray(64 * 1024)
+        suspend fun add(node: OperationNode, prefix: String, parents: Set<Any>) {
+            currentCoroutineContext().ensureActive()
+            if (node.identity in parents || parents.size >= 128) throw IOException(appText(Msg.pc_cycle_or_excessive_folder_depth))
+            validateOperationName(node.name)
+            val name = prefix + node.name + if (node.isDirectory) "/" else ""
+            checkedZipPath(name)
+            begin(node, name)
+            if (!node.isDirectory) {
+                observer?.fileStarted(node.name)
+                node.openRead().use { input ->
+                    copyArchiveBytes(input, output, buffer) { count ->
+                        onBytes(count)
+                        observer?.bytesProcessed(count.toLong())
                     }
                 }
-                zip.closeEntry()
-                if (!node.isDirectory) observer?.fileProcessed()
-                if (node.isDirectory) node.children().forEach { add(it, name, parents + node.identity) }
             }
-            sources.forEach { add(it, "", emptySet()) }
+            end()
+            if (!node.isDirectory) observer?.fileProcessed()
+            if (node.isDirectory) node.children().forEach { add(it, name, parents + node.identity) }
         }
+        sources.forEach { add(it, "", emptySet()) }
     }
 }
 
@@ -214,6 +252,7 @@ internal class ArchiveEntry(val path: List<String>, val directory: Boolean) {
     val fileCount: Long get() = if (directory) descendantCount else 1
     val totalBytes: Long? get() = if (directory) descendantBytes else size
     var size: Long? = null
+    var firstStream: Int = Int.MAX_VALUE
     var modified: Long? = null
     val children = linkedMapOf<String, ArchiveEntry>()
 
@@ -235,10 +274,9 @@ internal class ArchiveEntry(val path: List<String>, val directory: Boolean) {
 internal fun OperationNode.hasImmutableZipSnapshot(): Boolean =
     (this as? ArchiveReadNode)?.immutableSnapshot == true
 
-private class ArchiveReadNode(
-    private val zip: ZipFile, private val record: ArchiveEntry, override val name: String,
-    private val records: Map<ArchiveEntry, ZipEntry>,
-    val immutableSnapshot: Boolean
+internal class ArchiveReadNode(
+    private val record: ArchiveEntry, override val name: String,
+    val immutableSnapshot: Boolean, private val open: (ArchiveEntry) -> InputStream
 ) : OperationNode {
     override val isDirectory get() = record.directory
     override val identity: Any get() = record
@@ -247,13 +285,10 @@ private class ArchiveReadNode(
     override val lastModified get() = record.modified
     override val size get() = record.size
     override fun children(): List<OperationNode> = record.children.map { (name, entry) ->
-        ArchiveReadNode(zip, entry, name, records, immutableSnapshot)
+        ArchiveReadNode(entry, name, immutableSnapshot, open)
     }
-    override fun openRead(): InputStream {
-        val entry = records[record]?.takeUnless { isDirectory } ?: throw IOException(appText(Msg.pc_zip_file_unavailable))
-        val stream = zip.getInputStream(entry) ?: throw IOException(appText(Msg.pc_zip_file_unavailable))
-        return CheckedZipInput(stream, entry)
-    }
+    override fun openRead(): InputStream =
+        if (isDirectory) throw IOException(appText(Msg.pc_zip_file_unavailable)) else open(record)
     override fun openWrite(): OutputStream = readOnly()
     override fun create(name: String, directory: Boolean): OperationNode = readOnly()
     override fun checkDeletion(): Unit = readOnly()

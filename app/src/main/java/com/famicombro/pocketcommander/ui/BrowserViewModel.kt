@@ -363,6 +363,9 @@ internal class BrowserViewModel(
         navigate(results.panel, directory, readSearchDirectory)
     }
 
+    fun submitBatch(storage: OperationStorage, edit: BatchEdit) =
+        operations.submitBatch(scope, storage, this, edit)
+
     fun submitName(storage: OperationStorage, edit: FileOperationDialog.Name) {
         operations.submitName(scope, storage, this, edit)
     }
@@ -779,10 +782,15 @@ internal class BrowserViewModel(
     }
 
     fun itemRenamed(source: OperationSource, result: NameChange, locations: Map<BrowserLocation, BrowserLocation>) {
-        search.refresh(scope, source.item.resource.id to result.id, locations)
+        itemsRenamed(source.parent, mapOf(source.item.resource.id to result.id), locations)
+    }
+
+    fun itemsRenamed(parent: BrowserLocation, ids: Map<String, String>, locations: Map<BrowserLocation, BrowserLocation>) {
+        val single = ids.entries.singleOrNull()
+        search.refresh(scope, single?.let { it.key to it.value }, locations)
         PanelId.entries.forEach { id ->
             val before = withTrackedPosition(id, state.value.panel(id))
-            val mapped = before.remapAfterRename(source.parent, source.item.resource.id, result.id, locations)
+            val mapped = before.remapRenames(parent, ids, locations)
             trackedPositions.remove(id)
             update(id, mapped)
             if (mapped.location != null) load(id, preserveOperationPosition = true,

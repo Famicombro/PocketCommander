@@ -90,7 +90,7 @@ internal fun FileOperationOverlay(
 ) {
     ConfirmationOverlayFrame {
         when (dialog) {
-            is FileOperationDialog.Name -> Unit
+            is BatchEdit, is FileOperationDialog.Name -> Unit
             is FileOperationDialog.InstallApk -> {
                 when (dialog.stage) {
                     ApkInstallStage.PERMISSION, ApkInstallStage.CONTINUE -> ConfirmationContent(
@@ -168,7 +168,7 @@ internal fun FileOperationOverlay(
                 dialog.lines.forEach { Text(it, Modifier.padding(top = 4.dp)) }
                 if (dialog.propertyFile == null) OperationButton(appText(Msg.pc_close), true, action = operations::close)
                 else ChecksumActions(
-                    listOf(ChecksumAction(Msg.checksums, R.drawable.ic_access_shield), ChecksumAction(Msg.pc_close)),
+                    listOf(ChecksumAction(Msg.checksums, R.drawable.ic_access_shield), closeChecksumAction),
                     if (confirmFocused) 0 else 1
                 ) { index ->
                     if (index == 0) onChecksums(dialog) else operations.close()
@@ -351,6 +351,8 @@ private data class ChecksumAction(
     val title: Int, val icon: Int? = null, val detail: String? = null, val algorithm: String? = null
 )
 
+private val closeChecksumAction = ChecksumAction(Msg.pc_close, R.drawable.ic_close)
+
 @Composable
 private fun ChecksumActions(actions: List<ChecksumAction>, cursor: Int, choose: (Int) -> Unit) {
     val interactive = LocalPocketInteractive.current
@@ -386,7 +388,7 @@ private fun ChecksumContent(dialog: ChecksumDialog, close: () -> Unit) {
                 color = pocketColors.secondaryText, modifier = Modifier.padding(vertical = 6.dp))
             val actions = values.mapIndexed { index, value ->
                 ChecksumAction(Msg.checksums, R.drawable.ic_context_copy, value, names[index])
-            } + listOf(ChecksumAction(Msg.checksum_copy_all, R.drawable.ic_context_copy), ChecksumAction(Msg.pc_close))
+            } + listOf(ChecksumAction(Msg.checksum_copy_all, R.drawable.ic_context_copy), closeChecksumAction)
             ChecksumActions(actions, dialog.cursor) { index ->
                 if (index == actions.lastIndex) close() else {
                     dialog.cursor = index
@@ -396,7 +398,7 @@ private fun ChecksumContent(dialog: ChecksumDialog, close: () -> Unit) {
         }
         failure != null -> {
             Text(failure, color = MaterialTheme.colorScheme.error)
-            OperationButton(stringResource(Msg.pc_close), true, action = close)
+            ChecksumActions(listOf(closeChecksumAction), 0) { close() }
         }
         else -> {
             val progress by dialog.progress.collectAsState()
