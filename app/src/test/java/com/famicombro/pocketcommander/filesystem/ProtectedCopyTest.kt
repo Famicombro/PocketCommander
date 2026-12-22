@@ -23,6 +23,7 @@ class ProtectedCopyTest {
     private val stamps = mutableMapOf("slot" to original)
     private var next = 3L
     private var fault = ""
+    private val barriers = mutableListOf<WriteOp>()
     private val reader = object : AdbReader {
         override fun checkSession() = Unit
         override fun list(parts: List<String>, device: Long, inode: Long): InputStream = packet {
@@ -64,7 +65,15 @@ class ProtectedCopyTest {
                 data[key] = data.getValue(key) + q.payload
                 stamps.getValue(key).copy(size = data.getValue(key).size.toLong()).also { stamps[key] = it }
             }
+            WriteOp.SYNC_DIRECTORY -> {
+                require(q.parent == parent)
+                barriers.add(q.op)
+                if (fault == "dirSync") throw IOException("EIO")
+                parent
+            }
             WriteOp.SEAL -> {
+                barriers.add(q.op)
+                if (fault == "fileSync") throw IOException("EIO")
                 if (fault == "corrupt") data.getValue(key)[0] = 0
                 stamps.getValue(key)
             }
@@ -158,13 +167,28 @@ class ProtectedCopyTest {
         assertEquals("old", temp.root.walk().single { it.name == "original" }.readText())
     }
 
+    @Test fun moveSyncErrorsPreserveSource() {
+        writePermits.enable(mode)
+        for (error in listOf("fileSync", "dirSync")) {
+            fault = error
+            barriers.clear()
+            assertThrows(IOException::class.java) { copy("moving", move = true) }
+            assertEquals("new", File(temp.root, "moving").readText())
+            assertFalse("moving" in data)
+            assertEquals(if (error == "fileSync") listOf(WriteOp.SEAL)
+                else listOf(WriteOp.SEAL, WriteOp.SYNC_DIRECTORY), barriers)
+        }
+    }
+
     @Test fun moveOnlyRemovesSourceAfterVerification() {
         writePermits.enable(mode)
         fault = "corrupt"
         assertTrue(runCatching { copy(move = true) }.isFailure)
         assertEquals("new", File(temp.root, "slot").readText())
         fault = ""
+        barriers.clear()
         copy("moved", move = true)
+        assertEquals(listOf(WriteOp.SEAL, WriteOp.SYNC_DIRECTORY), barriers)
         assertFalse(File(temp.root, "moved").exists())
         assertEquals("new", String(data.getValue("moved")))
         assertEquals("old", String(data.getValue("slot")))

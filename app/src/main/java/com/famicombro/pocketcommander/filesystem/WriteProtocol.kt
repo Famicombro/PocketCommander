@@ -73,7 +73,7 @@ internal fun WriteStamp.emulatedChildMismatch(parent: WriteStamp, directory: Boo
     else -> null
 }
 
-internal enum class WriteOp { PROBE, INSPECT, FILE, DIRECTORY, APPEND, SEAL, CLEANUP, VERIFY, SWAP, RELEASE, REMOVE }
+internal enum class WriteOp { PROBE, INSPECT, FILE, DIRECTORY, APPEND, SEAL, CLEANUP, VERIFY, SWAP, RELEASE, REMOVE, SYNC_DIRECTORY }
 internal data class WriteRequest(
     val op: WriteOp, val batch: String, val folder: List<String>, val parent: WriteStamp? = null,
     val name: String = "", val expected: WriteStamp? = null, val temporary: String = "",

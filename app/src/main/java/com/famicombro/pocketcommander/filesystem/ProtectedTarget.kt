@@ -56,6 +56,13 @@ internal class ProtectedTarget private constructor(
         port.call(WriteRequest(WriteOp.PROBE, batch, node.parts, stamp))
     }
 
+    // close() calls SEAL, which fsyncs the file and propagates errors before verification.
+    override fun syncMoveFile(output: OutputStream) = true
+
+    override fun syncMoveDirectory() {
+        port.call(WriteRequest(WriteOp.SYNC_DIRECTORY, batch, node.parts, stamp))
+    }
+
     fun release() {
         runCatching { port.call(WriteRequest(WriteOp.RELEASE, batch, node.parts, stamp)) }
     }

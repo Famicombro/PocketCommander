@@ -18,6 +18,9 @@ import android.provider.DocumentsContract.Document
 import android.webkit.MimeTypeMap
 import android.system.Os
 import android.system.OsConstants
+import android.system.ErrnoException
+import java.io.FileOutputStream
+import java.nio.channels.FileChannel
 import androidx.core.database.getLongOrNull
 import androidx.core.net.toUri
 import com.famicombro.pocketcommander.model.DocumentResource
@@ -755,6 +758,19 @@ internal class OperationStorage(private val context: Context) {
             return resolver.openOutputStream(uri, "w") ?: throw IOException(appText(Msg.pc_cannot_write_document))
         }
 
+        override fun syncMoveFile(output: OutputStream): Boolean {
+            val stream = output as? FileOutputStream ?: return false
+            try {
+                Os.fsync(stream.fd)
+                return true
+            } catch (error: ErrnoException) {
+                // Pipe-backed documents cannot be forced. Never downgrade EIO, ENOSPC or revoked access.
+                if (error.errno == OsConstants.EINVAL || error.errno == OsConstants.EOPNOTSUPP ||
+                    error.errno == OsConstants.ENOSYS) return false
+                throw IOException(appText(Msg.pc_move_sync_failed), error)
+            }
+        }
+
         override fun create(name: String, directory: Boolean): OperationNode {
             validateOperationName(name)
             destinationFs.checkName(name)
@@ -1201,7 +1217,43 @@ internal class LocalOperationNode(
 
     override fun openWrite(): OutputStream {
         checked(true)
-        return Channels.newOutputStream(Files.newByteChannel(path, StandardOpenOption.WRITE, NOFOLLOW_LINKS))
+        return DirectOutput(FileChannel.open(path, StandardOpenOption.WRITE, NOFOLLOW_LINKS))
+    }
+
+    private class DirectOutput(val channel: FileChannel) : OutputStream() {
+        private val stream = Channels.newOutputStream(channel)
+        override fun write(b: Int) = stream.write(b)
+        override fun write(b: ByteArray, off: Int, len: Int) = stream.write(b, off, len)
+        override fun close() = stream.close()
+    }
+
+    override fun syncMoveFile(output: OutputStream): Boolean {
+        try {
+            (output as DirectOutput).channel.force(true)
+            return true
+        } catch (error: IOException) {
+            throw IOException(appText(Msg.pc_move_sync_failed), error)
+        }
+    }
+
+    override fun syncMoveDirectory() {
+        if (!checked(true).isDirectory) throw IOException(appText(Msg.pc_destination_item_changed))
+        // Host JVM tests cannot use Android system calls.
+        if (Build.VERSION.SDK_INT == 0) return
+        try {
+            val fd = Os.open(path.toString(), OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK, 0)
+            try {
+                val opened = Os.fstat(fd)
+                val current = Os.lstat(path.toString())
+                if (!OsConstants.S_ISDIR(opened.st_mode) || opened.st_dev != current.st_dev ||
+                    opened.st_ino != current.st_ino) throw IOException(appText(Msg.pc_destination_item_changed))
+                Os.fsync(fd)
+            } finally {
+                Os.close(fd)
+            }
+        } catch (error: ErrnoException) {
+            throw IOException(appText(Msg.pc_move_sync_failed), error)
+        }
     }
 
     fun canRemove(): Boolean {

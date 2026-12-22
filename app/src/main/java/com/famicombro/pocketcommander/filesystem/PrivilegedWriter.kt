@@ -90,6 +90,10 @@ internal class PrivilegedWriter {
         if (!Os.access(base, W_OK or X_OK)) throw Refusal(appText(Msg.pc_system_denied_write_access_to_folder))
         require(q.parent?.sameNode(parent) ?: (q.op == WriteOp.PROBE))
         if (q.op == WriteOp.PROBE) return parent
+        if (q.op == WriteOp.SYNC_DIRECTORY) {
+            Os.fsync(dir.fileDescriptor)
+            return parent
+        }
         fun child(name: String): String {
             validateOperationName(name)
             require(!name.endsWith('.') && !name.endsWith(' ') && name.toByteArray().size <= 255)

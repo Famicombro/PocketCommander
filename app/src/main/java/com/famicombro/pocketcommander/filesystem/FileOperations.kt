@@ -51,6 +51,9 @@ internal interface OperationNode {
     }
     fun openRead(): InputStream
     fun openWrite(): OutputStream
+    // False means the provider cannot sync. A failed write or sync must throw.
+    fun syncMoveFile(output: OutputStream): Boolean = throw IOException(appText(Msg.pc_move_sync_failed))
+    fun syncMoveDirectory() {}
     fun create(name: String, directory: Boolean): OperationNode
     fun namedChild(name: String): OperationNode? = children().singleOrNull { it.name == name }
     fun checkDeletion()
@@ -325,6 +328,7 @@ internal class FileOperations {
         val onBytes: (Int) -> Unit
     ) {
         val callbackLock = Any()
+        var syncUnsupported = false // Copy-based moves are sequential.
     }
 
     private data class MergeBranch(
@@ -453,10 +457,12 @@ internal class FileOperations {
             verify(result, transfer.observer, verifyContents = verifyContents && !verifyAsWritten,
                 retained = retained.takeIf { verifyContents && !verifyAsWritten })
             transfer.observer?.finishing()
-            timestampsSkipped = restoreModifiedTimes(result)
+            timestampsSkipped = restoreModifiedTimes(result, syncDirectories = move)
             currentCoroutineContext().ensureActive()
             if (source is AdbNode) source.capabilities()
             if (destination is ProtectedTarget) destination.checkLive()
+            // Keep the potentially slow directory barrier before the final source check.
+            if (move && replace == null) destination.syncMoveDirectory()
             // A single new file can be rolled back until its final source check succeeds.
             // Trees still need a preflight before any child is deleted, and replacements
             // must verify the source before committing over the old destination.
@@ -466,7 +472,9 @@ internal class FileOperations {
                 verify(snapshot, sourceObserver = transfer.observer)
             }
             transfer.observer?.finishing()
+            currentCoroutineContext().ensureActive()
             replace?.let { plan ->
+                if (transfer.syncUnsupported) throw IOException(appText(Msg.pc_move_sync_failed))
                 completedNode = plan.commit(target)
             }
         } catch (error: Exception) {
@@ -494,6 +502,17 @@ internal class FileOperations {
             throw error
         }
         if (move) {
+            // Past the rollback boundary. Never remove the verified copy or source on these failures.
+            if (transfer.syncUnsupported) throw IOException(appText(Msg.pc_move_sync_unsupported))
+            if (replace != null) {
+                try {
+                    destination.syncMoveDirectory()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    throw IOException(appText(Msg.pc_move_replaced_sync_failed), error)
+                }
+            }
             try {
                 if (!verifySingleSourceBeforeRemoval) {
                     source.requireSeparate(completedNode)
@@ -734,17 +753,23 @@ internal class FileOperations {
         val copied = stream.use { input ->
             synchronized(transfer.callbackLock) { transfer.observer?.sourceReadStarted() }
             target.openWrite().use { output ->
-                transferBytes(input, output, hash, target.destinationFs) { count ->
+                val bytes = transferBytes(input, output, hash, target.destinationFs) { count ->
                     synchronized(transfer.callbackLock) {
                         transfer.onBytes(count)
                         transfer.observer?.bytesProcessed(count.toLong())
                     }
                 }
+                // A repeated early EOF can yield matching digests for an incomplete prefix.
+                if (tree.bytes?.let { it != bytes } == true || attributes?.size?.let { it != bytes } == true)
+                    throw IOException(appText(Msg.pc_copy_size_mismatch))
+                if (transfer.options.move) {
+                    currentCoroutineContext().ensureActive()
+                    output.flush()
+                    if (!target.syncMoveFile(output)) transfer.syncUnsupported = true
+                }
+                bytes
             }
         }
-        // Repeated early EOF can yield matching digests for the same incomplete prefix.
-        if (tree.bytes?.let { it != copied } == true || attributes?.size?.let { it != copied } == true)
-            throw IOException(appText(Msg.pc_copy_size_mismatch))
         if (standardCopy) {
             val after = source.propertyInfo()
             val destinationInfo = target.propertyInfo()
@@ -768,12 +793,13 @@ internal class FileOperations {
         return result
     }
 
-    private suspend fun restoreModifiedTimes(tree: Tree): Int {
+    private suspend fun restoreModifiedTimes(tree: Tree, syncDirectories: Boolean = false): Int {
         currentCoroutineContext().ensureActive()
         var skipped = 0
-        for (child in tree.children) skipped += restoreModifiedTimes(child)
+        for (child in tree.children) skipped += restoreModifiedTimes(child, syncDirectories)
         val timestamp = tree.originalModified
         if (timestamp != null && optionalTimestamp { tree.node.setLastModified(timestamp) } != true) skipped++
+        if (syncDirectories && tree.directory) tree.node.syncMoveDirectory()
         return skipped
     }
 
