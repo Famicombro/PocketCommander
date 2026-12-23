@@ -218,17 +218,21 @@ internal fun ControllerConfirmationDialog(
         DisposableEffect(input, window) {
             val detach = window?.let(input::interceptWindowInput)
             val handle: (InputAction) -> Boolean = { dispatch(it) }
-            input.settingsHandler = handle
+            input.confirmationHandler = handle
             input.stopRepeating()
             onDispose {
-                if (input.settingsHandler === handle) input.settingsHandler = null
+                if (input.confirmationHandler === handle) input.confirmationHandler = null
                 input.stopRepeating()
                 detach?.invoke()
             }
         }
-        ConfirmationSurface {
-            ConfirmationContent(title, confirmLabel, cancelLabel, confirmFocused, onConfirm, onCancel,
-                busyLabel, information = information)
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onSurface
+        ) {
+            ConfirmationSurface {
+                ConfirmationContent(title, confirmLabel, cancelLabel, confirmFocused, onConfirm, onCancel,
+                    busyLabel, information = information)
+            }
         }
     }
 }

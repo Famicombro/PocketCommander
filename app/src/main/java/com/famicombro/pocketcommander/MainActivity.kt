@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppLanguageSettings.initialize(applicationContext)
+        com.famicombro.pocketcommander.filesystem.PublicationPrompts.initialize(applicationContext)
         AdbSession.initialize(applicationContext)
         enableEdgeToEdge()
         input = AndroidInputAdapter(applicationContext)
@@ -147,6 +148,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 PocketCommanderTheme(mode = themeMode, imported = imported) {
+                    com.famicombro.pocketcommander.ui.PublicationDialogs(input)
                     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                         val modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
                         val screenState = rememberSaveableStateHolder()

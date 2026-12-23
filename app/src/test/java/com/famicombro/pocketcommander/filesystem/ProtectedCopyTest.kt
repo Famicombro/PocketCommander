@@ -45,6 +45,13 @@ class ProtectedCopyTest {
         val q = WriteRequest.decode(request.encode())
         val key = q.name
         when (q.op) {
+            WriteOp.PUBLISH -> {
+                require(q.expected == stamps[key])
+                if (q.temporary in data) throw FileAlreadyExistsException(q.temporary)
+                if (q.temporary == "moving") barriers.add(q.op)
+                data[q.temporary] = data.remove(key)!!
+                stamps.remove(key)!!.also { stamps[q.temporary] = it }
+            }
             WriteOp.REMOVE -> error("Unexpected removal")
             WriteOp.PROBE -> if (fault == "denied") throw IOException("EACCES") else parent
             WriteOp.RELEASE -> parent
@@ -165,6 +172,23 @@ class ProtectedCopyTest {
         assertEquals("new", String(data.getValue("slot")))
         assertTrue(original.sameAttributes(stamps.getValue("slot")))
         assertEquals("old", temp.root.walk().single { it.name == "original" }.readText())
+    }
+
+    @Test fun movePublishesBetweenSealAndDirectorySync() = runBlocking {
+        writePermits.enable(mode)
+        val root = temp.root.toPath().toRealPath()
+        val path = Files.write(root.resolve("moving"), "new".toByteArray())
+        val target = ProtectedTarget.connect(AdbNode.directory(parts, reader), temp.root, transport = port)
+        val log = object : PublicationLog {
+            override fun intend(files: List<PendingFile>) {}
+            override fun identify(files: List<PendingFile>) {}
+            override fun forget(files: List<PendingFile>) {}
+        }
+        FileOperations(PublicationSession(log)).copy(LocalOperationNode(root, path, volumeId = "primary"),
+            target, TransferOptions(move = true))
+        assertEquals(listOf(WriteOp.SEAL, WriteOp.PUBLISH, WriteOp.SYNC_DIRECTORY), barriers)
+        assertFalse(Files.exists(path))
+        assertEquals("new", String(data.getValue("moving")))
     }
 
     @Test fun moveSyncErrorsPreserveSource() {

@@ -73,7 +73,7 @@ internal fun WriteStamp.emulatedChildMismatch(parent: WriteStamp, directory: Boo
     else -> null
 }
 
-internal enum class WriteOp { PROBE, INSPECT, FILE, DIRECTORY, APPEND, SEAL, CLEANUP, VERIFY, SWAP, RELEASE, REMOVE, SYNC_DIRECTORY }
+internal enum class WriteOp { PROBE, INSPECT, FILE, DIRECTORY, APPEND, SEAL, CLEANUP, VERIFY, SWAP, RELEASE, REMOVE, SYNC_DIRECTORY, PUBLISH }
 internal data class WriteRequest(
     val op: WriteOp, val batch: String, val folder: List<String>, val parent: WriteStamp? = null,
     val name: String = "", val expected: WriteStamp? = null, val temporary: String = "",
@@ -116,6 +116,7 @@ internal fun interface WritePort {
 internal fun decodeWriteResult(bytes: ByteArray): WriteStamp = DataInputStream(bytes.inputStream()).use {
     when (it.readUnsignedByte()) {
         0 -> WriteStamp.get(it)
+        3 -> throw PublicationUnavailable()
         1 -> throw FileAlreadyExistsException(appText(Msg.pc_item_already_exists))
         else -> throw IOException(com.famicombro.pocketcommander.workerError(it.readUTF()))
     }

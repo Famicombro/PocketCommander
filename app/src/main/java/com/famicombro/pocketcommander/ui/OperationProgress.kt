@@ -63,6 +63,8 @@ internal class ProgressReporter(
     private var lastFiles = 0L
     private var byteRate = 0.0
     private var fileRate = 0.0
+    private data class CopySample(val time: Long, val bytes: Long, val files: Long)
+    private val copyWindow = ArrayDeque<CopySample>()
     private var written = 0L
     private var verified = 0L
     private var checking = false
@@ -93,7 +95,7 @@ internal class ProgressReporter(
         countBased: Boolean = false, verifyExtraction: Boolean = true, aggregateCopies: Boolean = false,
         parallelExtraction: Boolean = false) {
         this.parallelExtraction = parallelExtraction
-        batchCopyTotals = totals.takeIf { aggregateCopies && it.bytes != null }
+        batchCopyTotals = totals.takeIf { aggregateCopies && (it.files != null || it.bytes != null) }
         batchCopiedBytes = 0
         batchWrittenFiles = 0
         startPhase(stage, totals, item, countBased, verifyExtraction)
@@ -141,6 +143,33 @@ internal class ProgressReporter(
         byteRate = 0.0
         fileRate = 0.0
         stallReported = false
+        copyWindow.clear()
+        if (stage == ProgressStage.COPYING && workPhase == OperationPhase.WORK)
+            copyWindow.addLast(CopySample(stageStarted, lastBytes, lastFiles))
+    }
+
+    // Per-entry callbacks also surround journal commits. Only the end of the batch ends writing.
+    private fun betweenCopyEntries(): Boolean {
+        val batch = batchCopyTotals ?: return false
+        if (stage != ProgressStage.COPYING || workPhase != OperationPhase.WORK) return false
+        return batch.files?.let { files < it } ?: (bytes < (batch.bytes ?: 0L))
+    }
+
+    private fun sampleCopy(now: Long, currentBytes: Long, currentFiles: Long, weight: Double) {
+        // Keep the last useful reading between writes. The next interval includes the entire pause.
+        if (currentBytes == lastBytes && currentFiles == lastFiles) return
+        while (copyWindow.size > 1 && copyWindow[1].time <= now - 5_000) copyWindow.removeFirst()
+        val base = copyWindow.first()
+        val elapsed = now - base.time
+        if (elapsed <= 0) return
+        fun smooth(rate: Double, delta: Long): Double {
+            if (delta <= 0) return rate
+            val measured = delta * 1_000.0 / elapsed
+            return if (rate == 0.0) measured else rate + (measured - rate) * weight
+        }
+        byteRate = smooth(byteRate, currentBytes - base.bytes)
+        fileRate = smooth(fileRate, currentFiles - base.files)
+        copyWindow.addLast(CopySample(now, currentBytes, currentFiles))
     }
 
     @Synchronized override fun fileStarted(name: String) {
@@ -148,12 +177,14 @@ internal class ProgressReporter(
         workPhase = OperationPhase.WORK
     }
     @Synchronized override fun preparing() {
+        if (betweenCopyEntries()) return
         if (stage == ProgressStage.ZIP_EXTRACT || stage == ProgressStage.ZIP_SAVE) {
             workPhase = OperationPhase.PREPARING
             resetRate()
         } else startPhase(ProgressStage.PREPARING)
     }
     @Synchronized override fun copyingStarted(files: Long, bytes: Long?) {
+        if (betweenCopyEntries()) return
         if (stage == ProgressStage.ZIP_EXTRACT || stage == ProgressStage.ZIP_SAVE) {
             workPhase = OperationPhase.WORK
             if (checking || sourceTotals != null) {
@@ -163,7 +194,7 @@ internal class ProgressReporter(
             }
         } else {
             startPhase(ProgressStage.COPYING, batchCopyTotals ?: ProgressTotals(files, bytes))
-            if (batchCopyTotals != null) {
+            if (batchCopyTotals != null && (batchCopiedBytes != 0L || batchWrittenFiles != 0L)) {
                 this.bytes = batchCopiedBytes
                 this.files = batchWrittenFiles
                 resetRate()
@@ -171,6 +202,7 @@ internal class ProgressReporter(
         }
     }
     @Synchronized override fun finishing() {
+        if (betweenCopyEntries()) return
         workPhase = OperationPhase.FINISHING
         resetRate()
     }
@@ -258,6 +290,7 @@ internal class ProgressReporter(
         else bytes += count.coerceIn(0, Long.MAX_VALUE - bytes)
     }
     @Synchronized override fun discoveredTotals(files: Long, bytes: Long?) {
+        if (stage == ProgressStage.COPYING && batchCopyTotals != null) return
         totals = ProgressTotals(totals.files ?: files, totals.bytes ?: bytes)
     }
     @Synchronized fun currentItem(): String = item
@@ -282,11 +315,16 @@ internal class ProgressReporter(
         val currentBytes = measuredBytes()
         val currentFiles = measuredFiles()
         val interval = now - lastSample
+        val copying = stage == ProgressStage.COPYING && workPhase == OperationPhase.WORK && copyWindow.isNotEmpty()
         if (interval > 0) {
             if (currentBytes != lastBytes || currentFiles != lastFiles) lastWorkAt = now
             val weight = 1 - kotlin.math.exp(-interval / 1_500.0)
-            byteRate += ((currentBytes - lastBytes) * 1_000.0 / interval - byteRate) * weight
-            fileRate += ((currentFiles - lastFiles) * 1_000.0 / interval - fileRate) * weight
+            if (copying) {
+                sampleCopy(now, currentBytes, currentFiles, weight)
+            } else {
+                byteRate += ((currentBytes - lastBytes) * 1_000.0 / interval - byteRate) * weight
+                fileRate += ((currentFiles - lastFiles) * 1_000.0 / interval - fileRate) * weight
+            }
             lastBytes = currentBytes
             lastFiles = currentFiles
             lastSample = now
@@ -298,7 +336,7 @@ internal class ProgressReporter(
         }
         val done = if (byFiles) currentFiles else currentBytes
         val rate = if (byFiles) fileRate else byteRate
-        val activeRate = workPhase == OperationPhase.WORK && now - lastWorkAt <= 2_000
+        val activeRate = !stopped && workPhase == OperationPhase.WORK && (copying || now - lastWorkAt <= 2_000)
         val estimate = if (!stopped && activeRate && now - stageStarted >= 1_000 && rate > 0) {
             total?.minus(done)?.takeIf { it > 0 }?.let { (it * 1_000.0 / rate).toLong() }
         } else null

@@ -43,6 +43,7 @@ internal class AndroidInputAdapter(
         get() = router.onSelectionHeld
         set(value) { router.onSelectionHeld = value }
     var onSettingsBack: (() -> Unit)? = null
+    var confirmationHandler: ((InputAction) -> Boolean)? = null
     var settingsHandler: ((InputAction) -> Boolean)? = null
     var browserTraceContext: (() -> String)? = null
     var browserTextEntry: (() -> Boolean)? = null
@@ -60,7 +61,7 @@ internal class AndroidInputAdapter(
         val origin = mode
         if (action == InputAction.OPEN || action == InputAction.SELECT || action == InputAction.CONTEXT_MENU ||
             action == InputAction.BACK) cursorAction++
-        val executed = when (origin) {
+        val executed = confirmationHandler?.invoke(action) ?: when (origin) {
             InputMode.BROWSER, InputMode.PRACTICE -> browserHandler?.invoke(action) == true
             InputMode.SETTINGS, InputMode.REVIEW -> if (settingsHandler?.invoke(action) == true) true else if (action == InputAction.BACK) {
                 onSettingsBack?.invoke() ?: show(InputMode.BROWSER)
@@ -74,7 +75,7 @@ internal class AndroidInputAdapter(
     }
     init {
         router.settingsNavigation = true
-        router.onHotkey = { cursorAction++; browserHotkeyHandler?.invoke(it) == true }
+        router.onHotkey = { cursorAction++; confirmationHandler != null || browserHotkeyHandler?.invoke(it) == true }
         router.onPhysicalReleased = { press ->
             if (candidate == press) {
                 candidateReleased = true
@@ -175,6 +176,7 @@ internal class AndroidInputAdapter(
         browserHandler = null
         onSettingsBack = null
         settingsHandler = null
+        confirmationHandler = null
         browserTraceContext = null
         browserTextEntry = null
         reset()
@@ -331,7 +333,7 @@ internal class AndroidInputAdapter(
         val binding = InputBinding(event.source, key = event.keyCode, scan = event.scanCode)
         val keyboard = device?.isPhysicalKeyboard() == true && event.isFromSource(InputDevice.SOURCE_KEYBOARD) &&
             !event.isFromSource(InputDevice.SOURCE_GAMEPAD)
-        val editing = mode == InputMode.BROWSER && browserTextEntry?.invoke() == true
+        val editing = confirmationHandler == null && mode == InputMode.BROWSER && browserTextEntry?.invoke() == true
         val editorShortcut = if (editing && keyboard && isBindableKey(event.keyCode) &&
             !event.isPrintingKey && event.keyCode != KeyEvent.KEYCODE_SPACE
         ) {

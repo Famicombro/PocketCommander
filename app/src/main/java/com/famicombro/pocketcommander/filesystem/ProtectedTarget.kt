@@ -85,6 +85,22 @@ internal class ProtectedTarget private constructor(
             temporary, stamp.size, bytes))
     }
 
+    internal fun createStage(name: String, finalName: String): ProtectedTarget {
+        checkWriteDirectory(mode, node.parts + finalName)
+        val info = port.call(WriteRequest(WriteOp.FILE, batch, node.parts, stamp, name, temporary = finalName))
+        return ProtectedTarget(node.child(name, false, info), port, batch, backups, cache, this, info, true)
+    }
+
+    internal fun publishAs(finalName: String): ProtectedTarget {
+        val folder = requireNotNull(parent)
+        validateOperationName(finalName)
+        checkWriteDirectory(mode, folder.node.parts + finalName)
+        val info = request(WriteOp.PUBLISH, temporary = finalName)
+        consumed = true
+        return ProtectedTarget(folder.node.child(finalName, false, info), port, batch, backups, cache,
+            folder, info, true).also { it.hash = hash }
+    }
+
     fun cleanup() {
         require(created)
         if (!consumed) request(WriteOp.CLEANUP)

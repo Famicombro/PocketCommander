@@ -341,6 +341,14 @@
     <string name="pc_copy_saved_source_removal_incomplete">Копия сохранена. Исходный объект удалён не полностью: %1$s</string>
     <string name="pc_source_folder_changed_and_is_not">Исходный каталог изменился и не пуст</string>
     <string name="pc_archive_source_size_mismatch">Создание архива прервано. Число прочитанных байтов не совпадает с размером исходного файла.</string>
+    <string name="pc_publish_unavailable">Не удалось безопасно сохранить файл. Источник сохранён.</string>
+    <string name="pc_compatibility_title">Режим совместимости</string>
+    <string name="pc_compatibility_move">Безопасное переименование недоступно. Копировать такие файлы с сохранением оригиналов? При сбое под итоговым именем может остаться неполный файл.</string>
+    <string name="pc_compatibility_copy_saved">Перенос не завершён. В режиме совместимости сохранены источник и проверенная копия.</string>
+    <string name="pc_temp_unconfirmed">После прерывания остались неподтверждённые записи (%1$d). Проверьте место назначения вручную. Очистить только эти записи журнала? Файлы останутся на месте.</string>
+    <string name="pc_temp_cleanup_failed">Не удалось удалить часть временных файлов. Проверьте доступ к накопителю.</string>
+    <string name="pc_temp_cleanup">Временные файлы</string>
+    <string name="pc_temp_cleanup_detail">Удалить подтверждённые временные файлы прерванных операций (%1$d)?</string>
     <string name="pc_move_sync_failed">Не удалось синхронизировать данные в месте назначения. Источник сохранён.</string>
     <string name="pc_move_sync_unsupported">Перенос не завершён. Провайдер не поддерживает синхронизацию. Источник и проверенная копия сохранены.</string>
     <string name="pc_move_replaced_sync_failed">Файл заменён, но синхронизировать папку не удалось. Источник сохранён.</string>

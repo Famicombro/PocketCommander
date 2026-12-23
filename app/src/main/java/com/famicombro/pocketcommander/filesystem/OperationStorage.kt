@@ -1158,6 +1158,28 @@ internal class LocalOperationNode(
         return true
     }
 
+    internal fun publishAs(parent: LocalOperationNode, finalName: String): LocalOperationNode = mutateNamespace {
+        validateOperationName(finalName)
+        parent.destinationFs.checkName(finalName)
+        require(path.parent == parent.path && parent.checked(true).isDirectory)
+        val before = checked(true)
+        require(before.isRegularFile)
+        val target = parent.path.resolve(finalName)
+        if (java.io.File.separatorChar != '/') {
+            // Windows JVM regression tests use the host no-replace implementation.
+            Files.move(path, target)
+        } else {
+            publishExclusive(path.toString(), target.toString(), parent::syncMoveDirectory) { candidate ->
+                val now = readAttributes(java.nio.file.Paths.get(candidate))
+                if (now.fileKey() != before.fileKey() || !now.isRegularFile)
+                    throw IOException(appText(Msg.pc_item_was_replaced))
+            }
+        }
+        parent.at(target).also {
+            if (it.key != before.fileKey()) throw IOException(appText(Msg.pc_item_was_replaced))
+        }
+    }
+
     fun child(name: String): LocalOperationNode {
         validateOperationName(name)
         checked(false)

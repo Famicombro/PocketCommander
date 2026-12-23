@@ -341,6 +341,14 @@
     <string name="pc_copy_saved_source_removal_incomplete">Copy saved. Source removal incomplete: %1$s</string>
     <string name="pc_source_folder_changed_and_is_not">Source folder changed and is not empty</string>
     <string name="pc_archive_source_size_mismatch">Archive creation stopped. The number of bytes read differs from the source file size.</string>
+    <string name="pc_publish_unavailable">Cannot publish this file safely. The source was kept.</string>
+    <string name="pc_compatibility_title">Compatibility mode</string>
+    <string name="pc_compatibility_move">Safe renaming is unavailable. Copy affected files and keep their originals? An interruption may leave incomplete files under their final names.</string>
+    <string name="pc_compatibility_copy_saved">Move incomplete. Compatibility mode kept the source and the verified copy.</string>
+    <string name="pc_temp_unconfirmed">Unconfirmed records after interruption (%1$d). Check the destination manually. Clear only these log records? No files will be deleted.</string>
+    <string name="pc_temp_cleanup_failed">Some temporary files could not be removed. Check storage access.</string>
+    <string name="pc_temp_cleanup">Temporary files</string>
+    <string name="pc_temp_cleanup_detail">Delete verified temporary files left by interrupted operations (%1$d)?</string>
     <string name="pc_move_sync_failed">Could not sync the destination. The source was kept.</string>
     <string name="pc_move_sync_unsupported">Move incomplete. The provider does not support syncing. The source and verified copy were kept.</string>
     <string name="pc_move_replaced_sync_failed">The file was replaced, but the folder could not be synced. The source was kept.</string>

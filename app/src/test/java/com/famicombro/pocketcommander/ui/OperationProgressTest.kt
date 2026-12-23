@@ -235,6 +235,102 @@ class OperationProgressTest {
     }
 
     @Test
+    fun manySmallFilesKeepRatesAcrossPreparationAndBatchPauses() {
+        val count = 1393
+        reporter.begin(ProgressStage.WORK, ProgressTotals(count.toLong(), count * 1024L), aggregateCopies = true)
+        repeat(count) { i ->
+            reporter.preparing()
+            reporter.copyingStarted(1, 1024)
+            reporter.fileStarted("item")
+            reporter.bytesProcessed(1024)
+            reporter.fileWritten()
+            reporter.finishing()
+            now += 50
+            reporter.sample()
+            if (i > 20 && i < count - 1) {
+                val current = updates.last()
+                assertEquals(ProgressStage.COPYING, current.stage)
+                assertNotNull(current.bytesPerSecond)
+                assertNotNull(current.remainingMillis)
+            }
+            if (i == 63) {
+                reporter.preparing()
+                // First tick accounts for writes since the preceding 250 ms sample.
+                now += 250
+                reporter.sample()
+                val before = updates.last()
+                assertEquals(64 * 1024L, before.bytes)
+                assertNotNull(before.remainingMillis)
+                repeat(24) {
+                    now += 250
+                    reporter.sample()
+                    assertEquals(before.bytesPerSecond, updates.last().bytesPerSecond)
+                    assertEquals(before.remainingMillis, updates.last().remainingMillis)
+                }
+            }
+        }
+        now += 250
+        reporter.sample()
+        assertEquals(count * 1024L, updates.last().bytes)
+        assertNull(updates.last().remainingMillis)
+        assertNull(updates.last().bytesPerSecond)
+        reporter.finish(true)
+        assertEquals(100, updates.last().percent)
+    }
+
+    @Test
+    fun longFileKeepsEstimateAcrossSilentTicksAndAdaptsToNewRate() {
+        val chunk = 1024L * 1024
+        reporter.copyingStarted(1, 100 * gib)
+        repeat(2400) {
+            now += 250
+            reporter.bytesProcessed(chunk)
+            reporter.sample()
+        }
+        assertEquals(4 * chunk, updates.last().bytesPerSecond)
+        val eta = updates.last().remainingMillis
+        assertNotNull(eta)
+        repeat(12) {
+            now += 250
+            reporter.sample()
+            assertEquals(eta, updates.last().remainingMillis)
+        }
+        now += 250
+        reporter.bytesProcessed(13 * chunk)
+        reporter.sample()
+        assertEquals(4 * chunk, updates.last().bytesPerSecond)
+        repeat(80) {
+            now += 250
+            reporter.bytesProcessed(2 * chunk)
+            reporter.sample()
+            assertNotNull(updates.last().remainingMillis)
+        }
+        assertTrue(requireNotNull(updates.last().bytesPerSecond) in (7 * chunk)..(8 * chunk))
+        reporter.verificationStarted(1, 100 * gib)
+        now += 250
+        reporter.sample()
+        assertNull(updates.last().bytesPerSecond)
+        assertNull(updates.last().remainingMillis)
+    }
+
+    @Test
+    fun unknownBatchHasSpeedButNeverInventsRemainingTime() {
+        reporter.begin(ProgressStage.WORK, ProgressTotals(3, null), aggregateCopies = true)
+        reporter.copyingStarted(1, 100)
+        now = 1250
+        reporter.bytesProcessed(100)
+        reporter.fileWritten()
+        reporter.finishing()
+        reporter.preparing()
+        reporter.discoveredTotals(1, 123)
+        reporter.copyingStarted(1, 123)
+        reporter.sample()
+        assertNotNull(updates.last().bytesPerSecond)
+        assertNull(updates.last().remainingMillis)
+        assertNull(updates.last().percent)
+    }
+
+    @Test
     fun extractionWithUnknownSizeHasNoPercentOrEta() {
         reporter.begin(ProgressStage.ZIP_EXTRACT, ProgressTotals(files = 10))
         reporter.bytesProcessed(gib)

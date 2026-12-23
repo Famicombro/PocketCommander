@@ -17,6 +17,7 @@ target_compile_definitions(pocketrar PRIVATE RARDLL _FILE_OFFSET_BITS=64 _LARGEF
 target_compile_options(pocketrar PRIVATE -Os -fvisibility=hidden -ffunction-sections -fdata-sections)
 if(ANDROID)
     target_link_options(pocketrar PRIVATE -Wl,--gc-sections)
+    add_library(pocketpublish SHARED publish.cpp)
 else()
     find_package(JNI REQUIRED)
     target_include_directories(pocketrar PRIVATE ${JNI_INCLUDE_DIRS})

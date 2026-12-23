@@ -31,6 +31,10 @@ internal class PrivilegedWriter {
                 runRequest(it, q)
             }
         packet { writeByte(0); result.put(this) }
+    } catch (_: PublicationUnavailable) {
+        packet { writeByte(3) }
+    } catch (_: java.nio.file.FileAlreadyExistsException) {
+        packet { writeByte(1) }
     } catch (e: ErrnoException) {
         when (e.errno) {
             EEXIST -> packet { writeByte(1) }
@@ -118,6 +122,14 @@ internal class PrivilegedWriter {
         val owned = batches.getOrPut(q.batch) { mutableMapOf() }
         when (q.op) {
             WriteOp.FILE, WriteOp.DIRECTORY -> {
+                if (q.op == WriteOp.FILE && q.temporary.isNotEmpty()) {
+                    try {
+                        Os.lstat(child(q.temporary))
+                        throw java.nio.file.FileAlreadyExistsException(q.temporary)
+                    } catch (error: ErrnoException) {
+                        if (error.errno != ENOENT) throw error
+                    }
+                }
                 val directory = q.op == WriteOp.DIRECTORY
                 val created = if (directory) {
                     Os.mkdir(path, 0x1f8)
@@ -155,6 +167,20 @@ internal class PrivilegedWriter {
         val current = requireNotNull(owned[key])
         validateChild(current)
         require(current.sameNode(requireNotNull(q.expected)))
+        if (q.op == WriteOp.PUBLISH) {
+            require(S_ISREG(current.mode) && inspect(path) == current && current == q.expected)
+            val finalPath = child(q.temporary)
+            require(q.temporary != q.name)
+            publishExclusive(path, finalPath, { Os.fsync(dir.fileDescriptor) }) {
+                // Only this publication step may temporarily have two links to our sealed inode.
+                val st = Os.lstat(it)
+                require(S_ISREG(st.st_mode) && st.st_dev == current.dev && st.st_ino == current.ino &&
+                    st.st_nlink in 1L..2L && st.st_size == current.size)
+            }
+            owned.remove(key)
+            owned[q.folder + q.temporary] = current
+            return inspect(finalPath).also { require(it == current) }
+        }
         if (q.op == WriteOp.CLEANUP) {
             val actual = inspect(path)
             require(if (S_ISDIR(current.mode)) current.sameNode(actual) else current == actual)
