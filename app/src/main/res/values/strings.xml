@@ -349,6 +349,7 @@
     <string name="pc_temp_cleanup_failed">Some temporary files could not be removed. Check storage access.</string>
     <string name="pc_temp_cleanup">Temporary files</string>
     <string name="pc_temp_cleanup_detail">Delete verified temporary files left by interrupted operations (%1$d)?</string>
+    <string name="pc_replace_sync_failed">Could not sync the temporary file. The existing file was kept.</string>
     <string name="pc_move_sync_failed">Could not sync the destination. The source was kept.</string>
     <string name="pc_move_sync_unsupported">Move incomplete. The provider does not support syncing. The source and verified copy were kept.</string>
     <string name="pc_move_replaced_sync_failed">The file was replaced, but the folder could not be synced. The source was kept.</string>

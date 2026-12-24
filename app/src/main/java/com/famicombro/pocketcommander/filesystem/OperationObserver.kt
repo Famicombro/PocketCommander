@@ -6,6 +6,7 @@ internal interface OperationObserver {
     fun fileProcessed()
     fun fileWritten() {}
     fun preparing() {}
+    fun mergeStarted(files: Long, bytes: Long?) {}
     fun copyingStarted(files: Long, bytes: Long?) {}
     fun fixtureProgress(created: Int, total: Int) {}
     fun deletionPrepared() {}

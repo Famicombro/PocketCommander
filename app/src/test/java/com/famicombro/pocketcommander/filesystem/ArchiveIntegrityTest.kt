@@ -22,6 +22,35 @@ class ArchiveIntegrityTest(private val extension: String) {
 
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun saveNewThenReplaceWithoutCopyBarrier() {
+        val root = folder.root.toPath().toRealPath()
+        val cache = OperationCache(folder.newFolder("staging"))
+        val dest = LocalOperationNode(root, Files.createDirectory(root.resolve("dest")))
+        val item = root.resolve("input")
+        val name = "result.$extension"
+        val observer = object : OperationObserver {
+            override fun fileStarted(name: String) {}
+            override fun bytesProcessed(count: Long) {}
+            override fun fileProcessed() {}
+        }
+        runBlocking {
+            repeat(2) { index ->
+                val data = byteArrayOf(index.toByte(), 42)
+                val src = LocalOperationNode(root, Files.write(item, data))
+                val stats = ReplacementTimings()
+                cache.withNewArchive(Compression.NORMAL, name, listOf(src), observer, {}) { staged ->
+                    FileOperations(timings = stats).copy(staged, dest, onConflict = { ConflictChoice.REPLACE })
+                }
+                assertEquals(index, stats.published)
+                assertTrue(stats.fileSync.report().contains("fileSyncCount=0 "))
+                requireNotNull(archiveFormat(name)).read(dest.path.resolve(name).toFile()) { tree, node ->
+                    val entry = node(tree.at(listOf("input")), "input")
+                    assertArrayEquals(data, entry.openRead().use { it.readBytes() })
+                }
+            }
+        }
+    }
+
     @Test fun shortRead() = checkArchive(100, 60)
     @Test fun overrun() = checkArchive(60, 100)
     @Test fun shortSecondEntry() = checkArchive(100, 60, multiple = true)

@@ -174,6 +174,29 @@ class ProtectedCopyTest {
         assertEquals("old", temp.root.walk().single { it.name == "original" }.readText())
     }
 
+    @Test fun moveCompatibleProtectedReplacementSyncsAndKeepsOriginal() {
+        writePermits.enable(mode)
+        val root = temp.root.toPath().toRealPath()
+        val path = Files.write(root.resolve("slot"), "new".toByteArray())
+        val target = ProtectedTarget.connect(AdbNode.directory(parts, reader), temp.root, transport = port)
+        val log = object : PublicationLog {
+            override fun intend(files: List<PendingFile>) {}
+            override fun identify(files: List<PendingFile>) {}
+            override fun forget(files: List<PendingFile>) {}
+        }
+        val engine = FileOperations(PublicationSession(log, { true }, { _, _, _ -> throw PublicationUnavailable() }))
+        val error = assertThrows(IOException::class.java) {
+            runBlocking {
+                engine.copy(LocalOperationNode(root, path, volumeId = "primary"), target, TransferOptions(move = true),
+                    onConflict = { ConflictChoice.REPLACE }, onCompleted = { fail("Unexpected completed move") })
+            }
+        }
+        assertEquals(appText(Msg.pc_compatibility_copy_saved), error.message)
+        assertEquals("new", Files.readString(path))
+        assertEquals("new", String(data.getValue("slot")))
+        assertEquals(listOf(WriteOp.SEAL, WriteOp.SYNC_DIRECTORY), barriers)
+    }
+
     @Test fun movePublishesBetweenSealAndDirectorySync() = runBlocking {
         writePermits.enable(mode)
         val root = temp.root.toPath().toRealPath()

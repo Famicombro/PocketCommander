@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.famicombro.pocketcommander.filesystem.ConflictChoice
+import com.famicombro.pocketcommander.filesystem.ReplacementTimings
 import com.famicombro.pocketcommander.filesystem.FileOperations
 import com.famicombro.pocketcommander.filesystem.LocalOperationNode
 import com.famicombro.pocketcommander.filesystem.FailureEvent
@@ -570,7 +571,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         edit.archiveItems?.let { items ->
             val archiveName = edit.archiveName(name)
             val modes = items.mapNotNull { it.parent.operationReadMode() }.toSet()
-            runTrackedWork(scope, storage, edit.title, edit.directory, edit.directory, modes, browser::refreshAfterOperations) {
+            runTrackedWork(scope, storage, edit.title, edit.directory, edit.directory, modes, browser::refreshAfterOperations, saveArchive = true) {
                 val nodes = items.map(storage::source)
                 val protected = nodes.map { it.address }
                 reporter.begin(ProgressStage.ZIP_WRITE, totalsFor(items))
@@ -786,14 +787,16 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
             val ticker = reporter.startSampling(scope)
             var foreground: ForegroundFileOperation? = null
             var foregroundFailed = false
+            val timings = ReplacementTimings.forCopy(move, delete)
+            val operationIo = timings?.ioContext ?: Dispatchers.IO
             try {
                 val modes = items.mapNotNull { it.parent.operationReadMode() }.toMutableSet()
                 destination?.operationReadMode()?.let(modes::add)
                 foreground = reserveForeground(runningDialog, modes)
                 awaitForeground(foreground)
-                val engine = FileOperations()
+                val engine = FileOperations(timings = timings)
                 val safListings = SafTransferListings()
-                withContext(Dispatchers.IO) {
+                withContext(operationIo) {
                     reporter.begin(if (delete) ProgressStage.DELETE_PREPARING else ProgressStage.WORK, totalsFor(items),
                         countBased = delete, aggregateCopies = !move && !delete)
                 }
@@ -805,7 +808,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                     }) {
                     try {
                         reporter.preparing()
-                        batchHandled = withContext(Dispatchers.IO) {
+                        batchHandled = withContext(operationIo) {
                             val target: LocalOperationNode
                             val sources: List<LocalOperationNode>
                             try {
@@ -834,7 +837,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                 if (!batchHandled) items.filterNot(completed::contains).forEach { item ->
                     reporter.fileStarted(item.item.name)
                     try {
-                        withContext(Dispatchers.IO) {
+                        withContext(operationIo) {
                             val raw = storage.source(item, safListings = safListings.takeUnless { move || delete })
                             val source = if ((delete || move) && raw is com.famicombro.pocketcommander.filesystem.AdbNode)
                                 raw.forRemoval(permits[raw.mode]) else raw
@@ -852,7 +855,11 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                                     engine.copy(source, target, options,
                                         onCompleted = { completed.add(item) },
                                         onConflict = { details ->
-                                            policy.resolve(details) { awaitConflict(details, item.parent, destination) }
+                                            policy.resolve(details) {
+                                                val start = timings?.let { System.nanoTime() }
+                                                try { awaitConflict(details, item.parent, destination) }
+                                                finally { if (start != null) timings?.let { it.waitNs += System.nanoTime() - start } }
+                                            }
                                                 .also { if (it == ConflictChoice.SKIP) skipped++ }
                                         },
                                         directoryIdentity = storage::transferIdentity,
@@ -889,6 +896,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                     }
                     logOperationFailure(event, error, failures.size)
                 }
+                logReplacement(timings)
                 reporter.finish(!cancelled && completed.size == items.size)
                 ForegroundFileOperations.finish(foreground)
                 mutation.unlock()
@@ -971,9 +979,9 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
 
     private inner class ArchiveWork(
         val storage: OperationStorage, val source: BrowserLocation, val destination: BrowserLocation,
-        val target: OperationNode, val reporter: ProgressReporter
+        val target: OperationNode, val reporter: ProgressReporter, val timings: ReplacementTimings?
     ) {
-        private val engine = FileOperations()
+        private val engine = FileOperations(timings = timings)
         private val policy = TransferConflictPolicy()
         var completed = 0
         var skipped = 0
@@ -993,7 +1001,11 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
             reporter.fileStarted(node.name)
             timestampsSkipped += engine.copy(node, target, options, onCompleted = { completed++ },
                 onConflict = { details ->
-                    policy.resolve(details) { awaitConflict(details, source, destination) }
+                    policy.resolve(details) {
+                        val start = timings?.clock?.invoke()
+                        try { awaitConflict(details, source, destination) }
+                        finally { if (start != null) timings?.let { it.waitNs += it.clock() - start } }
+                    }
                         .also { if (it == ConflictChoice.SKIP) skipped++ }
                 },
                 directoryIdentity = storage::transferIdentity,
@@ -1009,7 +1021,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
     private fun runTrackedWork(
         scope: CoroutineScope, storage: OperationStorage, title: String, source: BrowserLocation,
         destination: BrowserLocation, sourceModes: Set<ReadMode>, refresh: () -> Unit,
-        batch: Boolean = false, run: suspend ArchiveWork.() -> Unit
+        batch: Boolean = false, saveArchive: Boolean = false, run: suspend ArchiveWork.() -> Unit
     ) {
         if (!mutation.tryLock()) {
             notifyFailure(title, appText(Msg.pc_wait_for_the_other_file_operation))
@@ -1025,6 +1037,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                 if (conflict == null) Log.w("PocketFileOps", "No observed progress for 15 s, stage=${stage.name}")
             }
             val ticker = reporter.startSampling(scope)
+            val timings = if (saveArchive) ReplacementTimings.forCopy(move = false, delete = false) else null
             var work: ArchiveWork? = null
             var errorMessage: String? = null
             var foreground: ForegroundFileOperation? = null
@@ -1032,8 +1045,8 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                 val modes = sourceModes + setOfNotNull(destination.operationReadMode())
                 foreground = reserveForeground(runningDialog, modes)
                 awaitForeground(foreground)
-                withContext(Dispatchers.IO) {
-                    val operation = ArchiveWork(storage, source, destination, storage.directory(destination), reporter)
+                withContext(timings?.ioContext ?: Dispatchers.IO) {
+                    val operation = ArchiveWork(storage, source, destination, storage.directory(destination), reporter, timings)
                     work = operation
                     operation.run()
                 }
@@ -1049,6 +1062,7 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                 errorMessage = describe(error)
             } finally {
                 ticker.cancel()
+                logReplacement(timings)
                 reporter.finish(errorMessage == null && work?.skipped == 0)
                 ForegroundFileOperations.finish(foreground)
                 mutation.unlock()
@@ -1067,6 +1081,14 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                 }
                 notice = FileOperationNotice(title, lines, errorMessage != null || skipped > 0 || (work?.timestampsSkipped ?: 0) > 0)
             }
+        }
+    }
+
+    private fun logReplacement(timings: ReplacementTimings?) {
+        // Retroid filters INFO and WARN. This profileable-only summary is not a failure.
+        timings?.summary()?.let { summary ->
+            Log.e("PCReplace", summary)
+            timings.details().forEach { Log.e("PCReplace", it) }
         }
     }
 

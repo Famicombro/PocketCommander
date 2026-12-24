@@ -86,6 +86,7 @@ internal class ProgressReporter(
     private var cleanupProcessed = 0
     private var fixture: Pair<Int, Int>? = null
     private var retainedOnCancel = 0
+    private var mergeBatch = false
     private var batchCopyTotals: ProgressTotals? = null
     private var batchCopiedBytes = 0L
     private var batchWrittenFiles = 0L
@@ -95,6 +96,7 @@ internal class ProgressReporter(
         countBased: Boolean = false, verifyExtraction: Boolean = true, aggregateCopies: Boolean = false,
         parallelExtraction: Boolean = false) {
         this.parallelExtraction = parallelExtraction
+        mergeBatch = false
         batchCopyTotals = totals.takeIf { aggregateCopies && (it.files != null || it.bytes != null) }
         batchCopiedBytes = 0
         batchWrittenFiles = 0
@@ -176,7 +178,23 @@ internal class ProgressReporter(
         item = name
         workPhase = OperationPhase.WORK
     }
+    @Synchronized override fun mergeStarted(files: Long, bytes: Long?) {
+        if (stage == ProgressStage.PREPARING && batchCopyTotals == null) {
+            mergeBatch = true
+            batchCopyTotals = ProgressTotals(files, bytes)
+        }
+    }
+
+    // Read-back verifies the bytes already counted during writing.
+    private fun batchVerification() = stage == ProgressStage.COPYING && (batchCopyTotals?.files ?: 0L) > 1
+
     @Synchronized override fun preparing() {
+        if (mergeBatch) {
+            mergeBatch = false
+            batchCopyTotals = null
+            batchWrittenFiles = 0
+            batchCopiedBytes = 0
+        }
         if (betweenCopyEntries()) return
         if (stage == ProgressStage.ZIP_EXTRACT || stage == ProgressStage.ZIP_SAVE) {
             workPhase = OperationPhase.PREPARING
@@ -265,10 +283,12 @@ internal class ProgressReporter(
         }
     }
     @Synchronized override fun verificationStarted(files: Long, bytes: Long?) {
+        if (batchVerification()) return
         if (stage == ProgressStage.ZIP_EXTRACT) verificationStarted()
         else startPhase(ProgressStage.VERIFY_DESTINATION, ProgressTotals(files, bytes))
     }
     @Synchronized override fun sourceVerificationStarted(files: Long, bytes: Long?) {
+        if (batchVerification()) return
         if (stage == ProgressStage.ZIP_EXTRACT) {
             sourceTotals = ProgressTotals(files, bytes)
             sourceBytes = 0
@@ -278,6 +298,7 @@ internal class ProgressReporter(
         } else startPhase(ProgressStage.VERIFY_SOURCE, ProgressTotals(files, bytes))
     }
     @Synchronized override fun sourceBytesVerified(count: Long) {
+        if (batchVerification()) return
         if (sourceTotals != null) sourceBytes += count.coerceIn(0, Long.MAX_VALUE - sourceBytes)
         else bytes += count.coerceIn(0, Long.MAX_VALUE - bytes)
     }
@@ -286,6 +307,7 @@ internal class ProgressReporter(
         else if (stage == ProgressStage.VERIFY_SOURCE) files++
     }
     @Synchronized override fun bytesVerified(count: Long) {
+        if (batchVerification()) return
         if (stage == ProgressStage.ZIP_EXTRACT) verified += count.coerceIn(0, Long.MAX_VALUE - verified)
         else bytes += count.coerceIn(0, Long.MAX_VALUE - bytes)
     }

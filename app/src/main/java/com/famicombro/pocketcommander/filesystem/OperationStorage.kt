@@ -437,10 +437,16 @@ internal class OperationStorage(private val context: Context) {
                 probe = safListings?.probe(location.volume.root.path) { detectDestination(location.volume) }
                     ?: lazy { detectDestination(location.volume) }
             ) { write ->
-                shared.requireReadable(location.volume)
-                if (write && (Environment.getExternalStorageState(location.volume.root) != Environment.MEDIA_MOUNTED ||
-                        (Build.VERSION.SDK_INT < 30 && context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED))
-                ) throw SecurityException(appText(Msg.pc_storage_is_read_only_or_requires))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    shared.requireDirectVolume(location.volume, write)
+                } else {
+                    shared.requireReadable(location.volume)
+                    if (write && (directMeasure(DirectMetric.STATE) {
+                            Environment.getExternalStorageState(location.volume.root)
+                        } != Environment.MEDIA_MOUNTED ||
+                        context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
+                    ) throw SecurityException(appText(Msg.pc_storage_is_read_only_or_requires))
+                }
             }
             is BrowserLocation.Saf -> {
                 val tree = location.treeUri.toUri()
@@ -524,7 +530,7 @@ internal class OperationStorage(private val context: Context) {
         check: (Boolean) -> Unit
     ): LocalOperationNode {
         check(false)
-        val base = root.toRealPath()
+        val base = directMeasure(DirectMetric.REAL_PATH) { root.toRealPath() }
         val path = segments.fold(base) { parent, segment ->
             validateOperationName(segment)
             parent.resolve(segment)
@@ -1004,16 +1010,18 @@ internal class LocalOperationNode(
     val segments: List<String> get() = if (path == root) emptyList() else root.relativize(path).map { it.toString() }
     override val name: String get() = path.fileName.toString()
     private val key = (initialAttributes ?: attributes(false)).fileKey()
+    private var hostReplacementBirth: FileTime? = null
     override val identity: Any get() = path
     override val address get() = ObjectAddress(local = path, appPrivate = appPrivate,
         isolatedArchiveSource = stagedArchive, external = volumeId?.let {
         ExternalAddress(it.lowercase(), segments.map(String::lowercase))
     })
 
-    override fun capabilities(): ProviderAccess {
-        val attrs = checked(false)
+    override fun capabilities(): ProviderAccess = capabilities(checked(false))
+
+    private fun capabilities(attrs: BasicFileAttributes): ProviderAccess {
         val writable = try {
-            access(true)
+            directMeasure(DirectMetric.ACCESS) { access(true) }
             true
         } catch (_: SecurityException) {
             false
@@ -1059,14 +1067,17 @@ internal class LocalOperationNode(
     }
 
     private fun attributes(write: Boolean, candidate: Path = path): BasicFileAttributes {
-        access(write)
-        if (!candidate.startsWith(root) || root.toRealPath() != root) throw SecurityException(appText(Msg.pc_path_outside_allowed_root))
-        var parent = root
-        for (segment in root.relativize(candidate)) {
-            parent = parent.resolve(segment)
-            if (parent != candidate && Files.isSymbolicLink(parent)) throw SecurityException(appText(Msg.pc_symbolic_links_are_not_supported))
+        directMeasure(DirectMetric.ACCESS) { access(write) }
+        directMeasure(DirectMetric.PATH) {
+            if (!candidate.startsWith(root) || directMeasure(DirectMetric.REAL_PATH) { root.toRealPath() } != root)
+                throw SecurityException(appText(Msg.pc_path_outside_allowed_root))
+            var parent = root
+            for (segment in root.relativize(candidate)) {
+                parent = parent.resolve(segment)
+                if (parent != candidate && Files.isSymbolicLink(parent)) throw SecurityException(appText(Msg.pc_symbolic_links_are_not_supported))
+            }
         }
-        return readAttributes(candidate)
+        return directMeasure(DirectMetric.ATTRS) { readAttributes(candidate) }
     }
 
     private fun readAttributes(candidate: Path): BasicFileAttributes =
@@ -1077,6 +1088,8 @@ internal class LocalOperationNode(
 
     private fun checked(write: Boolean): BasicFileAttributes = attributes(write).also {
         if (key != null && it.fileKey() != key) throw IOException(appText(Msg.pc_item_was_replaced))
+        if (Build.VERSION.SDK_INT == 0 && hostReplacementBirth?.let { birth -> birth != it.creationTime() } == true)
+            throw IOException(appText(Msg.pc_item_was_replaced))
     }
 
     override fun children(): List<OperationNode> = listChildren()
@@ -1193,25 +1206,26 @@ internal class LocalOperationNode(
     }
 
     override fun prepareReplacement(source: OperationNode): SafeReplacement? {
-        if (!capabilities().allows(Ability.SAFE_REPLACE) ||
+        val attrs = checked(false)
+        if (!capabilities(attrs).allows(Ability.SAFE_REPLACE) ||
             source.address.relation(address) != Relation.DISTINCT) return null
-        val expected = replacementStamp()
+        val expected = replacementStamp(attrs)
         return SafeReplacement { prepared ->
-            source.requireSeparate(this)
+            directMeasure(DirectMetric.SEPARATE) { source.requireSeparate(this) }
             replaceWith(prepared as? LocalOperationNode ?: throw IOException(appText(Msg.pc_unknown_copy_type)), expected)
         }
     }
 
-    private fun replacementStamp(): ReplacementStamp =
-        checked(false).let { ReplacementStamp(it.size(), it.lastModifiedTime(), it.creationTime()) }
+    private fun replacementStamp(attrs: BasicFileAttributes): ReplacementStamp =
+        attrs.let { ReplacementStamp(it.size(), it.lastModifiedTime(), it.creationTime()) }
 
     private fun replaceWith(prepared: LocalOperationNode, expected: ReplacementStamp): OperationNode = mutateNamespace {
-        checkDeletion()
+        val directory = prepareDeletion()
         if (prepared.path.parent != path.parent || !prepared.checked(true).isRegularFile ||
-            !checked(true).isRegularFile || replacementStamp() != expected
+            directory || replacementStamp(checked(false)) != expected
         ) throw IOException(appText(Msg.pc_destination_item_changed))
-        Files.move(prepared.path, path, ATOMIC_MOVE, REPLACE_EXISTING)
-        at(path)
+        directMeasure(DirectMetric.RENAME) { Files.move(prepared.path, path, ATOMIC_MOVE, REPLACE_EXISTING) }
+        directMeasure(DirectMetric.AFTER_RENAME) { at(path) }
     }
 
     override fun openRead(): InputStream {
@@ -1242,11 +1256,79 @@ internal class LocalOperationNode(
         return DirectOutput(FileChannel.open(path, StandardOpenOption.WRITE, NOFOLLOW_LINKS))
     }
 
-    private class DirectOutput(val channel: FileChannel) : OutputStream() {
+    // Only for sequential replacement. Android FileChannel has no public descriptor for fstat.
+    fun createReplacement(name: String): Pair<LocalOperationNode, OutputStream> = mutateNamespace {
+        directMeasure(DirectMetric.NAME) {
+            validateOperationName(name)
+            destinationFs.checkName(name)
+        }
+        checked(true)
+        val child = directMeasure(DirectMetric.PATH) { path.resolve(name) }
+        val output = directMeasure(DirectMetric.CREATE_FILE) {
+            if (Build.VERSION.SDK_INT == 0) {
+                // Host JVM tests cannot use android.system.Os.
+                DirectOutput(FileChannel.open(child, StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE, NOFOLLOW_LINKS), temporary = true)
+            } else {
+                val cloexec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) OsConstants.O_CLOEXEC else 0
+                val flags = OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or
+                    OsConstants.O_NOFOLLOW or cloexec
+                val fd = Os.open(child.toString(), flags, 438) // 0666, filtered by umask as in Files.createFile
+                try {
+                    DirectOutput(FileOutputStream(fd).channel, temporary = true, descriptor = fd)
+                } catch (failure: Throwable) {
+                    try { Os.close(fd) } catch (close: Exception) { failure.addSuppressed(close) }
+                    throw failure
+                }
+            }
+        }
+        try {
+            countTemporaryOpen()
+            val node = at(child)
+            if (node.key == null) {
+                // Windows host tests have no fileKey. Android must never use this fallback.
+                if (Build.VERSION.SDK_INT != 0) throw IOException(appText(Msg.pc_item_was_replaced))
+                node.hostReplacementBirth = node.checked(false).creationTime()
+            }
+            output.descriptor?.let { fd ->
+                directMeasure(DirectMetric.ATTRS) {
+                    val opened = Os.fstat(fd)
+                    val current = Os.lstat(child.toString())
+                    if (!OsConstants.S_ISREG(opened.st_mode) || opened.st_dev != current.st_dev ||
+                        opened.st_ino != current.st_ino) throw IOException(appText(Msg.pc_item_was_replaced))
+                }
+            }
+            node to output
+        } catch (failure: Throwable) {
+            // No proven path ownership yet. Never unlink an unverified directory entry.
+            try { output.close() } catch (close: Exception) { failure.addSuppressed(close) }
+            throw failure
+        }
+    }
+
+    fun checkReplacementWriter(output: OutputStream): OutputStream {
+        if (!checked(true).isRegularFile) throw IOException(appText(Msg.pc_item_was_replaced))
+        return output
+    }
+
+    private class DirectOutput(
+        val channel: FileChannel,
+        private val temporary: Boolean = false,
+        val descriptor: java.io.FileDescriptor? = null
+    ) : OutputStream() {
         private val stream = Channels.newOutputStream(channel)
         override fun write(b: Int) = stream.write(b)
         override fun write(b: ByteArray, off: Int, len: Int) = stream.write(b, off, len)
-        override fun close() = stream.close()
+        private var closed = false
+        override fun close() {
+            if (!temporary) return stream.close()
+            if (closed) return
+            closed = true
+            directMeasure(DirectMetric.TEMP_CLOSE) {
+                // Android FileOutputStream(fd) borrows fd. The creator must close it exactly once.
+                try { stream.close() } finally { descriptor?.let { Os.close(it) } }
+            }
+        }
     }
 
     override fun syncMoveFile(output: OutputStream): Boolean {
@@ -1284,11 +1366,13 @@ internal class LocalOperationNode(
     }
 
     override fun create(name: String, directory: Boolean): OperationNode = mutateNamespace {
-        validateOperationName(name)
-        destinationFs.checkName(name)
+        directMeasure(DirectMetric.NAME) {
+            validateOperationName(name)
+            destinationFs.checkName(name)
+        }
         checked(true)
-        val child = path.resolve(name)
-        if (directory) Files.createDirectory(child) else Files.createFile(child)
+        val child = directMeasure(DirectMetric.PATH) { path.resolve(name) }
+        if (directory) Files.createDirectory(child) else directMeasure(DirectMetric.CREATE_FILE) { Files.createFile(child) }
         at(child)
     }
 
@@ -1297,7 +1381,7 @@ internal class LocalOperationNode(
     override fun prepareDeletion(): Boolean {
         val directory = checked(true).isDirectory
         if (path == root) throw SecurityException(appText(Msg.pc_storage_root_is_protected))
-        if (!Files.isWritable(path.parent)) throw SecurityException(appText(Msg.pc_no_permission_to_modify_folder))
+        if (!directMeasure(DirectMetric.ATTRS) { Files.isWritable(path.parent) }) throw SecurityException(appText(Msg.pc_no_permission_to_modify_folder))
         return directory
     }
 

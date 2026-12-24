@@ -1,6 +1,7 @@
 package com.famicombro.pocketcommander.filesystem
 
 import android.Manifest
+import com.famicombro.pocketcommander.appText
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -35,9 +36,34 @@ internal enum class SharedAccessStatus {
     ALLOWED, PERMISSION_REQUIRED, LEGACY_UNAVAILABLE
 }
 
+// The list belongs to this check only. Never reuse an earlier mount or permission decision.
+internal inline fun checkDirectVolume(
+    expected: SharedVolume,
+    mounted: List<SharedVolume>,
+    write: Boolean,
+    primaryAllowed: (File?) -> Boolean,
+    targetAllowed: (File) -> Boolean
+): SharedVolume {
+    val primary = mounted.singleOrNull { it.primary }
+    if (!primaryAllowed(primary?.root)) throw SecurityException()
+    val current = mounted.singleOrNull { it.matches(expected) } ?: throw VolumeUnavailableException()
+    if (current === primary) {
+        skippedAccess(DirectMetric.SKIP_ROOT)
+    } else if (!targetAllowed(current.root)) {
+        throw SecurityException()
+    }
+    if (write) {
+        skippedAccess(DirectMetric.SKIP_STATE)
+        if (current.readOnly) throw SecurityException(appText(R.string.pc_storage_is_read_only_or_requires))
+    }
+    return current
+}
+
 internal class SharedStorageAccess(private val context: Context) {
-    fun status(): SharedAccessStatus = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager() ->
+    fun status(): SharedAccessStatus = directMeasure(DirectMetric.STATUS) { readStatus() }
+
+    private fun readStatus(): SharedAccessStatus = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && directMeasure(DirectMetric.MANAGER) { Environment.isExternalStorageManager() } ->
             SharedAccessStatus.ALLOWED
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> SharedAccessStatus.PERMISSION_REQUIRED
         Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && !Environment.isExternalStorageLegacy() ->
@@ -98,7 +124,21 @@ internal class SharedStorageAccess(private val context: Context) {
         if (status() != SharedAccessStatus.ALLOWED) emptyList() else mountedVolumes()
     }
 
-    fun requireReadable(volume: SharedVolume) {
+    // Android 11+: the no-argument API checks the primary shared storage. Resolve its
+    // path from this same enumeration, retaining the platform fallback if ambiguous.
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    fun requireDirectVolume(volume: SharedVolume, write: Boolean): SharedVolume = directMeasure(DirectMetric.READABLE) {
+        checkDirectVolume(volume, mountedVolumes(), write, { primary ->
+            if (primary == null) status() == SharedAccessStatus.ALLOWED
+            else directMeasure(DirectMetric.STATUS) {
+                directMeasure(DirectMetric.MANAGER_PRIMARY) { Environment.isExternalStorageManager(primary) }
+            }
+        }, { root ->
+            directMeasure(DirectMetric.MANAGER_ROOT) { Environment.isExternalStorageManager(root) }
+        })
+    }
+
+    fun requireReadable(volume: SharedVolume) = directMeasure(DirectMetric.READABLE) {
         if (status() != SharedAccessStatus.ALLOWED) {
             throw SecurityException()
         }
@@ -106,29 +146,32 @@ internal class SharedStorageAccess(private val context: Context) {
             throw VolumeUnavailableException()
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-            !Environment.isExternalStorageManager(volume.root)
+            !directMeasure(DirectMetric.MANAGER_ROOT) { Environment.isExternalStorageManager(volume.root) }
         ) {
             throw SecurityException()
         }
     }
 
     @Suppress("DEPRECATION")
-    internal fun mountedVolumes(): List<SharedVolume> {
+    internal fun mountedVolumes(): List<SharedVolume> = directMeasure(DirectMetric.VOLUMES) { loadVolumes() }
+
+    private fun loadVolumes(): List<SharedVolume> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val manager = context.getSystemService(StorageManager::class.java) ?: return emptyList()
-            return manager.storageVolumes.mapNotNull { volume ->
+            return directMeasure(DirectMetric.VOLUME_LIST) { manager.storageVolumes }.mapNotNull { volume ->
                 val root = volume.directory ?: return@mapNotNull null
                 val state = volume.state
                 if (!isMounted(state)) return@mapNotNull null
-                SharedVolume(
-                    root, volume.getDescription(context), state == Environment.MEDIA_MOUNTED_READ_ONLY,
-                    volume.isPrimary, volume.uuid
-                )
+                val description = directMeasure(DirectMetric.DESCRIPTION) { volume.getDescription(context) }
+                directMeasure(DirectMetric.VOLUME_BUILD) {
+                    SharedVolume(root, description, state == Environment.MEDIA_MOUNTED_READ_ONLY,
+                        volume.isPrimary, volume.uuid)
+                }
             }.distinctBy { it.root }
         }
 
         val root = Environment.getExternalStorageDirectory()
-        val state = Environment.getExternalStorageState(root)
+        val state = directMeasure(DirectMetric.STATE) { Environment.getExternalStorageState(root) }
         if (!isMounted(state)) return emptyList()
         return listOf(
             SharedVolume(

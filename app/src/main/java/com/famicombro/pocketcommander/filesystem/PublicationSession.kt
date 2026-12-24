@@ -26,7 +26,9 @@ internal class PublicationSession(
     private val noMarkers = mutableSetOf<Long>()
     private var lastParent: OperationNode? = null
     private var lastSupported = false
-    private var accepted = false
+    // The consent belongs to the command, including replacements that bypass staging.
+    var preserveSources = false
+        private set
 
     private fun ticket(parent: OperationNode, name: String, temporary: Boolean): PendingFile {
         val id = UUID.randomUUID().toString()
@@ -69,9 +71,9 @@ internal class PublicationSession(
             lastParent = parent
             lastSupported = it
         }
-        if (!safe && move && !accepted) {
+        if (!safe && move && !preserveSources) {
             if (!ask(true)) throw CancellationException(appText(Msg.pc_operation_canceled))
-            accepted = true
+            preserveSources = true
         }
         return safe
     }
@@ -107,15 +109,18 @@ internal class PublicationSession(
         }
     }
 
-    suspend fun create(parent: OperationNode, names: List<String>, move: Boolean, prechecked: Boolean = false): List<OperationNode> {
+    class Existing(val node: OperationNode) : FileAlreadyExistsException(node.name)
+
+    suspend fun create(parent: OperationNode, names: List<String>, move: Boolean, prechecked: Boolean = false,
+                       merging: Boolean = false): List<OperationNode> {
         require(names.size in 1..PUBLICATION_BATCH)
         val safe = supported(parent, move)
         for (name in names) {
             validateOperationName(name)
             parent.destinationFs.checkName(name)
-            // In compatibility mode CREATE_NEW itself handles a late conflict.
-            if (safe && !prechecked && parent is LocalOperationNode && parent.namedChild(name) != null)
-                throw FileAlreadyExistsException(name)
+            // Avoid a durable intent for known merge conflicts. CREATE_NEW still guards late arrivals.
+            if ((safe || merging) && !prechecked && parent is LocalOperationNode)
+                parent.namedChild(name)?.let { throw Existing(it) }
         }
         val rows = names.map { ticket(parent, it, safe) }
         log.intend(rows)
@@ -144,7 +149,6 @@ internal class PublicationSession(
     }
 
     fun displayName(node: OperationNode) = stages[node]?.finalName ?: node.name
-    fun compatibility(node: OperationNode) = stages[node]?.row?.temporary == false
     fun pending(node: OperationNode) = stages[node]?.let { it.result == null } == true
 
     fun commit(node: OperationNode): OperationNode {

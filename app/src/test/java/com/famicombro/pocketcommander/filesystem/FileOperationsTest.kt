@@ -83,12 +83,37 @@ class FileOperationsTest {
         }
     }
     @Test
+    fun workerBuffersAreReusedAndIndependent() = runBlocking {
+        val workers = List(2) { FileOperations.WorkerBuffer() }
+        val bothReady = kotlinx.coroutines.channels.Channel<Unit>(2)
+        val proceed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coroutineScope {
+            workers.forEachIndexed { index, worker ->
+                launch(kotlinx.coroutines.Dispatchers.Default) {
+                    val bytes = worker.bytes
+                    bytes.fill(index.toByte())
+                    bothReady.send(Unit)
+                    proceed.await()
+                    assertSame(bytes, worker.bytes)
+                    assertTrue(bytes.all { it == index.toByte() })
+                }
+            }
+            repeat(2) { bothReady.receive() }
+            proceed.complete(Unit)
+        }
+        assertNotSame(workers.first().bytes, workers.last().bytes)
+    }
+
+    @Test
     fun parallelDirectTreeCountsEachFileAndByteOnce() = runBlocking {
         val root = temporary.root.toPath().toRealPath()
         val source = Files.createDirectory(root.resolve("source"))
         val nested = Files.createDirectory(source.resolve("nested"))
         val destination = Files.createDirectory(root.resolve("destination"))
-        repeat(24) { Files.write((if (it % 2 == 0) source else nested).resolve("$it.bin"), ByteArray(150_000) { it.toByte() }) }
+        repeat(24) { index ->
+            Files.write((if (index % 2 == 0) source else nested).resolve("$index.bin"),
+                ByteArray(150_000) { (it + index).toByte() })
+        }
         var bytes = 0L
         var files = 0
         val observer = object : OperationObserver {
