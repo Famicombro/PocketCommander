@@ -37,12 +37,9 @@ class ArchiveIntegrityTest(private val extension: String) {
             repeat(2) { index ->
                 val data = byteArrayOf(index.toByte(), 42)
                 val src = LocalOperationNode(root, Files.write(item, data))
-                val stats = ReplacementTimings()
                 cache.withNewArchive(Compression.NORMAL, name, listOf(src), observer, {}) { staged ->
-                    FileOperations(timings = stats).copy(staged, dest, onConflict = { ConflictChoice.REPLACE })
+                    FileOperations().copy(staged, dest, onConflict = { ConflictChoice.REPLACE })
                 }
-                assertEquals(index, stats.published)
-                assertTrue(stats.fileSync.report().contains("fileSyncCount=0 "))
                 requireNotNull(archiveFormat(name)).read(dest.path.resolve(name).toFile()) { tree, node ->
                     val entry = node(tree.at(listOf("input")), "input")
                     assertArrayEquals(data, entry.openRead().use { it.readBytes() })

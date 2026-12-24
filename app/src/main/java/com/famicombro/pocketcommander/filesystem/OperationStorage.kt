@@ -441,9 +441,7 @@ internal class OperationStorage(private val context: Context) {
                     shared.requireDirectVolume(location.volume, write)
                 } else {
                     shared.requireReadable(location.volume)
-                    if (write && (directMeasure(DirectMetric.STATE) {
-                            Environment.getExternalStorageState(location.volume.root)
-                        } != Environment.MEDIA_MOUNTED ||
+                    if (write && (Environment.getExternalStorageState(location.volume.root) != Environment.MEDIA_MOUNTED ||
                         context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
                     ) throw SecurityException(appText(Msg.pc_storage_is_read_only_or_requires))
                 }
@@ -530,7 +528,7 @@ internal class OperationStorage(private val context: Context) {
         check: (Boolean) -> Unit
     ): LocalOperationNode {
         check(false)
-        val base = directMeasure(DirectMetric.REAL_PATH) { root.toRealPath() }
+        val base = root.toRealPath()
         val path = segments.fold(base) { parent, segment ->
             validateOperationName(segment)
             parent.resolve(segment)
@@ -1021,7 +1019,7 @@ internal class LocalOperationNode(
 
     private fun capabilities(attrs: BasicFileAttributes): ProviderAccess {
         val writable = try {
-            directMeasure(DirectMetric.ACCESS) { access(true) }
+            access(true)
             true
         } catch (_: SecurityException) {
             false
@@ -1067,17 +1065,15 @@ internal class LocalOperationNode(
     }
 
     private fun attributes(write: Boolean, candidate: Path = path): BasicFileAttributes {
-        directMeasure(DirectMetric.ACCESS) { access(write) }
-        directMeasure(DirectMetric.PATH) {
-            if (!candidate.startsWith(root) || directMeasure(DirectMetric.REAL_PATH) { root.toRealPath() } != root)
-                throw SecurityException(appText(Msg.pc_path_outside_allowed_root))
-            var parent = root
-            for (segment in root.relativize(candidate)) {
-                parent = parent.resolve(segment)
-                if (parent != candidate && Files.isSymbolicLink(parent)) throw SecurityException(appText(Msg.pc_symbolic_links_are_not_supported))
-            }
+        access(write)
+        if (!candidate.startsWith(root) || root.toRealPath() != root)
+            throw SecurityException(appText(Msg.pc_path_outside_allowed_root))
+        var parent = root
+        for (segment in root.relativize(candidate)) {
+            parent = parent.resolve(segment)
+            if (parent != candidate && Files.isSymbolicLink(parent)) throw SecurityException(appText(Msg.pc_symbolic_links_are_not_supported))
         }
-        return directMeasure(DirectMetric.ATTRS) { readAttributes(candidate) }
+        return readAttributes(candidate)
     }
 
     private fun readAttributes(candidate: Path): BasicFileAttributes =
@@ -1211,7 +1207,7 @@ internal class LocalOperationNode(
             source.address.relation(address) != Relation.DISTINCT) return null
         val expected = replacementStamp(attrs)
         return SafeReplacement { prepared ->
-            directMeasure(DirectMetric.SEPARATE) { source.requireSeparate(this) }
+            source.requireSeparate(this)
             replaceWith(prepared as? LocalOperationNode ?: throw IOException(appText(Msg.pc_unknown_copy_type)), expected)
         }
     }
@@ -1224,8 +1220,8 @@ internal class LocalOperationNode(
         if (prepared.path.parent != path.parent || !prepared.checked(true).isRegularFile ||
             directory || replacementStamp(checked(false)) != expected
         ) throw IOException(appText(Msg.pc_destination_item_changed))
-        directMeasure(DirectMetric.RENAME) { Files.move(prepared.path, path, ATOMIC_MOVE, REPLACE_EXISTING) }
-        directMeasure(DirectMetric.AFTER_RENAME) { at(path) }
+        Files.move(prepared.path, path, ATOMIC_MOVE, REPLACE_EXISTING)
+        at(path)
     }
 
     override fun openRead(): InputStream {
@@ -1258,32 +1254,27 @@ internal class LocalOperationNode(
 
     // Only for sequential replacement. Android FileChannel has no public descriptor for fstat.
     fun createReplacement(name: String): Pair<LocalOperationNode, OutputStream> = mutateNamespace {
-        directMeasure(DirectMetric.NAME) {
-            validateOperationName(name)
-            destinationFs.checkName(name)
-        }
+        validateOperationName(name)
+        destinationFs.checkName(name)
         checked(true)
-        val child = directMeasure(DirectMetric.PATH) { path.resolve(name) }
-        val output = directMeasure(DirectMetric.CREATE_FILE) {
-            if (Build.VERSION.SDK_INT == 0) {
-                // Host JVM tests cannot use android.system.Os.
-                DirectOutput(FileChannel.open(child, StandardOpenOption.CREATE_NEW,
-                    StandardOpenOption.WRITE, NOFOLLOW_LINKS), temporary = true)
-            } else {
-                val cloexec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) OsConstants.O_CLOEXEC else 0
-                val flags = OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or
-                    OsConstants.O_NOFOLLOW or cloexec
-                val fd = Os.open(child.toString(), flags, 438) // 0666, filtered by umask as in Files.createFile
-                try {
-                    DirectOutput(FileOutputStream(fd).channel, temporary = true, descriptor = fd)
-                } catch (failure: Throwable) {
-                    try { Os.close(fd) } catch (close: Exception) { failure.addSuppressed(close) }
-                    throw failure
-                }
+        val child = path.resolve(name)
+        val output = if (Build.VERSION.SDK_INT == 0) {
+            // Host JVM tests cannot use android.system.Os.
+            DirectOutput(FileChannel.open(child, StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE, NOFOLLOW_LINKS), temporary = true)
+        } else {
+            val cloexec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) OsConstants.O_CLOEXEC else 0
+            val flags = OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or
+                OsConstants.O_NOFOLLOW or cloexec
+            val fd = Os.open(child.toString(), flags, 438) // 0666, filtered by umask as in Files.createFile
+            try {
+                DirectOutput(FileOutputStream(fd).channel, temporary = true, descriptor = fd)
+            } catch (failure: Throwable) {
+                try { Os.close(fd) } catch (close: Exception) { failure.addSuppressed(close) }
+                throw failure
             }
         }
         try {
-            countTemporaryOpen()
             val node = at(child)
             if (node.key == null) {
                 // Windows host tests have no fileKey. Android must never use this fallback.
@@ -1291,12 +1282,10 @@ internal class LocalOperationNode(
                 node.hostReplacementBirth = node.checked(false).creationTime()
             }
             output.descriptor?.let { fd ->
-                directMeasure(DirectMetric.ATTRS) {
-                    val opened = Os.fstat(fd)
-                    val current = Os.lstat(child.toString())
-                    if (!OsConstants.S_ISREG(opened.st_mode) || opened.st_dev != current.st_dev ||
-                        opened.st_ino != current.st_ino) throw IOException(appText(Msg.pc_item_was_replaced))
-                }
+                val opened = Os.fstat(fd)
+                val current = Os.lstat(child.toString())
+                if (!OsConstants.S_ISREG(opened.st_mode) || opened.st_dev != current.st_dev ||
+                    opened.st_ino != current.st_ino) throw IOException(appText(Msg.pc_item_was_replaced))
             }
             node to output
         } catch (failure: Throwable) {
@@ -1324,10 +1313,8 @@ internal class LocalOperationNode(
             if (!temporary) return stream.close()
             if (closed) return
             closed = true
-            directMeasure(DirectMetric.TEMP_CLOSE) {
-                // Android FileOutputStream(fd) borrows fd. The creator must close it exactly once.
-                try { stream.close() } finally { descriptor?.let { Os.close(it) } }
-            }
+            // Android FileOutputStream(fd) borrows fd. The creator must close it exactly once.
+            try { stream.close() } finally { descriptor?.let { Os.close(it) } }
         }
     }
 
@@ -1366,13 +1353,11 @@ internal class LocalOperationNode(
     }
 
     override fun create(name: String, directory: Boolean): OperationNode = mutateNamespace {
-        directMeasure(DirectMetric.NAME) {
-            validateOperationName(name)
-            destinationFs.checkName(name)
-        }
+        validateOperationName(name)
+        destinationFs.checkName(name)
         checked(true)
-        val child = directMeasure(DirectMetric.PATH) { path.resolve(name) }
-        if (directory) Files.createDirectory(child) else directMeasure(DirectMetric.CREATE_FILE) { Files.createFile(child) }
+        val child = path.resolve(name)
+        if (directory) Files.createDirectory(child) else Files.createFile(child)
         at(child)
     }
 
@@ -1381,7 +1366,7 @@ internal class LocalOperationNode(
     override fun prepareDeletion(): Boolean {
         val directory = checked(true).isDirectory
         if (path == root) throw SecurityException(appText(Msg.pc_storage_root_is_protected))
-        if (!directMeasure(DirectMetric.ATTRS) { Files.isWritable(path.parent) }) throw SecurityException(appText(Msg.pc_no_permission_to_modify_folder))
+        if (!Files.isWritable(path.parent)) throw SecurityException(appText(Msg.pc_no_permission_to_modify_folder))
         return directory
     }
 

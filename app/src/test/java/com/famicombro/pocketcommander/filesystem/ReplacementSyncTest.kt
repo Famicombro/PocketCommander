@@ -32,7 +32,6 @@ class ReplacementSyncTest {
         val old = Files.write(dir.resolve("item"), byteArrayOf(9))
         val parent = LocalOperationNode(root, dir)
         val events = mutableListOf<String>()
-        val stats = ReplacementTimings()
         lateinit var job: Job
         lateinit var real: OutputStream
         val target = object : OperationNode by parent {
@@ -82,7 +81,7 @@ class ReplacementSyncTest {
         val error = runCatching {
             runBlocking {
                 job = coroutineContext.job
-                FileOperations(timings = stats).copy(source, target, TransferOptions(move = move),
+                FileOperations().copy(source, target, TransferOptions(move = move),
                     onConflict = { ConflictChoice.REPLACE }, onCompleted = { fail("unexpected success") })
             }
         }.exceptionOrNull()
@@ -95,28 +94,8 @@ class ReplacementSyncTest {
         if (fault == Fault.VERIFY || fault == Fault.UNSUPPORTED) expected.add("verify")
         assertEquals(expected, events)
         assertThrows(IOException::class.java) { real.write(42) }
-        assertEquals(0, stats.published)
         assertArrayEquals(byteArrayOf(1, 2), Files.readAllBytes(source.path))
         assertArrayEquals(byteArrayOf(9), Files.readAllBytes(old))
         assertEquals(listOf("item"), dir.toFile().list()!!.toList())
-        if (!move) assertTrue(stats.fileSync.report().contains("fileSyncCount=0 "))
-    }
-
-    @Test fun timingBreakdownIsExclusive() {
-        var clock = 0L
-        val stats = ReplacementTimings { clock }
-        stats.nanos[ReplacementStep.CREATE.ordinal] = 1_000_000
-        clock += 1_000_000
-        for (ms in 1L..20L) stats.measureFileSync { clock += ms * 1_000_000 }
-        clock += 5_000_000
-        stats.nanos[ReplacementStep.WRITE.ordinal] = 215_000_000
-        val report = requireNotNull(stats.summary())
-        for (field in listOf("fileSyncCount=20", "fileSyncMs=210.0", "fileSyncAvgMs=10.5",
-            "fileSyncMedianMs=10.5", "fileSyncP95Ms=19.0", "fileSyncMaxMs=20.0",
-            "writeMs=5 ", "otherMs=0 ", "createWriteMs=216.0")) assertTrue(report, report.contains(field))
-        for (failure in listOf(IOException(), UnsupportedOperationException())) {
-            assertThrows(Exception::class.java) { stats.measureFileSync { throw failure } }
-        }
-        assertTrue(stats.fileSync.report().contains("fileSyncErrors=1 fileSyncUnsupported=1"))
     }
 }

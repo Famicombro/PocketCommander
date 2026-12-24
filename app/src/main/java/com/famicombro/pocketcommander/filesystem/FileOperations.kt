@@ -106,10 +106,7 @@ internal data class TransferOptions(
     val parallelZip: Boolean = false
 )
 
-internal class FileOperations(
-    session: PublicationSession? = null,
-    private val timings: ReplacementTimings? = null
-) {
+internal class FileOperations(session: PublicationSession? = null) {
     private val publication by lazy { session ?: PublicationPrompts.journal?.let { PublicationSession(it) } }
     private suspend fun newTarget(parent: OperationNode, name: String, directory: Boolean, move: Boolean, merging: Boolean = false): OperationNode =
         if (directory || publication == null) parent.create(name, directory)
@@ -393,9 +390,6 @@ internal class FileOperations(
         val move = options.move
         val name = options.targetName.takeIf { branch == null } ?: source.name
         val isDirectory = source.isDirectory
-        val metadataStart = if (timings != null && !move && !isDirectory &&
-            source is LocalOperationNode && destination is LocalOperationNode) System.nanoTime() else null
-        var stats: ReplacementTimings? = null
         var writer: OutputStream? = null
         var directReplacement = false
         var replace: SafeReplacement? = null
@@ -446,7 +440,6 @@ internal class FileOperations(
                     sourceFolders = branch?.sourceFolders.orEmpty(),
                     destinationFolders = branch?.destinationFolders.orEmpty()
                 )
-                val metadataEnd = metadataStart?.let { System.nanoTime() }
                 when (onConflict(conflict)) {
                     ConflictChoice.CANCEL -> throw CancellationException(appText(Msg.pc_operation_canceled))
                     ConflictChoice.SKIP -> return 0
@@ -460,20 +453,12 @@ internal class FileOperations(
                         if (!canReplace) throw IOException(appText(Msg.pc_safe_replacement_unavailable))
                         replace = replacement
                         directReplacement = existing is LocalOperationNode
-                        if (metadataStart != null) {
-                            stats = timings
-                            stats?.let { it.metadataNs += requireNotNull(metadataEnd) - metadataStart }
-                        }
-                        stats.timed(ReplacementStep.CREATE) {
-                            val temporaryName = directMeasure(DirectMetric.NAME) {
-                                ".pocket-commander-${UUID.randomUUID()}.tmp"
-                            }
-                            if (destination is LocalOperationNode && source is LocalOperationNode) {
-                                val (node, output) = destination.createReplacement(temporaryName)
-                                writer = output
-                                node
-                            } else destination.create(temporaryName, false)
-                        }
+                        val temporaryName = ".pocket-commander-${UUID.randomUUID()}.tmp"
+                        if (destination is LocalOperationNode && source is LocalOperationNode) {
+                            val (node, output) = destination.createReplacement(temporaryName)
+                            writer = output
+                            node
+                        } else destination.create(temporaryName, false)
                     }
                 }
             }
@@ -491,7 +476,6 @@ internal class FileOperations(
             // Never register a possible alias of the original for rollback.
             source.requireSeparate(target)
             created.add(target)
-            val spaceStart = stats?.let { System.nanoTime() }
             if (destination is LocalOperationNode) {
                 val bytes = snapshot.bytes
                 val directory = destination.path.toFile()
@@ -499,7 +483,6 @@ internal class FileOperations(
                     throw IOException(appText(Msg.pc_not_enough_space))
                 }
             }
-            if (spaceStart != null) stats?.let { it.metadataNs += System.nanoTime() - spaceStart }
             if (move) checkDeletion(snapshot)
             val immutableZip = snapshot.node.hasImmutableZipSnapshot()
             // Standard copies to new Direct/SAF documents use the stream contract and length
@@ -512,7 +495,7 @@ internal class FileOperations(
             transfer.observer?.copyingStarted(snapshot.fileCount, snapshot.bytes)
             val result = if (parallel) {
                 copyDirectTree(snapshot, target, created, transfer, requireNotNull(retained), standardCopy, verifyAsWritten)
-            } else stats.timed(ReplacementStep.WRITE) {
+            } else {
                 copyTree(snapshot, target, created, transfer, transfer.buffer,
                     retained.takeIf { !verifyContents || verifyAsWritten }, verifyAsWritten, standardCopy, writer, directReplacement)
             }
@@ -520,17 +503,13 @@ internal class FileOperations(
             if (!verifyContents || verifyAsWritten) transfer.observer?.finishing()
             if (!verifySingleSourceBeforeRemoval && (move || !immutableZip)) {
                 if (!standardCopy) transfer.observer?.sourceVerificationStarted(snapshot.fileCount, snapshot.bytes)
-                stats.timed(ReplacementStep.SOURCE) {
-                    verify(snapshot, transfer.buffer, sourceObserver = transfer.observer, verifyContents = !standardCopy)
-                }
+                verify(snapshot, transfer.buffer, sourceObserver = transfer.observer, verifyContents = !standardCopy)
             }
             if (verifyContents && !verifyAsWritten)
                 transfer.observer?.verificationStarted(snapshot.fileCount, snapshot.bytes)
-            stats.timed(ReplacementStep.TARGET) {
-                verify(result, transfer.buffer, transfer.observer, verifyContents = verifyContents && !verifyAsWritten,
-                    displayName = if (replace != null) source.name else null,
-                    retained = retained.takeIf { verifyContents && !verifyAsWritten })
-            }
+            verify(result, transfer.buffer, transfer.observer, verifyContents = verifyContents && !verifyAsWritten,
+                displayName = if (replace != null) source.name else null,
+                retained = retained.takeIf { verifyContents && !verifyAsWritten })
             transfer.observer?.finishing()
             // Standard and individually verified files have already been published by copyTree.
             if (!standardCopy && !verifyAsWritten && !parallel) publishTree(result)
@@ -553,8 +532,7 @@ internal class FileOperations(
             currentCoroutineContext().ensureActive()
             replace?.let { plan ->
                 if (transfer.syncUnsupported) throw IOException(appText(Msg.pc_move_sync_failed))
-                completedNode = stats.timed(ReplacementStep.PUBLISH) { plan.commit(target) }
-                stats?.let { it.published++ }
+                completedNode = plan.commit(target)
             }
         } catch (error: Exception) {
             // A preflight or source-open failure can happen before the writer enters use().
@@ -876,12 +854,10 @@ internal class FileOperations(
             val sink = if (writer == null) target.openWrite()
                 else (target as LocalOperationNode).checkReplacementWriter(writer)
             sink.use { output ->
-                val bytes = measureReplacementContent(writer) {
-                    transferBytes(input, output, hash, target.destinationFs, worker.bytes) { count ->
-                        synchronized(transfer.callbackLock) {
-                            transfer.onBytes(count)
-                            transfer.observer?.bytesProcessed(count.toLong())
-                        }
+                val bytes = transferBytes(input, output, hash, target.destinationFs, worker.bytes) { count ->
+                    synchronized(transfer.callbackLock) {
+                        transfer.onBytes(count)
+                        transfer.observer?.bytesProcessed(count.toLong())
                     }
                 }
                 // A repeated early EOF can yield matching digests for an incomplete prefix.

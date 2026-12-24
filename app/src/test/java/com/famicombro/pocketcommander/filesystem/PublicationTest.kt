@@ -232,9 +232,8 @@ class PublicationTest {
             }
         }
         val policy = TransferConflictPolicy()
-        val timings = ReplacementTimings()
         val engine = FileOperations(PublicationSession(log,
-            { fail("Unexpected move"); false }, { _, _, _ -> throw PublicationUnavailable() }), timings)
+            { fail("Unexpected move"); false }, { _, _, _ -> throw PublicationUnavailable() }))
         var prompts = 0
         runBlocking {
             engine.copy(LocalOperationNode(root, group.parent), parent,
@@ -244,11 +243,6 @@ class PublicationTest {
                     ConflictAnswer(if (conflict.canMerge) ConflictChoice.MERGE else ConflictChoice.REPLACE, true)
                 } })
         }
-        assertEquals(70, timings.published)
-        assertTrue(timings.fileSync.report().contains("fileSyncCount=0 "))
-        assertTrue(timings.nanos.all { it > 0 })
-        assertTrue(timings.metadataNs > 0)
-        assertFalse(requireNotNull(timings.summary()).contains("entry-"))
         assertEquals(2, prompts)
         assertEquals(2, intents) // Only the two names of the single publication capability probe.
         assertEquals(listOf(2), batches)
