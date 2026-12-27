@@ -162,6 +162,7 @@
     <string name="zip_extract_choose_current">Выбрать эту папку</string>
     <string name="zip_extract_pick_destination">Выберите папку назначения</string>
     <string name="zip_extract_unavailable">Каталог недоступен для записи</string>
+    <string name="shizuku_license">Shizuku API 13.1.5 · Лицензия MIT</string>
     <string name="unrar_license">UnRAR 7.30</string>
     <string name="rar_error">Данные RAR повреждены или не поддерживаются. Пароли, многотомные архивы, ссылки и словари больше 64 МиБ не поддерживаются.</string>
     <string name="archive_licenses">Архиватор 7z</string>

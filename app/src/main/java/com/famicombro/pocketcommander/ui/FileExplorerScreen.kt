@@ -1306,6 +1306,7 @@ private fun FileExplorerContent(
                 add(MenuChoice(R.string.theme_apache) { show(MenuPage.APACHE, nested = true) })
                 add(MenuChoice(R.string.unrar_license) { show(MenuPage.UNRAR, nested = true) })
                 add(MenuChoice(R.string.archive_licenses) { show(MenuPage.ARCHIVE_LICENSES, nested = true) })
+                add(MenuChoice(R.string.shizuku_license) { show(MenuPage.SHIZUKU_LICENSE, nested = true) })
                 add(MenuChoice(R.string.project_themes, icon = R.drawable.ic_theme_palette, detail = R.string.pzdt_credit) {})
                 for (source in themeSources) {
                     val hostPath = "github.com/" + source.repository
@@ -1322,7 +1323,8 @@ private fun FileExplorerContent(
                     })
                 }
             }
-            MenuPage.MIT, MenuPage.APACHE, MenuPage.ARCHIVE_LICENSES, MenuPage.UNRAR -> licenseRows
+            MenuPage.MIT, MenuPage.APACHE, MenuPage.ARCHIVE_LICENSES, MenuPage.UNRAR,
+            MenuPage.SHIZUKU_LICENSE -> licenseRows
             MenuPage.THEME -> (themePages + MenuPage.USER_THEMES).map { child ->
                 MenuChoice(child.title) { show(child, nested = true) }
             }
@@ -2597,6 +2599,7 @@ private enum class MenuPage(val title: Int, val category: ThemeCategory? = null,
     MIT(R.string.theme_mit, licenseAsset = "theme-licenses.txt"),
     UNRAR(R.string.unrar_license, licenseAsset = "unrar-license.txt"),
     ARCHIVE_LICENSES(R.string.archive_licenses, licenseAsset = "archive-licenses.txt"),
+    SHIZUKU_LICENSE(R.string.shizuku_license, licenseAsset = "shizuku-LICENSE.txt"),
     APACHE(R.string.theme_apache, licenseAsset = "tokyonight-LICENSE.txt"),
     USER_THEMES(R.string.theme_users),
     DELETE_THEME(R.string.theme_remove),

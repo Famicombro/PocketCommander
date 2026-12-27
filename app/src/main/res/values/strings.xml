@@ -162,6 +162,7 @@
     <string name="zip_extract_choose_current">Use this folder</string>
     <string name="zip_extract_pick_destination">Select destination folder</string>
     <string name="zip_extract_unavailable">Folder is not writable</string>
+    <string name="shizuku_license">Shizuku API 13.1.5 · MIT license</string>
     <string name="unrar_license">UnRAR 7.30</string>
     <string name="rar_error">RAR data is damaged or unsupported. Passwords, volumes, links and dictionaries over 64 MiB are not supported.</string>
     <string name="archive_licenses">7z libraries</string>
