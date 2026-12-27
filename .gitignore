@@ -35,7 +35,12 @@ local.properties
 .env.*
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.key
+*.pem
 keystore.properties
+signing.properties
 
 # Local project handoff
 /POCKET_COMMANDER_HANDOFF.md

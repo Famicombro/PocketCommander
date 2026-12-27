@@ -61,11 +61,21 @@ class AppLanguageTest {
         val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
         val nodes = doc.getElementsByTagName("*")
         val values = mutableMapOf<String, String>()
+        val arrayIndices = mutableMapOf<Element, Int>()
         for (index in 0 until nodes.length) {
             val node = nodes.item(index) as Element
             val key = when (node.tagName) {
                 "string" -> node.getAttribute("name")
-                "item" -> (node.parentNode as Element).getAttribute("name") + "/" + node.getAttribute("quantity")
+                "item" -> {
+                    val parent = node.parentNode as Element
+                    if (parent.getAttribute("translatable") == "false") continue
+                    val suffix = when (parent.tagName) {
+                        "plurals" -> node.getAttribute("quantity")
+                        "string-array" -> arrayIndices.merge(parent, 1, Int::plus).toString()
+                        else -> continue
+                    }
+                    parent.getAttribute("name") + "/" + suffix
+                }
                 else -> continue
             }
             assertTrue(key, node.textContent.isNotBlank())
@@ -105,6 +115,7 @@ class AppLanguageTest {
         val placeholder = Regex("%(?:[0-9]+[$])?(?:[.][0-9]+)?[dsf]")
         fun arguments(value: String) = placeholder.findAll(value).map { it.value }.sorted().toList()
         val originalNames = mapOf(
+            "unrar_license" to "UnRAR 7.30",
             "family_solarized" to "Solarized",
             "family_gruvbox" to "Gruvbox",
             "family_catppuccin" to "Catppuccin",

@@ -1,8 +1,9 @@
 package com.famicombro.pocketcommander.ui.theme
 
 // Strict JSON for untrusted theme files. Size is bounded by ThemeFile, nesting by value().
-internal class ThemeJson(private val text: String) {
+internal class ThemeJson(private val text: String, private val settings: Boolean = false) {
     private var pos = 0
+    private var remaining = 100_000
     private val unicode = Charsets.UTF_8.newEncoder()
 
     fun read(): Map<String, Any?> {
@@ -38,18 +39,22 @@ internal class ThemeJson(private val text: String) {
     }
 
     private fun value(depth: Int): Any? {
-        require(depth <= 16)
+        require(depth <= 16 && (!settings || --remaining >= 0))
         spaces()
         return when (text.getOrNull(pos)) {
             '{' -> obj(depth)
             '"' -> string()
             '[' -> {
                 pos++
+                val array = if (settings) mutableListOf<Any?>() else null
                 if (!take(']')) {
-                    do { value(depth + 1) } while (take(','))
+                    do {
+                        val item = value(depth + 1)
+                        array?.add(item)
+                    } while (take(','))
                     require(take(']'))
                 }
-                Unit
+                array ?: Unit
             }
             else -> {
                 val start = pos
@@ -60,7 +65,7 @@ internal class ThemeJson(private val text: String) {
                     "null" -> null
                     else -> {
                         require(number.matches(token))
-                        token.toLongOrNull()
+                        if (settings) token.toLong() else token.toLongOrNull()
                     }
                 }
             }

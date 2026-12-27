@@ -116,6 +116,20 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         input = AndroidInputAdapter(applicationContext)
         setContent {
+            if (browser.operations.settingsRestored) {
+                androidx.compose.runtime.LaunchedEffect(browser) {
+                    com.famicombro.pocketcommander.ui.FavoriteFolders.invalidate()
+                    val tag = getSharedPreferences("interface", MODE_PRIVATE).getString("language", null)
+                    AppLanguageSettings.select(applicationContext, AppLanguage.resolve(tag,
+                        android.content.res.Resources.getSystem().configuration.locales[0].language))
+                    input.stopRepeating()
+                    browserOwner.viewModelStore.clear()
+                    android.widget.Toast.makeText(applicationContext, appText(R.string.settings_restored),
+                        android.widget.Toast.LENGTH_LONG).show()
+                    recreate()
+                }
+                return@setContent
+            }
             val keepScreenOn = browser.operations.keepScreenOn
             DisposableEffect(window, keepScreenOn) {
                 if (keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

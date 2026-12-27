@@ -1,6 +1,7 @@
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -14,6 +15,32 @@ abstract class ApkBuildDate : ValueSource<String, ValueSourceParameters.None> {
 }
 
 val apkBuildDate = providers.of(ApkBuildDate::class) {}.get()
+
+// Only the location and alias belong in the ignored file. Passwords live in the build process.
+val signingFile = rootProject.file("keystore.properties")
+val signing = Properties().apply {
+    if (signingFile.isFile) signingFile.reader(Charsets.UTF_8).use { load(it) }
+}
+val releaseStore = signing.getProperty("storeFile")?.takeIf { it.isNotBlank() }?.let { File(it) }
+val releaseAlias = signing.getProperty("keyAlias")
+val releaseStorePassword = providers.environmentVariable("PC_RELEASE_STORE_PASSWORD").orNull
+val releaseKeyPassword = providers.environmentVariable("PC_RELEASE_KEY_PASSWORD").orNull
+val signingReady = releaseStore?.isAbsolute == true && releaseStore.isFile &&
+    releaseAlias == "pocketcommander" && !releaseStorePassword.isNullOrEmpty() &&
+    !releaseKeyPassword.isNullOrEmpty()
+
+val requireReleaseSigning = tasks.register("requireReleaseSigning") {
+    val ready = signingReady
+    doLast {
+        if (!ready) throw GradleException(
+            "Release signing is missing. Check keystore.properties (storeFile, keyAlias) " +
+                "and run tools/assemble-release.ps1. See README.md."
+        )
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(requireReleaseSigning)
+}
 
 android {
     namespace = "com.famicombro.pocketcommander"
@@ -35,15 +62,26 @@ android {
         applicationId = "com.famicombro.pocketcommander"
         minSdk = 26
         targetSdk = 37
-        versionCode = 229
-        versionName = "0.20.29"
+        versionCode = 233
+        versionName = "0.20.33"
         buildConfigField("String", "BUILD_DATE", "\"$apkBuildDate\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (signingReady) create("release") {
+            storeType = "JKS"
+            storeFile = releaseStore
+            storePassword = releaseStorePassword
+            keyAlias = releaseAlias
+            keyPassword = releaseKeyPassword
+        }
+    }
+
     buildTypes {
         release {
+            if (signingReady) signingConfig = signingConfigs.getByName("release")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")

@@ -162,6 +162,7 @@ internal class FavoriteFolders(initial: String, private val persist: (String) ->
     }
 
     companion object {
+        @Synchronized fun invalidate() { instance = null }
         private var instance: FavoriteFolders? = null
 
         @Synchronized

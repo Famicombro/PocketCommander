@@ -124,6 +124,16 @@ internal class BrowserViewModel(
         }
     }
 
+    suspend fun settingsBytes(store: SettingsStore): ByteArray {
+        awaitThemes()
+        return themeLock.withLock { store.export(savedThemes.value) }
+    }
+
+    suspend fun restoreSettings(store: SettingsStore, data: SettingsSnapshot, devices: List<com.famicombro.pocketcommander.input.ConnectedController>) {
+        awaitThemes()
+        themeLock.withLock { store.restore(data, devices) }
+    }
+
     suspend fun awaitThemes() { loadingThemes?.join() }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -251,17 +261,24 @@ internal class BrowserViewModel(
     var themePicker by mutableStateOf<ThemePicker?>(null)
         private set
 
-    fun pickThemePath(export: ImportedTheme? = null) {
+    fun confirmRestore(devices: List<com.famicombro.pocketcommander.input.ConnectedController>) =
+        operations.confirmRestore(scope, this, devices)
+
+    fun pickThemePath(export: ImportedTheme? = null, settings: SettingsPath? = null) {
         if (themePicker != null || zipDestination != null || operations.dialog != null) return
         endSelectionHold()
-        themePicker = ThemePicker(export)
+        themePicker = ThemePicker(export, settings)
     }
 
     fun finishThemePicker(request: ThemePicker, storage: OperationStorage, file: OperationSource? = null,
         folder: BrowserLocation? = null) {
         if (themePicker !== request) return
         themePicker = null
-        if (request.export == null && file != null && file.item.isThemeDocument()) {
+        if (request.settings == SettingsPath.IMPORT && file != null && request.accepts(file.item)) {
+            operations.readSettings(scope, storage, file)
+        } else if (request.settings == SettingsPath.EXPORT && folder?.zipWritableLocation() != null) {
+            operations.nameSettings(state.value.active, folder)
+        } else if (request.settings == null && request.export == null && file != null && file.item.isThemeDocument()) {
             operations.importPalette(scope, storage, this, file)
         } else if (request.export != null && folder?.zipWritableLocation() != null) {
             operations.nameTheme(state.value.active, folder, request.export)
@@ -285,11 +302,11 @@ internal class BrowserViewModel(
         if (zipDestination === request) request.browsing = true
     }
 
-    fun createFolderBrowser(pickerScope: CoroutineScope, includeThemes: Boolean = false): BrowserViewModel {
+    fun createFolderBrowser(pickerScope: CoroutineScope, includeThemes: Boolean = false, documents: ThemePicker? = null): BrowserViewModel {
         val snapshot = state.value
         return BrowserViewModel(
             readDirectory = { location -> readSearchDirectory(location).map { files ->
-                val visible = files.filter { it.isDirectory || (includeThemes && it.isThemeDocument()) }
+                val visible = files.filter { it.isDirectory || documents?.accepts(it) == true || (includeThemes && it.isThemeDocument()) }
                 if (files is RoutedFiles) RoutedFiles(files.parent, visible) else visible
             } },
             discoverVolumes = discoverVolumes,

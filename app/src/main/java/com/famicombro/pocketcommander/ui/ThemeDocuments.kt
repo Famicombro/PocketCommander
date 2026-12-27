@@ -12,18 +12,26 @@ import java.nio.file.StandardOpenOption.CREATE_NEW
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal const val SETTINGS_SUFFIX = ".pcsettings"
 private const val THEME_SUFFIX = ".pctheme"
 
 internal fun FileItem.isThemeDocument() = !isDirectory && name.endsWith(THEME_SUFFIX, ignoreCase = true)
 
-internal fun themeExportName(input: String): String {
+internal fun themeExportName(input: String): String = documentName(input, THEME_SUFFIX)
+
+internal fun documentName(input: String, suffix: String): String {
     val name = input.trim()
-    val base = if (name.endsWith(THEME_SUFFIX, ignoreCase = true)) name.dropLast(THEME_SUFFIX.length) else name
+    val base = if (name.endsWith(suffix, ignoreCase = true)) name.dropLast(suffix.length) else name
     validateOperationName(base)
-    return if (base == name) name + THEME_SUFFIX else name
+    return if (base == name) name + suffix else name
 }
 
-internal class ThemePicker(val export: ImportedTheme? = null)
+internal enum class SettingsPath { IMPORT, EXPORT }
+internal class ThemePicker(val export: ImportedTheme? = null, val settings: SettingsPath? = null) {
+    val importing = export == null && settings != SettingsPath.EXPORT
+    fun accepts(item: FileItem) = importing && !item.isDirectory &&
+        if (settings == SettingsPath.IMPORT) item.name.endsWith(SETTINGS_SUFFIX, true) else item.isThemeDocument()
+}
 
 @Composable
 internal fun currentThemeForExport(): ImportedTheme {
@@ -44,8 +52,14 @@ internal suspend fun exportThemeDocument(
     conflict: suspend (TransferConflict) -> ConflictChoice
 ): Boolean = withContext(Dispatchers.IO) {
     val filename = themeExportName(name)
-    val bytes = ThemeFile.encode(theme).toByteArray()
-    cache.create(bytes.size.toLong()).use { stage ->
+    exportDocument(ThemeFile.encode(theme).toByteArray(), filename, destination, cache, conflict)
+}
+
+internal suspend fun exportDocument(
+    bytes: ByteArray, filename: String, destination: OperationNode, cache: OperationCache,
+    conflict: suspend (TransferConflict) -> ConflictChoice
+): Boolean {
+    return cache.create(bytes.size.toLong()).use { stage ->
         val root = stage.directory.toPath().toRealPath()
         val path = Files.write(root.resolve(filename), bytes, CREATE_NEW)
         val source = LocalOperationNode(root, path, stagedArchive = true)

@@ -141,7 +141,8 @@ internal sealed interface FileOperationDialog {
         val directory: BrowserLocation,
         val source: OperationSource?,
         val archiveItems: List<OperationSource>? = null,
-        val theme: ImportedTheme? = null
+        val theme: ImportedTheme? = null,
+        val settings: Boolean = false
     ) : FileOperationDialog {
         var seven by mutableStateOf(false)
         var level by mutableStateOf(Compression.NORMAL)
@@ -166,15 +167,16 @@ internal sealed interface FileOperationDialog {
         }
 
         val title = when {
+            settings -> appText(Msg.settings_export)
             theme != null -> appText(Msg.theme_export)
             archiveItems != null -> appText(Msg.pc_create_zip_archive)
             source == null -> appText(Msg.pc_new_folder)
             else -> appText(Msg.pc_rename)
         }
-        private val initial = theme?.name?.replace(Regex("[^\\p{L}\\p{N} _-]"), "_")
+        private val initial = if (settings) "PocketCommander-settings-${java.time.LocalDate.now()}$SETTINGS_SUFFIX" else theme?.name?.replace(Regex("[^\\p{L}\\p{N} _-]"), "_")
             ?: source?.item?.name ?: if (archiveItems != null) appText(Msg.pc_archive_zip) else ""
         var value by mutableStateOf(TextFieldValue(initial,
-            TextRange(0, if (archiveItems != null || source?.item?.isDirectory == false) extensionStart(initial) else initial.length)))
+            TextRange(0, if (settings || archiveItems != null || source?.item?.isDirectory == false) extensionStart(initial) else initial.length)))
         var error by mutableStateOf<String?>(null)
         var confirmedExtension by mutableStateOf<String?>(null)
         var pendingExtension by mutableStateOf<String?>(null)
@@ -518,13 +520,76 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         }
     }
 
+    var pendingRestore by mutableStateOf<SettingsSnapshot?>(null)
+        private set
+    var settingsRestored by mutableStateOf(false)
+        private set
+
+    fun nameSettings(panel: PanelId, directory: BrowserLocation) {
+        dialog = FileOperationDialog.Name(panel, directory, source = null, settings = true)
+    }
+
+    fun readSettings(scope: CoroutineScope, storage: OperationStorage, file: OperationSource) {
+        if (dialog != null) return
+        val title = appText(Msg.settings_import)
+        val active = FileOperationDialog.Running(title)
+        progress.value = OperationProgress()
+        dialog = active
+        running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                pendingRestore = withContext(Dispatchers.IO) {
+                    val node = storage.source(file)
+                    require(!node.isDirectory && node.name.endsWith(SETTINGS_SUFFIX, true))
+                    node.openRead().use(SettingsDocument::read)
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: UnsupportedSettings) {
+                message(title, appText(Msg.settings_version_error))
+            } catch (_: Exception) {
+                message(title, appText(Msg.settings_read_error))
+            } finally {
+                if (dialog === active) dialog = null
+            }
+        }
+    }
+
+    fun cancelRestore() { pendingRestore = null }
+
+    fun confirmRestore(scope: CoroutineScope, browser: BrowserViewModel,
+        devices: List<com.famicombro.pocketcommander.input.ConnectedController>) {
+        val data = pendingRestore ?: return
+        pendingRestore = null
+        val title = appText(Msg.settings_import)
+        if (!mutation.tryLock()) return message(title, appText(Msg.pc_wait_for_the_other_file_operation))
+        val active = FileOperationDialog.Running(title, cancellable = false)
+        dialog = active
+        running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(NonCancellable) {
+                    withContext(Dispatchers.IO) {
+                        browser.restoreSettings(SettingsStore(requireNotNull(foregroundContext)), data, devices)
+                    }
+                    settingsRestored = true
+                }
+            } catch (_: RollbackFailure) {
+                message(title, appText(Msg.settings_rollback_error))
+            } catch (_: Exception) {
+                message(title, appText(Msg.settings_restore_error))
+            } finally {
+                mutation.unlock()
+                if (dialog === active) dialog = null
+            }
+        }
+    }
+
     fun nameTheme(panel: PanelId, directory: BrowserLocation, theme: ImportedTheme) {
         dialog = FileOperationDialog.Name(panel, directory, source = null, theme = theme)
     }
 
     private fun exportPalette(
         scope: CoroutineScope, storage: OperationStorage, browser: BrowserViewModel,
-        edit: FileOperationDialog.Name, theme: ImportedTheme, name: String
+        edit: FileOperationDialog.Name, theme: ImportedTheme?, name: String
     ) {
         if (!mutation.tryLock()) {
             edit.error = appText(Msg.pc_wait_for_the_other_file_operation)
@@ -538,18 +603,24 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
                 val written = withContext(Dispatchers.IO) {
                     if (edit.directory.zipWritableLocation() == null || !storage.canCreateIn(edit.directory))
                         throw SecurityException()
-                    exportThemeDocument(theme, name, storage.directory(edit.directory), storage.temporaryCache) { details ->
+                    val resolve: suspend (TransferConflict) -> ConflictChoice = { details ->
                         awaitConflict(details, BrowserLocation.Private(), edit.directory).choice
                     }
+                    val directory = storage.directory(edit.directory)
+                    if (edit.settings) {
+                        val bytes = browser.settingsBytes(SettingsStore(requireNotNull(foregroundContext)))
+                        exportDocument(bytes, documentName(name, SETTINGS_SUFFIX), directory, storage.temporaryCache, resolve)
+                    } else exportThemeDocument(requireNotNull(theme), name, directory, storage.temporaryCache, resolve)
                 }
                 if (written) {
                     browser.refreshAfterOperations()
-                    notifySuccess(edit.title, appText(Msg.theme_exported))
+                    notifySuccess(edit.title, appText(if (edit.settings) Msg.settings_exported else Msg.theme_exported))
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
-                notifyFailure(edit.title, appText(Msg.theme_export_failed))
+                if (edit.settings) message(edit.title, appText(Msg.settings_export_error))
+                else notifyFailure(edit.title, appText(Msg.theme_export_failed))
             } finally {
                 mutation.unlock()
                 if (dialog === active) dialog = null
@@ -561,12 +632,13 @@ internal class BrowserOperations(private val foregroundContext: Context? = null)
         if (dialog !== edit || edit.submitting) return
         val name = edit.value.text
         try {
-            if (edit.theme != null) themeExportName(name) else validateOperationName(name)
+            if (edit.settings) documentName(name, SETTINGS_SUFFIX)
+            else if (edit.theme != null) themeExportName(name) else validateOperationName(name)
         } catch (error: Exception) {
             edit.error = describe(error)
             return
         }
-        edit.theme?.let { return exportPalette(scope, storage, browser, edit, it, name) }
+        if (edit.settings || edit.theme != null) return exportPalette(scope, storage, browser, edit, edit.theme, name)
         edit.archiveItems?.let { items ->
             val archiveName = edit.archiveName(name)
             val modes = items.mapNotNull { it.parent.operationReadMode() }.toSet()
