@@ -55,10 +55,11 @@ class PocketThemeAndroidTest {
                 compose.runOnIdle { mode.value = theme; panel.value = id }
                 val pixels = compose.onNodeWithTag("panel-cursor").captureToImage().toPixelMap()
                 val y = pixels.height / 2
-                val gap = (pixels.width * 1.5f / 64f).toInt()
+                // Sample halfway between the 1 dp panel border and the 3 dp cursor inset.
+                val gap = (pixels.width * 2f / 64f).toInt()
                 assertEquals(expectedBackground, pixels[gap, y])
                 assertEquals(expectedBackground, pixels[pixels.width - 1 - gap, y])
-                val verticalGap = (pixels.height * 1.5f / 32f).toInt()
+                val verticalGap = (pixels.height * 2f / 32f).toInt()
                 assertEquals(expectedBackground, pixels[pixels.width / 2, verticalGap])
                 assertEquals(expectedBackground, pixels[pixels.width / 2, pixels.height - 1 - verticalGap])
                 val stroke = (pixels.width * 4f / 64f).toInt()

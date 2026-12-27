@@ -145,12 +145,23 @@ class FileOperationServiceTest {
         }
     }
     private suspend fun withConflictingMove(test: suspend (ActivityScenario<MainActivity>, MoveFixture) -> Unit) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val denied = InstrumentationRegistry.getArguments().getString("notificationsDenied") == "true"
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val permission = android.Manifest.permission.POST_NOTIFICATIONS
+            if (denied) {
+                check(context.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_DENIED)
+            } else if (context.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                instrumentation.uiAutomation.grantRuntimePermission(context.packageName, permission)
+            }
+        }
         val path = Files.createTempDirectory(context.filesDir.toPath(), "background-move-").toFile()
         val fixture = MoveFixture(context, path)
         try {
             ActivityScenario.launch(MainActivity::class.java).use { activity ->
                 activity.onActivity { fixture.start() }
-                await { notification()?.notification?.actions?.size == 1 && fixture.waiting }
+                await { fixture.waiting && (denied || notification()?.notification?.actions?.size == 1) }
+                if (denied) check(!notifications.areNotificationsEnabled())
                 test(activity, fixture)
             }
         } finally {

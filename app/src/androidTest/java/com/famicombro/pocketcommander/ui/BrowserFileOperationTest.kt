@@ -752,7 +752,7 @@ class BrowserFileOperationTest {
         awaitCommand(ContextCommand.MOVE)
         val commands = listOf(ContextCommand.CREATE_FOLDER, ContextCommand.RENAME, ContextCommand.SELECT_ALL,
             ContextCommand.SELECT_EXTENSION, ContextCommand.CLEAR_SELECTION, ContextCommand.OPEN_WITH,
-            ContextCommand.ADD_FAVORITE, ContextCommand.ARCHIVER)
+            ContextCommand.SHARE, ContextCommand.ADD_FAVORITE, ContextCommand.ARCHIVER)
         val initial = compose.onNodeWithTag("file-context-menu").getUnclippedBoundsInRoot()
         val viewport = compose.onNodeWithTag("file-context-commands")
         val last = commands.last()
@@ -829,7 +829,11 @@ class BrowserFileOperationTest {
             assertEquals(6, editor.value.selection.end)
             assertEquals("sample.txt", editor.value.text)
         }
-        enterName("existing.txt")
+        compose.onNode(hasSetTextAction()).performTextReplacement("existing.txt")
+        compose.runOnIdle {
+            assertEquals("existing.txt", (browser.operations.dialog as FileOperationDialog.Name).value.text)
+        }
+        compose.onNodeWithText("Подтвердить").performClick()
         waitForText("Объект с таким именем уже существует.")
         assertEquals("preserve", File(source.parentFile, "existing.txt").readText())
         assertTrue(source.exists())
