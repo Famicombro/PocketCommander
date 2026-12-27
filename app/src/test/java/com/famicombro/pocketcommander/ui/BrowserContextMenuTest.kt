@@ -16,6 +16,35 @@ import org.junit.Test
 class BrowserContextMenuTest {
 
     @Test
+    fun shareDependsOnContainingArchiveForEverySelectedFile() {
+        fun file(parent: BrowserLocation, name: String) =
+            OperationSource(parent, FileItem(LocalResource(name, name, false, null, null, null)))
+        val root = BrowserLocation.Private()
+        val ordinary = file(root, "image.png")
+        for ((extension, supported) in listOf("Zip" to true, "7Z" to false, "rar" to false, "RAR" to false)) {
+            val archive = file(root, "files.$extension")
+            assertTrue(canShareTargets(listOf(ordinary, archive)))
+            val folder = BrowserLocation.Archive(archive, listOf("nested"))
+            val one = file(folder, "inner.zip")
+            val two = file(folder, "image.png")
+            for (items in listOf(listOf(one), listOf(one, two), listOf(ordinary, two))) {
+                val search = items.first() == ordinary
+                val menu = ContextMenuState(
+                    if (items.size == 1) ContextSubject.Item(one.item.name) else ContextSubject.Selection(items.size),
+                    insideArchive = !search, searchResults = search, canShare = canShareTargets(items)
+                )
+                assertEquals(supported, ContextCommand.SHARE in menu.commands)
+                assertEquals(supported, menu.available(ContextCommand.SHARE))
+                assertEquals(supported, menu.choose(ContextCommand.SHARE).invocation != null)
+                assertNull(menu.choose(ContextCommand.SHARE, quick = true).invocation)
+            }
+        }
+        assertTrue(canShareTargets(listOf(ordinary)))
+        assertFalse(canShareTargets(emptyList()))
+        assertFalse(canShareTargets(listOf(ordinary, OperationSource(root, second))))
+    }
+
+    @Test
     fun directoryChecksReuseGrantsAndRefusalsOnlyWithinOnePass() = kotlinx.coroutines.runBlocking {
         val allowed = BrowserLocation.Private()
         val denied = BrowserLocation.Private(listOf("denied"))

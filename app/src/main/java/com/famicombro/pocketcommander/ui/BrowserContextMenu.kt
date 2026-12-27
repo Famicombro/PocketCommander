@@ -59,6 +59,8 @@ import com.famicombro.pocketcommander.filesystem.writePermits
 import androidx.compose.ui.unit.dp
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.OperationSource
+import com.famicombro.pocketcommander.filesystem.ZipArchive
+import com.famicombro.pocketcommander.filesystem.archiveFormat
 import com.famicombro.pocketcommander.input.InputAction
 import com.famicombro.pocketcommander.input.isBindableKey
 
@@ -143,6 +145,13 @@ internal fun contextTargets(panel: PanelState, entry: PanelEntry?): List<Operati
         }
     }
 }
+
+internal fun canShareTargets(items: List<OperationSource>): Boolean =
+    items.isNotEmpty() && items.all { source ->
+        val parent = source.parent
+        !source.item.isDirectory && (parent !is BrowserLocation.Archive ||
+            archiveFormat(parent.source.item.name) == ZipArchive)
+    }
 
 internal data class ContextMenuState(
     val subject: ContextSubject,
