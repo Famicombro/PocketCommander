@@ -16,8 +16,15 @@ private const val LIMIT = 512 * 1024
 internal enum class UpdateStatus { NEW, CURRENT, EMPTY, INACCESSIBLE, OFFLINE, UNAVAILABLE, INVALID }
 internal data class UpdateResult(
     val status: UpdateStatus, val code: Int = 0, val tag: String = "", val notes: String = "",
-    val time: Long = 0
-)
+    val time: Long = 0, val apkUrl: String? = null
+) {
+    fun downloadUrl(installed: Int): String? =
+        apkUrl?.takeIf { status == UpdateStatus.NEW && code > installed &&
+            releaseTag.matches(tag) && it == "$RELEASES_PAGE/download/$tag/${apkName(tag)}" }
+}
+
+private val releaseTag = Regex("""v?[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}""")
+private fun apkName(tag: String) = "PocketCommander-${tag.removePrefix("v")}.apk"
 
 internal fun checkRelease(installed: Int, offline: () -> Boolean,
                           request: (String) -> Pair<Int, String>): UpdateResult {
@@ -36,9 +43,9 @@ internal fun checkRelease(installed: Int, offline: () -> Boolean,
             })
         }
         if (status != 200) return UpdateResult(UpdateStatus.UNAVAILABLE)
-        val fields = ThemeJson(json).read()
+        val fields = ThemeJson(json, retainArrays = true).read()
         val tag = requireNotNull(fields["tag_name"] as? String)
-        require(Regex("""v?[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}""").matches(tag))
+        require(releaseTag.matches(tag))
         require(fields["html_url"] == "$RELEASES_PAGE/tag/$tag")
         require(fields["draft"] == false && fields["prerelease"] == false)
         val lines = requireNotNull(fields["body"] as? String).lineSequence()
@@ -48,8 +55,12 @@ internal fun checkRelease(installed: Int, offline: () -> Boolean,
         val code = number.toInt()
         val notes = lines.filter { it.trim() != marker }.joinToString(" ", limit = 80)
             .replace(Regex("""[\p{Cc}\p{Cf}]"""), " ").trim().take(240).dropLastWhile { it.isHighSurrogate() }
-        return UpdateResult(if (code > installed) UpdateStatus.NEW else UpdateStatus.CURRENT,
-            code, tag, notes)
+        if (code <= installed) return UpdateResult(UpdateStatus.CURRENT, code, tag, notes)
+        val apk = (fields["assets"] as? List<*>)?.filterIsInstance<Map<*, *>>()
+            ?.singleOrNull { it["name"] == apkName(tag) }
+        val result = UpdateResult(UpdateStatus.NEW, code, tag, notes,
+            apkUrl = apk?.get("browser_download_url") as? String)
+        return result.copy(apkUrl = result.downloadUrl(installed))
     } catch (_: IOException) {
         return UpdateResult(if (offline()) UpdateStatus.OFFLINE else UpdateStatus.UNAVAILABLE)
     } catch (_: SecurityException) {
@@ -94,7 +105,7 @@ internal class UpdateHistory(private val context: Context) {
         if (getInt("installed", 0) != BuildConfig.VERSION_CODE) return null
         val status = UpdateStatus.entries.find { it.name == getString("status", null) } ?: return null
         UpdateResult(status, getInt("code", 0), getString("tag", "").orEmpty(),
-            getString("notes", "").orEmpty(), getLong("time", 0))
+            getString("notes", "").orEmpty(), getLong("time", 0), getString("apk", null))
     }
 
     fun check(): UpdateResult {
@@ -103,7 +114,8 @@ internal class UpdateHistory(private val context: Context) {
         }, ::githubRequest).copy(time = System.currentTimeMillis())
         prefs.edit().putInt("installed", BuildConfig.VERSION_CODE).putString("status", result.status.name)
             .putLong("time", result.time).putInt("code", result.code)
-            .putString("tag", result.tag).putString("notes", result.notes).apply()
+            .putString("tag", result.tag).putString("notes", result.notes)
+            .putString("apk", result.apkUrl).apply()
         return result
     }
 }

@@ -822,6 +822,7 @@
     <string name="update_offline">Нет подключения к сети.</string>
     <string name="update_unavailable">GitHub недоступен. Повторите попытку позже.</string>
     <string name="update_invalid">Некорректные данные релиза.</string>
+    <string name="update_download">Скачать APK</string>
     <string name="update_open">Открыть GitHub</string>
     <string name="update_no_notes">Описание изменений отсутствует.</string>
 </resources>

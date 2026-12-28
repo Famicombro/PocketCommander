@@ -12,6 +12,28 @@ class AppUpdatesTest {
         200 to body
     }
 
+    @Test fun directDownloadOnlyForMatchingNewRelease() {
+        val name = "PocketCommander-0.9.9.apk"
+        val url = "$RELEASES_PAGE/download/v0.9.9/$name"
+        fun asset(link: String, file: String = name) =
+            """{"name":"$file","browser_download_url":"$link"}"""
+        fun release(vararg items: String) =
+            json.dropLast(1) + ""","assets":[${items.joinToString()}]}"""
+        val body = release(asset("$url.sha256", "$name.sha256"), asset(url))
+        assertEquals(url, read(body).downloadUrl(232))
+        assertNull(read(body, 233).downloadUrl(233))
+        assertNull(read(body).copy(apkUrl = "https://example.org").downloadUrl(232))
+        for (invalid in listOf(json, release(), release(asset(url, "debug.apk")),
+            release(asset(url), asset(url)), release(asset(url.replace("https:", "http:"))),
+            release(asset(url.replace("github.com", "github.com.example.org"))),
+            release(asset(url.replace("Famicombro", "Other"))),
+            release(asset(url.replace("v0.9.9", "v0.9.8"))), release(asset("$url?x=1")))) {
+            val result = read(invalid)
+            assertEquals(UpdateStatus.NEW, result.status)
+            assertNull(result.downloadUrl(232))
+        }
+    }
+
     @Test fun comparesAndroidCodesOnly() {
         val result = read(json)
         assertEquals(UpdateStatus.NEW, result.status)

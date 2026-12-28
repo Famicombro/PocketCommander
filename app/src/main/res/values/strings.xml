@@ -828,6 +828,7 @@
     <string name="update_offline">No network connection.</string>
     <string name="update_unavailable">GitHub is unavailable. Try again later.</string>
     <string name="update_invalid">Invalid release data.</string>
+    <string name="update_download">Download APK</string>
     <string name="update_open">Open GitHub</string>
     <string name="update_no_notes">No release notes.</string>
 </resources>

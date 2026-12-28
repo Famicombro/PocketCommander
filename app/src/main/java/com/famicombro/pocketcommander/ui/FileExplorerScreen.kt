@@ -1474,21 +1474,29 @@ private fun FileExplorerContent(
                         operationScope.launch {
                             try {
                                 updateResult = withContext(Dispatchers.IO) { updates.check() }
-                                if (menu == MenuPage.UPDATES && updateResult?.status != UpdateStatus.NEW) cursor = 0
+                                if (menu == MenuPage.UPDATES) cursor = 0
                             } finally { checking = false }
                         }
                     }
                 })
                 if (last?.status == UpdateStatus.NEW) {
-                    add(MenuChoice(R.string.update_open, icon = R.drawable.ic_access_link,
-                        detailText = last.notes.ifBlank { appText(R.string.update_no_notes) }) {
+                    fun openReleaseLink(url: String) {
                         try {
-                            launchFileIntent(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(RELEASES_PAGE)))
+                            launchFileIntent(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
                         } catch (_: ActivityNotFoundException) {
                             Toast.makeText(context, appText(R.string.theme_source_error), Toast.LENGTH_SHORT).show()
                         } catch (_: SecurityException) {
                             Toast.makeText(context, appText(R.string.theme_source_error), Toast.LENGTH_SHORT).show()
                         }
+                    }
+                    last.downloadUrl(BuildConfig.VERSION_CODE)?.let { url ->
+                        add(MenuChoice(R.string.update_download, icon = R.drawable.ic_home_download) {
+                            openReleaseLink(url)
+                        })
+                    }
+                    add(MenuChoice(R.string.update_open, icon = R.drawable.ic_access_link,
+                        detailText = last.notes.ifBlank { appText(R.string.update_no_notes) }) {
+                        openReleaseLink(RELEASES_PAGE)
                     })
                 }
             }
