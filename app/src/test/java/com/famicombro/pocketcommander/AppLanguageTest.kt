@@ -11,6 +11,18 @@ import org.junit.Test
 import org.w3c.dom.Element
 
 class AppLanguageTest {
+    @Test fun offlineProjectLicenseMatchesRepositoryInBothLanguages() {
+        val license = File("../LICENSE").readLines()
+        assertTrue("Copyright (c) 2026 Famicombro" in license)
+        assertEquals(license, File("src/main/assets/pocket-commander-LICENSE.txt").readLines())
+        for (folder in listOf("values", "values-ru")) {
+            val strings = read(folder)
+            val title = strings.getValue("project_license")
+            assertTrue(title.contains("Pocket Commander") && title.contains("MIT"))
+            assertTrue(strings.getValue("project_author").contains("Famicombro"))
+        }
+    }
+
     @Test fun firstChoiceIsPersistedAndOnlyAChangeWritesAgain() {
         val saved = mutableListOf<String>()
         fun launch(system: String) = LanguageSelection(saved.lastOrNull(), system) { saved.add(it) }

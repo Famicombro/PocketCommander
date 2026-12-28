@@ -1302,6 +1302,8 @@ private fun FileExplorerContent(
                 MenuChoice(R.string.panel_corner_radius, enabled = panelAppearance.rounded) {}
             )
             MenuPage.CREDITS -> buildList {
+                add(MenuChoice(R.string.project_license, icon = R.drawable.ic_home_document,
+                    detail = R.string.project_author) { show(MenuPage.PROJECT_LICENSE, nested = true) })
                 add(MenuChoice(R.string.theme_mit) { show(MenuPage.MIT, nested = true) })
                 add(MenuChoice(R.string.theme_apache) { show(MenuPage.APACHE, nested = true) })
                 add(MenuChoice(R.string.unrar_license) { show(MenuPage.UNRAR, nested = true) })
@@ -1324,7 +1326,7 @@ private fun FileExplorerContent(
                 }
             }
             MenuPage.MIT, MenuPage.APACHE, MenuPage.ARCHIVE_LICENSES, MenuPage.UNRAR,
-            MenuPage.SHIZUKU_LICENSE -> licenseRows
+            MenuPage.SHIZUKU_LICENSE, MenuPage.PROJECT_LICENSE -> licenseRows
             MenuPage.THEME -> (themePages + MenuPage.USER_THEMES).map { child ->
                 MenuChoice(child.title) { show(child, nested = true) }
             }
@@ -2604,6 +2606,7 @@ private enum class MenuPage(val title: Int, val category: ThemeCategory? = null,
     USER_THEMES(R.string.theme_users),
     DELETE_THEME(R.string.theme_remove),
     CONFIRM_THEME(R.string.theme_remove),
+    PROJECT_LICENSE(R.string.project_license, licenseAsset = "pocket-commander-LICENSE.txt"),
 }
 
 private val themePages = MenuPage.entries.filter { it.category != null }
