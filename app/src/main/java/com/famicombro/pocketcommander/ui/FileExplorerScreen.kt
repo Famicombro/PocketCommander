@@ -141,19 +141,19 @@ internal fun FileManagerScreen(
     val request = browser.zipDestination?.takeIf { it.browsing }
     var warnExport by remember { mutableStateOf(false) }
     if (browser.operations.pendingRestore != null) {
-        ControllerConfirmationDialog(input, stringResource(R.string.settings_confirm),
-            stringResource(R.string.settings_restore), input.cancelLabel(),
+        ControllerConfirmationDialog(input, appText(R.string.settings_confirm),
+            appText(R.string.settings_restore), input.cancelLabel(),
             onConfirm = { browser.confirmRestore(input.devices) }, onCancel = browser.operations::cancelRestore) {
-            Text(stringResource(R.string.settings_replace))
+            Text(appText(R.string.settings_replace))
         }
     }
     if (warnExport) {
-        ControllerConfirmationDialog(input, stringResource(R.string.settings_export),
-            stringResource(R.string.pc_confirm), input.cancelLabel(), onConfirm = {
+        ControllerConfirmationDialog(input, appText(R.string.settings_export),
+            appText(R.string.pc_confirm), input.cancelLabel(), onConfirm = {
                 warnExport = false
                 browser.pickThemePath(settings = SettingsPath.EXPORT)
             }, onCancel = { warnExport = false }) {
-            Text(stringResource(R.string.settings_private))
+            Text(appText(R.string.settings_private))
         }
     }
     val themeRequest = browser.themePicker
@@ -2072,14 +2072,14 @@ private fun FileExplorerContent(
                     val buttonPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                            Text(stringResource(when {
+                            Text(appText(when {
                                 themePicker?.settings == SettingsPath.IMPORT -> R.string.settings_import
                                 themePicker?.settings == SettingsPath.EXPORT -> R.string.settings_export
                                 importingTheme -> R.string.theme_import
                                 themePicker != null -> R.string.theme_export
                                 else -> R.string.zip_extract_title
                             }), style = MaterialTheme.typography.titleMedium)
-                            Text(stringResource(if (themePicker?.settings == SettingsPath.IMPORT) R.string.settings_choose_file
+                            Text(appText(if (themePicker?.settings == SettingsPath.IMPORT) R.string.settings_choose_file
                                 else if (importingTheme) R.string.theme_choose_file else R.string.zip_extract_pick_destination),
                                 style = MaterialTheme.typography.bodySmall)
                         }
@@ -2093,8 +2093,8 @@ private fun FileExplorerContent(
                             }
                         ) {
                             Text(
-                                if (importingTheme) command(InputAction.OPEN, stringResource(R.string.theme_picker_open))
-                                else command(InputAction.SELECT, stringResource(R.string.zip_extract_choose_current)),
+                                if (importingTheme) command(InputAction.OPEN, appText(R.string.theme_picker_open))
+                                else command(InputAction.SELECT, appText(R.string.zip_extract_choose_current)),
                                 textAlign = TextAlign.Center
                             )
                         }
@@ -2103,7 +2103,7 @@ private fun FileExplorerContent(
                             contentPadding = buttonPadding,
                             onClick = onExit
                         ) {
-                            Text(command(InputAction.BACK, stringResource(R.string.pc_cancel)), textAlign = TextAlign.Center)
+                            Text(command(InputAction.BACK, appText(R.string.pc_cancel)), textAlign = TextAlign.Center)
                         }
                     }
                 }

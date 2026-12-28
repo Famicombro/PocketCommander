@@ -50,6 +50,8 @@ import com.famicombro.pocketcommander.ui.theme.PocketCommanderTheme
 import androidx.compose.runtime.Composable
 import com.famicombro.pocketcommander.R
 import com.famicombro.pocketcommander.filesystem.FileSystemService
+import com.famicombro.pocketcommander.filesystem.OperationSource
+import com.famicombro.pocketcommander.filesystem.OperationStorage
 import com.famicombro.pocketcommander.filesystem.SharedAccessStatus
 import com.famicombro.pocketcommander.input.AndroidInputAdapter
 import org.junit.After
@@ -931,6 +933,37 @@ class BrowserFileOperationTest {
         compose.onNode(fileName(source.name)).performClick()
         waitForText("Нет подходящего приложения.")
         assertTrue(source.exists())
+    }
+
+    @Test
+    fun restoreDialogFollowsAppLanguageWhileOpen() {
+        val context = compose.activity.applicationContext
+        val name = "sample.pcsettings"
+        showBrowser {
+            File(source.parentFile, name).writeBytes(SettingsStore(context).export(emptyList()))
+        }
+        fun verify(language: AppLanguage) {
+            compose.runOnIdle { AppLanguageSettings.select(context, language) }
+            val expected = context.createConfigurationContext(language.configuration(context.resources.configuration))
+            for (id in listOf(R.string.settings_confirm, R.string.settings_replace, R.string.settings_restore)) {
+                waitForText(expected.getString(id))
+            }
+            compose.onNodeWithText(expected.getString(R.string.pc_cancel), substring = true).assertExists()
+        }
+        repeat(2) { index ->
+            compose.runOnIdle {
+                val panel = browser.state.value.first
+                val file = OperationSource(requireNotNull(panel.location), panel.files.single { it.name == name })
+                browser.pickThemePath(settings = SettingsPath.IMPORT)
+                browser.finishThemePicker(requireNotNull(browser.themePicker), OperationStorage(context), file)
+            }
+            compose.waitUntil(8_000) { browser.operations.pendingRestore != null }
+            verify(AppLanguage.EN)
+            verify(AppLanguage.RU)
+            if (index == 0) press(KeyEvent.KEYCODE_BUTTON_B)
+            else compose.onNodeWithText("Отмена", substring = true).performClick()
+            compose.runOnIdle { assertTrue(browser.operations.pendingRestore == null) }
+        }
     }
 
     private fun enterName(name: String) {
