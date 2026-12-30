@@ -46,7 +46,16 @@ internal data class PageScrollRequest(val direction: Int, val tapIndex: Int?) {
 internal fun PageCursorTarget.scrollRequest(repeatDirection: Int): PageScrollRequest =
     PageScrollRequest(direction, index.takeUnless { repeatDirection == direction })
 
-internal class PocketListCursor(private val list: LazyListState, private val firstRow: Int, private val target: () -> Int?) {
+internal fun GridRows.cellPlacement(row: Int, item: Int, width: Float, top: Float, bottom: Float,
+                                    slides: Boolean): CursorPlacement {
+    val column = item - start(row)
+    val bounds = Rect(width * column / columns, top, width * (column + 1) / columns, bottom)
+    return CursorPlacement(item, count, bounds, slides)
+}
+
+internal class PocketListCursor(private val list: LazyListState, private val firstRow: Int,
+                               private val grid: GridRows? = null,
+                               private val cell: () -> Int, private val target: () -> Int?) {
     private var lastPlaced by mutableStateOf<Int?>(null)
     private var edge by mutableStateOf<EdgeHighlight?>(null)
     private var pageEdge by mutableStateOf<EdgeHighlight?>(null)
@@ -56,6 +65,9 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
         if (edge != null || pageEdge != null) return@derivedStateOf null
         val layout = list.layoutInfo
         fun isVisible(row: Int?) = layout.visibleItemsInfo.any { it.index == row && layout.intersects(it.offset, it.size) }
+        if (grid != null) return@derivedStateOf requested.takeIf { index ->
+            layout.visibleItemsInfo.any { it.index == index && rowVisible(it) }
+        }
         cursorHighlight(requested, lastPlaced, layout.offsetTo(requested) == 0,
             previousVisible = isVisible(lastPlaced)).takeIf(::isVisible)
     }
@@ -122,11 +134,17 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
         val row = layout.visibleItemsInfo.firstOrNull { it.index == index } ?: return null
         val bottom = (row.offset + row.size - layout.viewportStartOffset).toFloat()
         val top = bottom - (rowHeights[row.key] ?: row.size)
+        if (grid != null) {
+            val item = cell()
+            if (index !in 0 until grid.rows || item !in grid.start(index) until grid.start(index + 1)) return null
+            return grid.cellPlacement(index, item, width, top, bottom, !list.isScrollInProgress && layout.offsetTo(index) == 0)
+        }
         return CursorPlacement(index - firstRow, layout.totalItemsCount - firstRow, Rect(0f, top, width, bottom),
             slides = !list.isScrollInProgress && target() == index && layout.offsetTo(index) == 0)
     }
 
     suspend fun follow(automatic: () -> Boolean, speed: Float, repeatDirection: () -> Int) {
+        if (grid != null) return followGrid(automatic, speed, repeatDirection)
         snapshotFlow {
             if (!automatic()) return@snapshotFlow null
             val index = target() ?: return@snapshotFlow null
@@ -157,6 +175,43 @@ internal class PocketListCursor(private val list: LazyListState, private val fir
                 edge = null
             }
         }
+    }
+
+    // A grid draws its cursor on the cell itself, not on a fixed overlay at the edge.
+    // Cancel obsolete row requests and never snap a visible cell on key-up.
+    private suspend fun followGrid(automatic: () -> Boolean, speed: Float, repeatDirection: () -> Int) {
+        snapshotFlow { if (automatic() && list.layoutInfo.visibleItemsInfo.isNotEmpty()) target() else null }
+            .collectLatest { index ->
+                if (index == null) return@collectLatest
+                fun current() = automatic() && target() == index
+                val layout = list.layoutInfo
+                if (index !in 0 until layout.totalItemsCount || !current()) return@collectLatest
+                val distance = layout.offsetTo(index)
+                if (distance == 0) return@collectLatest
+                if (distance == null || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    jump(index, layout, ::current)
+                    return@collectLatest
+                }
+                val held = repeatDirection() != 0
+                val pace = CursorScrollPace(speed)
+                list.scroll {
+                    while (current()) {
+                        val elapsed = pace.elapsed(withFrameNanos { it })
+                        if (!current()) break
+                        val info = list.layoutInfo
+                        val repeating = held && repeatDirection() != 0
+                        // The first row of a group also contains its heading. Only reveal the cells.
+                        val row = if (held && !repeating) info.visibleItemsInfo.firstOrNull { it.index == index } else null
+                        val offset = if (row != null) {
+                            val height = rowHeights[row.key] ?: row.size
+                            cursorScrollAdjustment(row.offset + row.size - height, height,
+                                info.viewportStartOffset, info.viewportEndOffset)
+                        } else info.offsetTo(index) ?: break
+                        val step = gridScrollStep(offset, distance, speed, elapsed, repeating)
+                        if (step == 0f || scrollBy(step) == 0f) break
+                    }
+                }
+            }
     }
 
     private suspend fun jump(index: Int, layout: LazyListLayoutInfo, isCurrent: () -> Boolean = { true }) {
@@ -322,6 +377,14 @@ internal fun pageEdgeAdjustment(offset: Int, size: Int, cursorHeight: Int,
     viewportStart: Int, viewportEnd: Int, direction: Int
 ): Int = offset + size - if (direction > 0) viewportEnd else cursorHeight + viewportStart
 
+internal fun gridScrollStep(offset: Int, distance: Int, speed: Float, elapsed: Float,
+                           repeating: Boolean): Float {
+    val velocity = if (repeating) maxOf(kotlin.math.abs(distance), kotlin.math.abs(offset)) *
+        1_000f / DIRECTION_REPEAT_INTERVAL_MS else speed
+    val step = velocity * elapsed
+    return offset.toFloat().coerceIn(-step, step)
+}
+
 internal class CursorScrollPace(private val speed: Float) {
     private var previousFrame: Long? = null
     private var previousDirection = 0
@@ -359,12 +422,12 @@ internal fun ReportPocketListCursor(cursor: PocketListCursor, report: (PocketLis
 }
 
 @Composable
-internal fun Modifier.pocketEdge(cursor: PocketListCursor, color: Color): Modifier {
+internal fun Modifier.pocketEdge(cursor: PocketListCursor, color: Color, inset: androidx.compose.ui.unit.Dp = 0.dp): Modifier {
     val action by rememberUpdatedState(LocalPocketCursorAction.current)
     val appearance = LocalPanelAppearance.current
     return drawBehind {
         clipRect {
-            cursor.motion.draw(this, cursor.placement(), action(), color, appearance.value.cursorRadius)
+            cursor.motion.draw(this, cursor.placement(), action(), color, appearance.value.cursorRadius, inset = inset)
         }
     }
 }
@@ -384,14 +447,15 @@ private fun LazyListLayoutInfo.offsetTo(index: Int): Int? {
 @Composable
 internal fun rememberPocketListCursor(
     list: LazyListState, index: Int?, automatic: Boolean = true, firstRow: Int = 0, pageDirection: Int = 0,
-    livePageTarget: (() -> PageCursorTarget?)? = null
+    grid: GridRows? = null, cellIndex: Int = 0, livePageTarget: (() -> PageCursorTarget?)? = null
 ): PocketListCursor {
     val target by rememberUpdatedState(index)
     val follow by rememberUpdatedState(automatic && pageDirection == 0)
     val pageTarget by rememberUpdatedState(livePageTarget)
     val repeatDirection by rememberUpdatedState(LocalPocketRepeatDirection.current)
     val speed = with(LocalDensity.current) { PocketMotion.ScrollDpPerSecond.dp.toPx() }
-    val cursor = remember(list, firstRow) { PocketListCursor(list, firstRow) { target } }
+    val cell by rememberUpdatedState(cellIndex)
+    val cursor = remember(list, firstRow, grid) { PocketListCursor(list, firstRow, grid, { cell }) { target } }
     val action by rememberUpdatedState(LocalPocketCursorAction.current)
     LaunchedEffect(cursor) { cursor.motion.follow(cursor::placement) { action() } }
     LaunchedEffect(cursor, speed) { cursor.follow({ follow && pageTarget?.invoke() == null }, speed) { repeatDirection() } }

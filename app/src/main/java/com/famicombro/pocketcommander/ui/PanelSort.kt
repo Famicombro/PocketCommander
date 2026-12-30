@@ -57,6 +57,12 @@ internal data class PanelSort(
 internal class PanelSortPreferences(context: Context) {
     private val preferences = context.getSharedPreferences("browser_sort", Context.MODE_PRIVATE)
 
+    fun readView(id: PanelId) = PanelView.decode(preferences.getString(PanelView.key(id), null))
+
+    fun writeView(id: PanelId, view: PanelView) {
+        preferences.edit { putString(PanelView.key(id), view.encode()) }
+    }
+
     fun read(id: PanelId): PanelSort =
         preferences.getString("panel_${id.number}", null)?.let { PanelSort.decode(it) }
             ?: PanelSort(grouping = FileGrouping.TYPE)

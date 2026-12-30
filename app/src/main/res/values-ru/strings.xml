@@ -825,4 +825,15 @@
     <string name="update_download">Скачать APK</string>
     <string name="update_open">Открыть GitHub</string>
     <string name="update_no_notes">Описание изменений отсутствует.</string>
+    <string name="file_view">Вид файлов</string>
+    <string name="view_list">Список</string>
+    <string name="view_grid">Сетка</string>
+    <string name="grid_size">Размер значков сетки</string>
+    <string name="grid_small">Маленький</string>
+    <string name="grid_medium">Средний</string>
+    <string name="grid_large">Большой</string>
+    <string name="file_previews">Миниатюры файлов</string>
+    <string name="preview_images">Показывать миниатюры изображений</string>
+    <string name="preview_video">Показывать миниатюры видео</string>
+    <string name="preview_apk">Показывать иконки APK</string>
 </resources>

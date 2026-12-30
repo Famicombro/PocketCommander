@@ -418,6 +418,11 @@ private fun FileExplorerContent(
     val favoriteFocus = remember { FocusRequester() }
     val browserFocus = remember { FocusRequester() }
     val rows = remember { PanelEntriesCache() }
+    val viewPrefs = remember(context) { PanelSortPreferences(context) }
+    val views = remember(practice) {
+        PanelId.entries.associateWith { mutableStateOf(if (practice) PanelView() else viewPrefs.readView(it)) }
+    }
+    val grids = remember { mutableMapOf<PanelId, GridRows>() }
     val visibleRows = remember { mutableMapOf<PanelId, Pair<Long, Int>>() }
     val pageTargets = remember { PanelId.entries.associateWith { mutableStateOf<PanelPageTarget?>(null) } }
     val listCursors = remember { mutableMapOf<BrowserList, PocketListCursor>() }
@@ -1198,6 +1203,12 @@ private fun FileExplorerContent(
         imported: SavedTheme? = browser.importedTheme.value): List<MenuChoice> {
         val active = snapshot.active
         val shizukuRoot = shizukuMode == ReadMode.SHIZUKU_ROOT
+        val view = views.getValue(active)
+        fun changeView(value: PanelView) {
+            view.value = value
+            pageTargets.getValue(active).value = null
+            if (!practice) viewPrefs.writeView(active, value)
+        }
         fun writeChoice(mode: ReadMode) = MenuChoice(R.string.allow_write, selected = mode in writing,
             toggle = true, icon = R.drawable.ic_context_rename, detail = R.string.write_scope) {
             if (mode in writing) writePermits.disable(mode)
@@ -1254,8 +1265,29 @@ private fun FileExplorerContent(
                 add(MenuChoice(R.string.browser_refresh) { show(null); browser.refresh(active) })
                 add(MenuChoice(if (choosingFolder) android.R.string.cancel else R.string.browser_exit) { show(null); onExit() })
             }
+            MenuPage.FILE_VIEW -> listOf(
+                MenuChoice(R.string.view_list, selected = !view.value.grid) {
+                    changeView(view.value.copy(grid = false))
+                },
+                MenuChoice(R.string.view_grid, selected = view.value.grid) {
+                    changeView(view.value.copy(grid = true))
+                }
+            )
+            MenuPage.PREVIEWS -> Preview.entries.map { category ->
+                MenuChoice(category.title, selected = view.value.previews and category.bit != 0, toggle = true) {
+                    changeView(view.value.copy(previews = view.value.previews xor category.bit))
+                }
+            }
+            MenuPage.GRID_SIZE -> GridSize.entries.map { size ->
+                MenuChoice(size.title, selected = view.value.size == size) {
+                    changeView(view.value.copy(size = size))
+                }
+            }
             MenuPage.DISPLAY -> listOf(
                 MenuChoice(R.string.browser_display_panels) { show(MenuPage.PANELS, nested = true) },
+                MenuChoice(R.string.file_view) { show(MenuPage.FILE_VIEW, nested = true) },
+                MenuChoice(R.string.grid_size) { show(MenuPage.GRID_SIZE, nested = true) },
+                MenuChoice(R.string.file_previews) { show(MenuPage.PREVIEWS, nested = true) },
                 MenuChoice(R.string.browser_display_sort) { show(MenuPage.SORT, nested = true) },
                 MenuChoice(R.string.browser_display_group) { show(MenuPage.GROUP, nested = true) },
                 MenuChoice(R.string.browser_sort_folders_first, selected = snapshot.panel(active).sort.foldersFirst, toggle = true) {
@@ -1831,6 +1863,12 @@ private fun FileExplorerContent(
                     val index = entries.cursorIndex(panel.cursorId)
                     val target = entries.getOrNull(index.coerceAtLeast(0))
                     val step = visibleRows[id]?.takeIf { it.first == panel.request }?.second?.coerceAtLeast(1) ?: 1
+                    val grid = grids[id]?.takeIf { it.count == entries.size }
+                    fun GridRows.moveGrid(direction: Int, horizontal: Boolean) {
+                        pageTargets.getValue(id).value = null
+                        val next = move(index, direction, horizontal)
+                        if (next != index) browser.moveCursor(entries, next - index.coerceAtLeast(0))
+                    }
                     when (command) {
                         BrowserCommand.OPEN -> if (!practice && !choosingFolder &&
                             panel.status in setOf(ReadStatus.NO_ACCESS, ReadStatus.ERROR) &&
@@ -1841,22 +1879,25 @@ private fun FileExplorerContent(
                             else if (cursorReady(id, panel.request, target?.id)) browser.beginSelectionHold(id, target, entries)
                         BrowserCommand.UP -> {
                             pageTargets.getValue(id).value = null
-                            if (entersToolbar(index, input.isSelectionPressed())) toggleToolbarFocus()
+                            if (entersToolbar(grid?.row(index) ?: index, input.isSelectionPressed())) toggleToolbarFocus()
+                            else if (grid != null) grid.moveGrid(-1, false)
                             else browser.moveCursor(entries, -1)
                         }
                         BrowserCommand.DOWN -> {
                             pageTargets.getValue(id).value = null
-                            browser.moveCursor(entries, 1)
+                            if (grid != null) grid.moveGrid(1, false) else browser.moveCursor(entries, 1)
                         }
                         BrowserCommand.PAGE_UP, BrowserCommand.PAGE_DOWN -> {
                             val direction = if (command == BrowserCommand.PAGE_UP) -1 else 1
                             input.stopOppositePageRepeating(direction)
-                            browser.moveCursor(entries, direction * step)
-                            val next = browser.state.value.panel(id).cursorId
-                            if (next != null && next != panel.cursorId)
-                                pageTargets.getValue(id).value = PanelPageTarget(panel.request, next, direction)
-                            else if (pageTargets.getValue(id).value?.direction != direction)
-                                pageTargets.getValue(id).value = null
+                            if (grid != null) grid.moveGrid(direction, true) else {
+                                browser.moveCursor(entries, direction * step)
+                                val next = browser.state.value.panel(id).cursorId
+                                if (next != null && next != panel.cursorId)
+                                    pageTargets.getValue(id).value = PanelPageTarget(panel.request, next, direction)
+                                else if (pageTargets.getValue(id).value?.direction != direction)
+                                    pageTargets.getValue(id).value = null
+                            }
                         }
                         else -> Unit
                     }
@@ -2154,7 +2195,8 @@ private fun FileExplorerContent(
                 val target = if (page == MenuPage.CONFIRM_THEME) saved.firstOrNull { it.id == removingTheme } else null
                 val title = if (target != null) stringResource(R.string.theme_confirm_remove, target.palette.name)
                     else stringResource(page.title)
-                if (page == MenuPage.DISPLAY || page == MenuPage.SORT || page == MenuPage.GROUP) {
+                if (page == MenuPage.DISPLAY || page == MenuPage.SORT || page == MenuPage.GROUP ||
+                    page == MenuPage.FILE_VIEW || page == MenuPage.GRID_SIZE || page == MenuPage.PREVIEWS) {
                     val code = stringResource(state.active.shortName)
                     val heading = stringResource(R.string.panel_menu_title, title, code)
                     Text(panelHeading(heading, code, state.active, panelColor(state.active)), style = MaterialTheme.typography.titleLarge)
@@ -2222,8 +2264,31 @@ private fun FileExplorerContent(
                 ) { id, dual, panelSwitch ->
                     if (paneResults?.panel == id) {
                         Box(Modifier.weight(1f)) { showSearchResults(paneResults) }
-                    } else ObserveBrowserPanel(browserSnapshot, id) { panel, cursorId ->
+                    } else ObserveBrowserPanel(browserSnapshot, id) { live, cursorId ->
+                        val view = views.getValue(id).value
+                        // Keep the last grid inert during short directory reads. Never defer READY or errors.
+                        var previous by remember(id, view.grid) { mutableStateOf<PanelState?>(null, androidx.compose.runtime.referentialEqualityPolicy()) }
+                        var expired by remember(live.request, live.status) { mutableStateOf(false) }
+                        val pending = view.grid && live.status == ReadStatus.LOADING && !expired &&
+                            live.location != BrowserLocation.Home && live.location != BrowserLocation.Volumes
+                        val retained = if (pending) previous?.takeIf { it.location != live.location } else null
+                        if (retained != null) {
+                            LaunchedEffect(live.request) {
+                                delay(120)
+                                expired = true
+                            }
+                        } else {
+                            androidx.compose.runtime.SideEffect {
+                                previous = live.takeIf {
+                                    view.grid && it.status == ReadStatus.READY && it.location != null &&
+                                        it.location != BrowserLocation.Home && it.location != BrowserLocation.Volumes
+                                }
+                            }
+                        }
+                        val panel = retained ?: live
                         FilePanel(
+                            view = view, frozen = retained != null,
+                            onGrid = { grid -> if (grid == null) grids.remove(id) else grids[id] = grid },
                             id = id,
                             state = panel,
                             cursor = cursorId,
@@ -2524,6 +2589,10 @@ private data class MenuChoice(
 )
 
 private fun browserMenuIcon(title: Int): Int = when (title) {
+    R.string.file_previews, R.string.preview_images, R.string.preview_video, R.string.preview_apk -> R.drawable.ic_group_files
+    R.string.file_view, R.string.view_list -> R.drawable.ic_toolbar_display
+    R.string.view_grid, R.string.grid_size, R.string.grid_small,
+    R.string.grid_medium, R.string.grid_large -> R.drawable.ic_group_files
     R.string.language, R.string.language_ru, R.string.language_en -> R.drawable.ic_language
     R.string.extended_access -> R.drawable.ic_access_shield
     R.string.shizuku_title -> R.drawable.ic_access_link
@@ -2587,6 +2656,9 @@ private enum class MenuPage(val title: Int, val category: ThemeCategory? = null,
     OTHER(R.string.browser_other),
     STARTUP(R.string.home_startup),
     PANELS(R.string.browser_display_panels),
+    FILE_VIEW(R.string.file_view),
+    PREVIEWS(R.string.file_previews),
+    GRID_SIZE(R.string.grid_size),
     SORT(R.string.browser_display_sort),
     GROUP(R.string.browser_display_group),
     EXTENDED(R.string.extended_access),

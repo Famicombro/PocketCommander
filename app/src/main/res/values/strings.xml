@@ -831,4 +831,15 @@
     <string name="update_download">Download APK</string>
     <string name="update_open">Open GitHub</string>
     <string name="update_no_notes">No release notes.</string>
+    <string name="file_view">File layout</string>
+    <string name="view_list">List</string>
+    <string name="view_grid">Grid</string>
+    <string name="grid_size">Grid icon size</string>
+    <string name="grid_small">Small</string>
+    <string name="grid_medium">Medium</string>
+    <string name="grid_large">Large</string>
+    <string name="file_previews">File thumbnails</string>
+    <string name="preview_images">Show image thumbnails</string>
+    <string name="preview_video">Show video thumbnails</string>
+    <string name="preview_apk">Show APK icons</string>
 </resources>
