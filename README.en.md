@@ -21,7 +21,7 @@ Pocket Commander is a file manager for Android handhelds such as the Retroid Poc
 - **File management.** Copy, move, rename and delete files and folders. Search for files, save favorite folders, sort and group entries. Apply a name conflict decision to the entire batch.
 - **Batch rename.** Combine file names, extensions and counters in a mask, replace text and preview the result before applying changes.
 - **Checksums.** Open a file’s properties to calculate CRC32, MD5, SHA-1 and SHA-256 in one pass. Copy individual results or all four at once.
-- **Appearance.** Choose a built-in theme or exchange custom palettes as `.pctheme` files. Font size and animations for each panel mode are independent of the palette.
+- **Appearance.** Choose a built-in theme or exchange custom palettes as `.pctheme` files. Font size and animations for each panel mode are independent of the palette. [Create a custom theme](docs/THEMES.en.md).
 
 ## Screenshots
 
